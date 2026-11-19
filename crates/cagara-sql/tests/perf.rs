@@ -110,6 +110,13 @@ const LIMIT: Duration = Duration::from_secs(10);
 /// makes it a measure of the runner rather than of the checker. CPU time does not
 /// care how many other processes exist — a descheduled process is simply not
 /// accumulating any — so the budget means the same thing either way.
+///
+/// `getrusage` is the POSIX spelling, so this is Unix only; Windows would need
+/// `GetProcessTimes` and a `windows-sys` dependency for one test budget, which is
+/// not a trade worth making. `None` is not a failure — [`measure`] falls back to
+/// wall time, and the Windows CI job only compiles the tests rather than running
+/// them, so the noisy path is the local-developer path and nothing else.
+#[cfg(unix)]
 fn cpu_time() -> Option<Duration> {
     // SAFETY: `getrusage` writes a `rusage` this call owns, and `RUSAGE_SELF`
     // asks about this process. The return value is checked before the result is
@@ -127,6 +134,12 @@ fn cpu_time() -> Option<Duration> {
     let tv = |t: libc::timeval| (t.tv_sec as i128) * 1_000_000 + (t.tv_usec as i128);
     let micros = (tv(usage.ru_utime) + tv(usage.ru_stime)).max(0) as u64;
     Some(Duration::from_micros(micros))
+}
+
+/// No portable CPU clock here; [`measure`] uses wall time instead.
+#[cfg(not(unix))]
+fn cpu_time() -> Option<Duration> {
+    None
 }
 
 /// The cost of the work, as CPU time when the platform reports it.

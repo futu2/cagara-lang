@@ -1,0 +1,8 @@
+import "lib.cagara" as a
+main =
+  a.asset_snapshot_of
+    a.edw_corporate_deposit_assets
+    a.edw_corporate_wealth_assets
+    a.edw_corporate_card_assets
+    a.edw_corporate_middle_business_assets
+    a.edw_corporate_loan_assets

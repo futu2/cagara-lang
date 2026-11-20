@@ -1,0 +1,211 @@
+--! edw_corporate_assets — Cagara port of `res/ihivebase/src/basic/edwCorporateAssets.ts`.
+--!
+--! The five components of a corporate customer's assets, each reduced to one row
+--! per customer in RMB: current/time/margin deposits together, wealth holdings,
+--! card deposits, middle-business balances and loans.
+--!
+--! The shape is `edw_corporate_deposit`'s, for the same reason: a query that joins
+--! cannot take its date as a plain parameter here (CAGARA-BUGS.md), so each
+--! component is a `…_rows` query without the join and a `…_balances_at` query that
+--! joins an exchange-rate query and reduces to the customer grain. The report-ready
+--! definitions below pin both to the report's date and to rate type `"002"`, which
+--! is the type these three products convert with (deposits use `"001"`).
+--!
+--! A year average is this year's accumulated amount spread over the days of the
+--! year so far, and that day count is projected as a column by the `…_rows` query
+--! rather than called in the `agg`: a call in an aggregate field does not resolve
+--! to a type beside a query parameter (CAGARA-BUGS.md).
+
+import "./bdsp_edw.cagara" as edw
+import "./edw_corporate_deposit.cagara" as deposit
+
+--- The host's date placeholder — the text the host substitutes before it runs the
+--- statement. It is repeated in each module of `src/` rather than imported: a
+--- constant taken from another module cannot be passed as an argument to a query
+--- that a join also reads (CAGARA-BUGS.md).
+user_input_date : string = "${user_input_date}$"
+
+-- ── deposits and wealth at the customer grain ─────────────────────────────
+-- The Tetaue module summed the three deposit products into one row per customer,
+-- and the wealth holdings into another; the snapshot in
+-- `edw_corporate_customer_assets` joins the two.
+
+--- `deposit_assets_of balances`: the current, margin and time deposit rows summed
+--- per customer, with the year average beside the balance —
+--- `edwCorporateDepositAssets` of the Tetaue module. A customer holding two
+--- products appears once here, unlike in `edw_corporate_deposit_balances`.
+---
+--- The rows arrive as a parameter so that the same summation serves another
+--- partition date (the snapshot in `edw_corporate_customer_assets` is taken twice).
+deposit_assets_of = balances =>
+  balances
+  & agg {
+    customer_id = group .customer_id,
+    deposit_balance = lift toFloat (sum .account_balance),
+    deposit_year_average = lift toFloat (sum .year_average_balance),
+  }
+
+--- The deposits of the report's date, summed per customer.
+edw_corporate_deposit_assets =
+  deposit_assets_of
+    (
+      deposit.edw_corporate_current_deposit_balances
+        &! deposit.edw_corporate_margin_deposit_balances
+        &! deposit.edw_corporate_time_deposit_balances
+    )
+
+--- `wealth_assets_of balances`: the wealth holdings summed per customer —
+--- `edwCorporateWealthAssets` of the Tetaue module.
+wealth_assets_of = balances =>
+  balances
+  & agg {
+    customer_id = group .customer_id,
+    wealth_balance = lift toFloat (sum .account_balance),
+    wealth_year_average = lift toFloat (sum .year_average_balance),
+  }
+
+--- The wealth holdings of the report's date, summed per customer.
+edw_corporate_wealth_assets = wealth_assets_of deposit.edw_corporate_wealth_balances
+
+-- ── the three products read from their own tables ─────────────────────────
+
+--- `edw_corporate_card_rows process_date`: the corporate card deposits of the
+--- partition date, with the balance and this year's accumulated deposits summed
+--- over the three card kinds the Tetaue module added, and the days of the year so
+--- far beside them.
+edw_corporate_card_rows = process_date =>
+  edw.c01_corp_cust_single_view_card
+  & where (.pt_dt == process_date)
+  & select {
+    party_id = .party_id,
+    curr_cd = .curr_cd,
+    card_balance =
+      .biz_crdt_card_dpsit_bal + .biz_semi_crdt_card_dpsit_bal + .biz_spec_card_dpsit_bal,
+    card_year_accum =
+      .biz_crdt_card_dp_year_accum + .biz_secrdt_card_dp_year_accum + .biz_spec_card_dp_year_accum,
+    days_in_year = deposit.edw_days_in_year_to_date process_date,
+  }
+
+--- `edw_corporate_card_assets_at rates process_date`: the card deposits of the
+--- partition date in RMB, per customer — `edwCorporateCardAssets` of the Tetaue
+--- module, which converted them with exchange-rate type `"002"`.
+edw_corporate_card_assets_at = rates => process_date =>
+  edw_corporate_card_rows process_date
+  & leftJoin rates (.<curr_cd == .>currency)
+  & agg {
+    customer_id = group .party_id,
+    card_balance = sum (.card_balance * coalesce 0.0 .rmb_exchange_rate),
+    card_year_average = sum (
+      (.card_year_accum * coalesce 0.0 .rmb_exchange_rate) / toFloat .days_in_year
+    ),
+  }
+
+--- The card deposits of the report's date, in RMB.
+edw_corporate_card_assets =
+  edw_corporate_card_assets_at deposit.edw_rmb_exchange_rates_002 user_input_date
+
+--- `edw_corporate_middle_business_rows process_date`: the middle-business balances
+--- of the partition date with this year's accumulation and the days of the year so
+--- far.
+edw_corporate_middle_business_rows = process_date =>
+  edw.c01_corp_cust_single_view_mid
+  & where (.pt_dt == process_date)
+  & select {
+    party_id = .party_id,
+    curr_cd = .curr_cd,
+    total_mdl_biz_bal = .total_mdl_biz_bal,
+    year_mdl_biz_accum = .year_mdl_biz_accum,
+    days_in_year = deposit.edw_days_in_year_to_date process_date,
+  }
+
+--- `edw_corporate_middle_business_assets_at rates process_date`: the middle-business
+--- balances of the partition date in RMB, per customer —
+--- `edwCorporateMiddleBusinessAssets` of the Tetaue module, at rate type `"002"`.
+edw_corporate_middle_business_assets_at = rates => process_date =>
+  edw_corporate_middle_business_rows process_date
+  & leftJoin rates (.<curr_cd == .>currency)
+  & agg {
+    customer_id = group .party_id,
+    middle_business_balance = sum (.total_mdl_biz_bal * coalesce 0.0 .rmb_exchange_rate),
+    middle_business_year_average = sum (
+      (.year_mdl_biz_accum * coalesce 0.0 .rmb_exchange_rate) / toFloat .days_in_year
+    ),
+  }
+
+--- The middle-business balances of the report's date, in RMB.
+edw_corporate_middle_business_assets =
+  edw_corporate_middle_business_assets_at deposit.edw_rmb_exchange_rates_002 user_input_date
+
+--- `edw_corporate_loan_rows process_date`: the loan accounts of the partition date
+--- whose subject code starts `1170` or `1171`, with the principal and this year's
+--- accumulation made positive — a loan is counted as an asset of the bank, and the
+--- ledger holds its balance negative — and the days of the year so far.
+edw_corporate_loan_rows = process_date =>
+  edw.c03_corp_loan_agt
+  & where (.pt_dt == process_date)
+  & where (inList ["1170", "1171"] (substring 1 4 .gl_num))
+  & select {
+    party_id = .party_id,
+    curr_cd = .curr_cd,
+    loan_prin_bal = abs .loan_prin_bal,
+    year_loan_accum = abs .year_loan_accum,
+    days_in_year = deposit.edw_days_in_year_to_date process_date,
+  }
+
+--- `edw_corporate_loan_assets_at rates process_date`: the loans of the partition
+--- date in RMB, per customer — `edwCorporateLoanAssets` of the Tetaue module, at
+--- rate type `"002"`.
+edw_corporate_loan_assets_at = rates => process_date =>
+  edw_corporate_loan_rows process_date
+  & leftJoin rates (.<curr_cd == .>currency)
+  & agg {
+    customer_id = group .party_id,
+    loan_balance = sum (.loan_prin_bal * coalesce 0.0 .rmb_exchange_rate),
+    loan_year_average = sum (
+      (.year_loan_accum * coalesce 0.0 .rmb_exchange_rate) / toFloat .days_in_year
+    ),
+  }
+
+--- The loans of the report's date, in RMB.
+edw_corporate_loan_assets =
+  edw_corporate_loan_assets_at deposit.edw_rmb_exchange_rates_002 user_input_date
+
+-- ── one row per customer, all five components ─────────────────────────────
+
+--- `asset_snapshot_of deposits wealth cards middle loans`: the five components
+--- left-joined into one row per customer, every component but the deposits filled
+--- with zero where the customer has none — `edwCorporateAssetSnapshot` of the
+--- Tetaue module.
+---
+--- The components are parameters rather than fixed definitions so that the snapshot
+--- can be taken at the prior year end as well, which is what the asset projection in
+--- `edw_corporate_customer_assets` compares against.
+asset_snapshot_of = deposits => wealth => cards => middle => loans =>
+  deposits
+  & leftJoin wealth (.<customer_id == .>customer_id)
+  & leftJoin cards (.<customer_id == .>customer_id)
+  & leftJoin middle (.<customer_id == .>customer_id)
+  & leftJoin loans (.<customer_id == .>customer_id)
+  & select {
+    .customer_id,
+    .deposit_balance,
+    .deposit_year_average,
+    wealth_balance = coalesce 0.0 .wealth_balance,
+    wealth_year_average = coalesce 0.0 .wealth_year_average,
+    card_balance = coalesce 0.0 .card_balance,
+    card_year_average = coalesce 0.0 .card_year_average,
+    middle_business_balance = coalesce 0.0 .middle_business_balance,
+    middle_business_year_average = coalesce 0.0 .middle_business_year_average,
+    loan_balance = coalesce 0.0 .loan_balance,
+    loan_year_average = coalesce 0.0 .loan_year_average,
+  }
+
+--- The asset snapshot of the report's date.
+edw_corporate_asset_snapshot =
+  asset_snapshot_of
+    edw_corporate_deposit_assets
+    edw_corporate_wealth_assets
+    edw_corporate_card_assets
+    edw_corporate_middle_business_assets
+    edw_corporate_loan_assets
+

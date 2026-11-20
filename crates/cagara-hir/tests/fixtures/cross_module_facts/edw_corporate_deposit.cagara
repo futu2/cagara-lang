@@ -1,0 +1,7 @@
+user_input_date : string = "${user_input_date}$"
+edw_corporate_current_deposit_balances : query { customer_id = string, account_balance = maybe (decimal 18 2), year_average_balance = maybe (decimal 18 2) } = table "s" "cur_dep"
+edw_corporate_time_deposit_balances : query { customer_id = string, account_balance = maybe (decimal 18 2), year_average_balance = maybe (decimal 18 2) } = table "s" "time_dep"
+edw_corporate_margin_deposit_balances : query { customer_id = string, account_balance = maybe (decimal 18 2), year_average_balance = maybe (decimal 18 2) } = table "s" "margin_dep"
+edw_corporate_wealth_balances : query { customer_id = string, account_balance = maybe (decimal 18 2), year_average_balance = maybe (decimal 18 2) } = table "s" "wealth_bal"
+edw_days_in_year_to_date = process_date => 30
+edw_rmb_exchange_rates_002 : query { currency = string, rmb_exchange_rate = maybe float } = table "s" "rates"

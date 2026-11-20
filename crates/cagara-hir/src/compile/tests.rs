@@ -2031,3 +2031,52 @@ fn the_checker_and_the_elaborator_share_one_ast() {
         );
     }
 }
+
+/// A name inside an imported definition is read in **that** definition's body.
+///
+/// The normalizer finds the checker's facts for an expression by walking the typed
+/// trees of the definitions on its stack, matching a path of `ExprId`s. Ids are per
+/// module and every module numbers its syntax from zero, so a path built for one
+/// module's body can also match an unrelated node in *another* module's body — and
+/// the stack holds both, because an imported combinator is applied to the caller's
+/// definitions. The search used to cross that boundary and hand the reduction the
+/// caller's node.
+///
+/// What it looks like: `lift toFloat (sum …)` inside an imported definition resolved
+/// `toFloat` to a **query** in the importing module, and applying it failed with
+/// `internal error: this is not a function: it is a query`. The fixture is the
+/// reduced real case — a five-component asset snapshot ported from a production
+/// code base — because the collision depends on the two modules' id layouts, so a
+/// small program of the same *shape* compiles fine. It fails only when the paths
+/// really coincide, which is what makes this worth a fixture rather than a
+/// hand-written pair.
+#[test]
+fn a_name_inside_an_imported_definition_keeps_its_own_module() {
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/cross_module_facts")
+                .join(name),
+        )
+        .unwrap_or_else(|e| panic!("fixture {name}: {e}"))
+    }
+    let root_path = std::path::PathBuf::from("/tmp/cagara-cross-module/main.cagara");
+    let dir = std::path::PathBuf::from("/tmp/cagara-cross-module");
+    let buffers = HashMap::from([
+        (dir.join("lib.cagara"), fixture("lib.cagara")),
+        (dir.join("bdsp_edw.cagara"), fixture("bdsp_edw.cagara")),
+        (
+            dir.join("edw_corporate_deposit.cagara"),
+            fixture("edw_corporate_deposit.cagara"),
+        ),
+    ]);
+    let ws = Workspace::open_with_buffers(&root_path, fixture("main.cagara"), &buffers);
+    let tc = crate::check::check(&ws);
+    assert!(tc.errors().is_empty(), "{:?}", tc.errors());
+    let compilation = compile_checked(&ws, &tc);
+    assert!(
+        compilation.diagnostics.is_empty(),
+        "a name in an imported definition was read from the caller's module: {:?}",
+        compilation.diagnostics
+    );
+}

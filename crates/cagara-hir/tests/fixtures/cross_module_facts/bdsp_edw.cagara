@@ -1,0 +1,16 @@
+c01_corp_cust_single_view_card : query {
+    pt_dt = string, party_id = string, curr_cd = string,
+    biz_crdt_card_dpsit_bal = float, biz_semi_crdt_card_dpsit_bal = float,
+    biz_spec_card_dpsit_bal = float,
+    biz_crdt_card_dp_year_accum = float, biz_secrdt_card_dp_year_accum = float,
+    biz_spec_card_dp_year_accum = float,
+  } = table "s" "card_view"
+c01_corp_cust_single_view_mid : query {
+    pt_dt = string, party_id = string, curr_cd = string,
+    mdl_biz_dpsit_bal = float, total_mdl_biz_bal = float, mdl_biz_year_accum = float, year_mdl_biz_accum = float,
+    total_mdl_biz_year_accum = float,
+  } = table "s" "mid_view"
+c03_corp_loan_agt : query {
+    pt_dt = string, party_id = string, curr_cd = string, gl_num = string,
+    loan_prin_bal = float, year_loan_accum = float,
+  } = table "s" "loan_agt"

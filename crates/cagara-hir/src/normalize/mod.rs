@@ -527,7 +527,8 @@ impl<'i, 'a> Normalizer<'i, 'a> {
     /// body's root, because an id alone is ambiguous — and the definitions
     /// whose bodies contain it, innermost first.
     pub(crate) fn facts(&self, module: usize, expr: &Expr) -> Option<crate::check::TypedExpr> {
-        self.node_at_path(self.path_to(module, expr))
+        let path = self.path_to(module, expr)?;
+        self.node_at_path(module, path)
     }
 
     /// Every frame from the innermost outwards, as `(module, definition, span)`.
@@ -604,16 +605,33 @@ impl<'i, 'a> Normalizer<'i, 'a> {
     /// (a generic helper writes `_+_` with its overload still open, and only
     /// the caller knows which `+` it meant), while the *type* is the
     /// instantiation's, so a concrete type anywhere on the stack wins.
-    fn node_at_path(&self, path: Option<Vec<u32>>) -> Option<crate::check::TypedExpr> {
-        let path = path?;
+    fn node_at_path(&self, module: usize, path: Vec<u32>) -> Option<crate::check::TypedExpr> {
         let tc = self.input.type_check();
         let mut found = None;
         let mut typed = None;
-        let mut defs = self.frame_defs();
-        defs.push((self.module, self.defining));
-        for (module, def) in defs {
+        // **Only the frames written in `module`.** A path is a chain of `ExprId`s, and
+        // an id says nothing across modules: each module numbers its own syntax from
+        // zero, so a path built for one module's body matches an unrelated node in
+        // another module's body by coincidence. Searching them all made a name inside
+        // an imported definition read the *caller's* node — `toFloat` resolved to a
+        // query in the importing module, and applying it failed with `this is not a
+        // function: it is a query`.
+        //
+        // The outer frames that matter are the same module's (a helper's body is the
+        // same syntax whichever use reached it, and it is the helper's module that
+        // wrote it), so this keeps the instantiation rule the doc above describes
+        // while dropping the cross-module coincidence.
+        let mut defs: Vec<(usize, usize)> = self
+            .frame_defs()
+            .into_iter()
+            .filter(|(m, _)| *m == module)
+            .collect();
+        if self.module == module {
+            defs.push((self.module, self.defining));
+        }
+        for (frame_module, def) in defs {
             let Some(node) = tc
-                .typed_body(module, def)
+                .typed_body(frame_module, def)
                 .and_then(|tree| follow(tree, &path))
             else {
                 continue;

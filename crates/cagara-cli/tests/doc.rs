@@ -116,6 +116,14 @@ fn check_warns_and_still_succeeds() {
     );
     assert!(err.contains("`rows`"), "{err}");
     assert!(err.contains(":1:"), "the warning names the line:\n{err}");
+    // The advice must name a marker the language actually has. It said `##` after
+    // 0.5.0 renamed the doc markers to `---`, so following the warning broke the file
+    // it was warning about.
+    assert!(
+        err.contains("put `--- ...`"),
+        "the advice names the current marker:\n{err}"
+    );
+    assert!(!err.contains("##"), "and not the old spelling:\n{err}");
     assert!(!err.contains("`main`"), "`main` is documented:\n{err}");
     // Warnings go to stderr, so a redirected reference is unaffected.
     assert!(stdout(&out).is_empty(), "{}", stdout(&out));

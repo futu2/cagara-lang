@@ -12,8 +12,19 @@
   ],
   "repository": {
     "comment": {
-      "match": "#.*$",
-      "name": "comment.line.number-sign.cagara"
+      "patterns": [
+        {
+          "begin": "\\{-",
+          "end": "-\\}",
+          "name": "comment.block.cagara",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.begin.cagara" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.comment.end.cagara" } }
+        },
+        {
+          "match": "--.*$",
+          "name": "comment.line.double-dash.cagara"
+        }
+      ]
     },
     "string": {
       "begin": "\"",

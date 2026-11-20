@@ -188,7 +188,7 @@ fn warn_missing(shown: &str, defs: &[DocumentedDef]) {
         // The first definition of the name, which is where the doc block would
         // go.
         eprintln!(
-            "{shown}:{}: warning: `{}` has no doc comment; put `## ...` on the line above it \
+            "{shown}:{}: warning: `{}` has no doc comment; put `--- ...` on the line above it \
              (see `cagara doc --help`)",
             first.line, first.name
         );
@@ -212,7 +212,7 @@ fn warn_partial_fields(shown: &str, def: &DocumentedDef) {
         for f in record.iter().filter(|f| f.doc.is_none()) {
             eprintln!(
                 "{shown}:{}: warning: field `{}` has no doc comment, and other fields of this \
-                 record type do; put `## ...` on the line above the field, or drop the field \
+                 record type do; put `--- ...` on the line above the field, or drop the field \
                  notes from this record",
                 f.line, f.name
             );

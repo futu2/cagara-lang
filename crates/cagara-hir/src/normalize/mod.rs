@@ -460,16 +460,21 @@ impl<'i, 'a> Normalizer<'i, 'a> {
 
     /// The checker's typed facts for one node.
     ///
-    /// The typed tree is keyed by `ExprId`; a definition that failed has none,
-    /// which cannot happen here because normalization runs only for definitions
-    /// the checker accepted.
+    /// By `ExprId`, which is exact: ids are numbered once per module parse, so
+    /// within a module an id names exactly one expression. That is the whole
+    /// lookup. It used to prefer a *span* and then fall back to walking a path of
+    /// `ExprId`s through the definitions on the stack, and both were worse than the
+    /// id they stood in for: a span is not unique (the tree keeps the last write for
+    /// a repeated key span), and the path walk matched ids belonging to *other*
+    /// modules, whose trees sit on the same stack because an imported combinator is
+    /// applied to the caller's definitions. Either could return a node that was not
+    /// this expression's, silently.
+    ///
+    /// `None` when the definition has no typed tree — a `sql` template or a
+    /// primitive, whose signature is its type. Nothing is guessed there: a guess is
+    /// exactly what a later reader cannot tell from an answer.
     pub(crate) fn typed(&self, module: usize, expr: &Expr) -> Option<crate::check::TypedExpr> {
-        self.facts(module, expr).or_else(|| {
-            let tc = self.input.type_check();
-            tc.typed_node_at(module, expr.span)
-                .or_else(|| tc.typed_node(module, expr.id))
-                .cloned()
-        })
+        self.input.type_check().typed_node(module, expr.id).cloned()
     }
 
     /// Where normalization currently is.
@@ -519,133 +524,6 @@ impl<'i, 'a> Normalizer<'i, 'a> {
         self.sites.last().map_or(0, |site| site.id)
     }
 
-    /// The facts the checker recorded for one expression.
-    ///
-    /// The typed tree is keyed by `(module, def)` and holds a node per
-    /// expression of that body, so the question "what did the checker record
-    /// here" needs both: the expression's *path* — the chain of ids from the
-    /// body's root, because an id alone is ambiguous — and the definitions
-    /// whose bodies contain it, innermost first.
-    pub(crate) fn facts(&self, module: usize, expr: &Expr) -> Option<crate::check::TypedExpr> {
-        let path = self.path_to(module, expr)?;
-        self.node_at_path(module, path)
-    }
-
-    /// Every frame from the innermost outwards, as `(module, definition, span)`.
-    ///
-    /// The span rather than the id: two nodes of one body can share an id — a
-    /// stage application and the callee it applies — and the frames are told
-    /// apart by where they are written.
-    fn frames(&self) -> impl Iterator<Item = (usize, usize, Span)> + '_ {
-        self.sites
-            .iter()
-            .rev()
-            .map(|site| (site.module, site.def, site.span))
-    }
-
-    /// The definitions on the stack, innermost first, once each.
-    fn frame_defs(&self) -> Vec<(usize, usize)> {
-        let mut seen = Vec::new();
-        for (module, def, _) in self.frames() {
-            if !seen.contains(&(module, def)) {
-                seen.push((module, def));
-            }
-        }
-        seen
-    }
-
-    /// The path to `expr` in `module`: the parents of the innermost frame that
-    /// sits at it, then its own id.
-    ///
-    /// A frame that is `expr` *is* it, so the expression's path is the frame's
-    /// parents. A frame that is something else is a descendant — an application
-    /// argument, say — and the expression is one of its ancestors, found by
-    /// walking the tree from its root.
-    ///
-    /// A frame's id alone does not say which node it is, which is why a frame
-    /// carries its span as well: the checker stamps a stage application and its
-    /// callee with the same id, and only the span says which is meant.
-    fn path_to(&self, module: usize, expr: &Expr) -> Option<Vec<u32>> {
-        let tc = self.input.type_check();
-        for site in self.sites.iter().rev() {
-            if site.module != module {
-                continue;
-            }
-            let Some(tree) = tc.typed_body(module, site.def) else {
-                continue;
-            };
-            if site.id == expr.id && site.span == expr.span {
-                let mut path: Vec<u32> = site.parent.into_iter().collect();
-                path.push(site.id);
-                return Some(path);
-            }
-            if let Some(path) = ancestor_path(tree, expr.id) {
-                return Some(path);
-            }
-            let shift = tc.def_shift(module, site.def);
-            if let Some(path) = ancestor_path_at(tree, expr.id, moved(expr.span, -shift)) {
-                return Some(path);
-            }
-        }
-        None
-    }
-
-    /// The node at a path, in the innermost definition that has one there.
-    ///
-    /// The frames are the path from the definition being normalized to the
-    /// syntax, so the innermost frame whose body *contains* this path is the
-    /// one that wrote the expression being read. A frame further out holds the
-    /// same path — a helper's body is the same syntax whether it is reached
-    /// from one use or another — but recorded the types of *its* instantiation,
-    /// which is exactly what a helper applied at two different row types must
-    /// not be read as.
-    ///
-    /// The two questions asked of a node have different answers, though, and
-    /// are answered separately: the *resolution* is the writing definition's
-    /// (a generic helper writes `_+_` with its overload still open, and only
-    /// the caller knows which `+` it meant), while the *type* is the
-    /// instantiation's, so a concrete type anywhere on the stack wins.
-    fn node_at_path(&self, module: usize, path: Vec<u32>) -> Option<crate::check::TypedExpr> {
-        let tc = self.input.type_check();
-        let mut found = None;
-        let mut typed = None;
-        // **Only the frames written in `module`.** A path is a chain of `ExprId`s, and
-        // an id says nothing across modules: each module numbers its own syntax from
-        // zero, so a path built for one module's body matches an unrelated node in
-        // another module's body by coincidence. Searching them all made a name inside
-        // an imported definition read the *caller's* node — `toFloat` resolved to a
-        // query in the importing module, and applying it failed with `this is not a
-        // function: it is a query`.
-        //
-        // The outer frames that matter are the same module's (a helper's body is the
-        // same syntax whichever use reached it, and it is the helper's module that
-        // wrote it), so this keeps the instantiation rule the doc above describes
-        // while dropping the cross-module coincidence.
-        let mut defs: Vec<(usize, usize)> = self
-            .frame_defs()
-            .into_iter()
-            .filter(|(m, _)| *m == module)
-            .collect();
-        if self.module == module {
-            defs.push((self.module, self.defining));
-        }
-        for (frame_module, def) in defs {
-            let Some(node) = tc
-                .typed_body(frame_module, def)
-                .and_then(|tree| follow(tree, &path))
-            else {
-                continue;
-            };
-            if node
-                .ty()
-                .is_some_and(|ty| ty != crate::core::ScalarType::Unknown)
-            {
-                typed.get_or_insert_with(|| node.clone());
-            }
-            found.get_or_insert_with(|| node.clone());
-        }
-        typed.or(found)
-    }
     /// The definition a name denotes in the scope of the definition being
     /// normalized.
     ///
@@ -808,53 +686,8 @@ pub(crate) fn definition(
 /// The path is the chain of `ExprId`s from the body's own expression down, and
 /// it is what identifies a node: an id alone does not, because one parse of the
 /// prelude serves every module that imports it.
-fn follow<'a>(
-    tree: &'a crate::check::TypedBody,
-    path: &[u32],
-) -> Option<&'a crate::check::TypedExpr> {
-    let (root, rest) = path.split_first()?;
-    let root_node = tree.root();
-    if root_node.id != *root {
-        return None;
-    }
-    rest.iter().try_fold(root_node, |node, id| {
-        // A body can hold two nodes with one id — the checker stamps a stage
-        // application and the callee it applies alike — so the path names the
-        // *occurrence*: the resolution that built the path keeps the first
-        // child with that id, and so does this. The ambiguity is harmless
-        // because the two nodes describe one expression.
-        node.children
-            .iter()
-            .filter_map(|at| tree.nodes().get(*at))
-            .find(|child| child.id == *id)
-    })
-}
-
 /// The path to the node with `id` inside one typed body: its ancestors' ids and
 /// then its own.
-fn ancestor_path(tree: &crate::check::TypedBody, id: u32) -> Option<Vec<u32>> {
-    fn walk(
-        tree: &crate::check::TypedBody,
-        node: &crate::check::TypedExpr,
-        id: u32,
-        path: &mut Vec<u32>,
-    ) -> bool {
-        path.push(node.id);
-        if node.id == id {
-            return true;
-        }
-        for child in tree.children(node) {
-            if walk(tree, child, id, path) {
-                return true;
-            }
-        }
-        path.pop();
-        false
-    }
-    let mut path = Vec::new();
-    walk(tree, tree.root(), id, &mut path).then_some(path)
-}
-
 /// A span moved `delta` bytes, clamped at the start of the text.
 ///
 /// The checker records spans in the coordinates of the text it checked. That is
@@ -867,29 +700,4 @@ pub(crate) fn moved(span: Span, delta: i64) -> Span {
         start: at(span.start),
         end: at(span.end),
     }
-}
-
-/// The path of the node at `id` *and* `span`, when an id alone is ambiguous.
-fn ancestor_path_at(tree: &crate::check::TypedBody, id: u32, span: Span) -> Option<Vec<u32>> {
-    fn walk_at(
-        tree: &crate::check::TypedBody,
-        node: &crate::check::TypedExpr,
-        id: u32,
-        span: Span,
-        path: &mut Vec<u32>,
-    ) -> bool {
-        path.push(node.id);
-        if node.id == id && node.span == span {
-            return true;
-        }
-        for child in tree.children(node) {
-            if walk_at(tree, child, id, span, path) {
-                return true;
-            }
-        }
-        path.pop();
-        false
-    }
-    let mut path = Vec::new();
-    walk_at(tree, tree.root(), id, span, &mut path).then_some(path)
 }

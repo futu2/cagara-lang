@@ -9,7 +9,7 @@ resolved.
 
 A row type may name the fields a helper needs and leave the rest open:
 
-```haskell
+```cagara
 byId : expr { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
   i => q => where (.id == i) q
 ```
@@ -38,7 +38,7 @@ stage's constraint (`Cons::Omit`), not by the reducer.
 `prefix` and `suffix` use the same label parameter, and their result names the
 label-driven mapper built from it:
 
-```haskell
+```cagara-fragment
 prefix : symbol k -> query r -> query (keyMap (prependSym k) r)
 suffix : symbol k -> query r -> query (keyMap (appendSym k) r)
 ```
@@ -71,7 +71,7 @@ Key mappers are first-order witnesses: `id`, `prefix "x"`, `suffix "x"`,
 composition, and `rename "to" "from"`. `prefix` and `suffix` read their literal
 argument at the call site, so a helper can remain polymorphic in its mapper and row:
 
-```haskell
+```cagara
 addPrefix = p => q => q & prefix p
 ```
 

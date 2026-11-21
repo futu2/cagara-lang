@@ -924,6 +924,35 @@ fn constants_lift_and_widen() {
     assert_eq!(ty("q = users & where true\n", "q"), ty("", "users"));
 }
 
+/// An integer literal is accepted wherever a wider numeric type is expected,
+/// `decimal` included.
+///
+/// `decimal` carries parameters, so the `args.is_empty()` arm that widens `int`
+/// to `float` could not reach it, and the two numeric types disagreed in a way no
+/// reader could predict from the source: `.a > 2` typed against a `float` column
+/// and was rejected one line later against a `decimal` one. An int is exactly
+/// representable as a decimal, so this is the same concession, not a new one — and
+/// it is one-directional, as widening must be.
+#[test]
+fn an_int_literal_widens_to_decimal() {
+    let src = "m : query { total = decimal 18 2 } = table \"s\" \"m\"\n\
+               q = m & select { a = .total > 2, b = .total == 2, c = .total <= 2 }\n";
+    assert_eq!(ty(src, "q"), "query { a = bool, b = bool, c = bool }");
+    // Every comparison agrees, which is what the parameters were hiding.
+    let src = "m : query { total = decimal 18 2 } = table \"s\" \"m\"\n\
+               q = m & select { x = .total != 2, y = .total < 2, z = .total >= 2 }\n";
+    assert_eq!(ty(src, "q"), "query { x = bool, y = bool, z = bool }");
+    // Widening is one-directional: a float literal is still not a decimal, and
+    // an int literal is still not a float where the float is the *subject*.
+    let src = "m : query { total = decimal 18 2 } = table \"s\" \"m\"\n\
+               q = m & select { x = .total + 2.5 }\n";
+    assert!(
+        ty_err(src, "q").is_some(),
+        "a float literal must not become a decimal: {}",
+        ty(src, "q")
+    );
+}
+
 /// `case { cond => value; ... }`: like `ifThenElse`, one row and one result
 /// type for every arm, and one phase for the whole expression.
 #[test]

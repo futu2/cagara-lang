@@ -39,7 +39,7 @@ and run to the end of the line. A `---` line documents the definition below it
 and a `--!` block documents the file; `cagara doc` turns them into a reference,
 and `cagara doc --prelude` prints the prelude's own (see §17).
 
-```haskell
+```cagara
 -- A definition is `name = expression`, optionally with a type annotation.
 users : query { id = int, name = string, age = int, active = bool } =
   table "public" "users"
@@ -61,7 +61,7 @@ A module that mirrors one schema can say so once. `catalog` is a *declaration*, 
 value: it lowers to one ordinary definition per entry, exactly as if each had been
 written out.
 
-```haskell
+```cagara
 --- The public schema.
 catalog "public" {
   --- The user table.
@@ -113,7 +113,7 @@ A table declaration gives the compiler the table's name and row schema. It does
 **not** connect to a database or inspect a live catalog. Nothing here is
 verified against a real server; your annotation is the source of truth.
 
-```haskell
+```cagara
 users : query { id = int, name = string, age = int, active = bool } =
   table "public" "users"
 
@@ -152,7 +152,7 @@ mean something specific, and reach for `?a` only when you do mean "any type".
 
 A column may be declared nullable:
 
-```haskell
+```cagara
 users : query { id = int, deleted_at = maybe timestamp } = table "public" "users"
 ```
 
@@ -172,7 +172,7 @@ Numeric literals are *polymorphic when their context calls for it*, exactly like
 Haskell's: `1.5` is a `float`, but `1` can be used where a `float` is expected.
 This is the **only** implicit conversion. Values never convert implicitly:
 
-```haskell
+```cagara-fragment
 bad = orders & select { x = .amount + .user_id }   -- int and float: type error
 ```
 
@@ -184,7 +184,7 @@ bad = orders & select { x = .amount + .user_id }   -- int and float: type error
 left-associative and sits just above `$` — the loosest operator — so a pipeline
 reads top to bottom:
 
-```haskell
+```cagara-fragment
 revenue =
   orders
   & where (.status == "paid")
@@ -256,7 +256,7 @@ before a file is read, so no `infixl` line can declare it. The table in
 `cagara-syntax`'s `ops` is fixed, and a spelling that is not in it is a compile
 error pointing at the operator rather than a silently different parse:
 
-```haskell
+```cagara-fragment
 bad = users &? 5   -- type error: `5` is not a predicate
 bad = users &~ 5   -- type error: `5` is not a query
 ```
@@ -271,7 +271,7 @@ What each operator *means* is an ordinary prelude definition (`_&&_`, `_++_`,
 Inside a stage, `.name` refers to the input row's `name` column. Expressions
 combine columns, literals, and functions with the usual operators.
 
-```haskell
+```cagara-fragment
 t = orders & select {
   id = .id,
   gross = .amount * 1.2,
@@ -286,7 +286,7 @@ t = orders & select {
 `let name = value in body` names an intermediate value inside an expression.
 It is lexical, monomorphic, and inlined at compile time — no SQL stage is added:
 
-```haskell
+```cagara-fragment
 t = orders & select {
   id = .id,
   total = let base = .amount * 1.2 in base + 1.0,
@@ -321,7 +321,7 @@ file cannot declare an operator or change one's level.
 
 Two consequences worth remembering:
 
-```haskell
+```cagara-fragment
 -- ?? binds tighter than arithmetic, so this is COALESCE(s, 0) + 1
 a = t & select { x = .s ?? 0 + 1 }
 
@@ -363,7 +363,7 @@ a `sql` template.
 `ifThenElse` lowers to a searched `CASE` expression. Both branches must have the
 same type.
 
-```haskell
+```cagara-fragment
 size = orders & select { id = .id, bucket = ifThenElse (.amount > 100.0) "big" "small" }
 ```
 
@@ -373,7 +373,7 @@ SELECT id, CASE WHEN (amount > 100.0) THEN 'big' ELSE 'small' END AS bucket FROM
 
 When there are more than two cases, `case` writes the chain without nesting:
 
-```haskell
+```cagara-fragment
 size = orders & select {
   id = .id,
   bucket = case {
@@ -406,7 +406,7 @@ produce. `true` is the only condition that needs no column, so
 The conditions and the values are all expressions over the same row, and every
 value must have one type — the same rules `ifThenElse`'s three arguments obey:
 
-```haskell
+```cagara-fragment
 -- A condition must be a bool, and must not be nullable: a NULL cannot choose
 -- an arm. Use `coalesce` or `isNotNull` first, as in `where`.
 bad  = orders & select { b = case { .amount => 1; true => 0 } }
@@ -417,7 +417,7 @@ good = people & select { b = case { coalesce 0 .score > 10 => 1; true => 0 } }
 Because the arms share one phase, a `case` whose arms are aggregates is an
 aggregate and belongs in `agg` where `sum` belongs:
 
-```haskell
+```cagara-fragment
 q = orders & agg { k = group .user_id, b = case { count > 3 => coalesce 0.0 (sum .amount); true => 0.0 } }
 ```
 
@@ -438,7 +438,7 @@ the same function.
 `decimal 18 2`. That type is what money should be declared as: binary floating
 point cannot represent it, and `--types` says which scale a value has.
 
-```haskell
+```cagara
 money : query { id = int, total = decimal 10 2 } = table "sales" "orders"
 q = money & select { .id, .total }          -- total : decimal 10 2
 ```
@@ -447,7 +447,7 @@ The parameters are checked where they are written (`0 ≤ s ≤ p ≤ 38`). Arit
 does **not** convert: `+` and `-` take two operands of the same `decimal p s` and
 return that type, so a chain works without casts —
 
-```haskell
+```cagara-fragment
 q = money & select { gross = .total + .tax }        -- decimal 10 2, still
 bad = money & select { mixed = .total + .other }    -- decimal 10 2 + decimal 12 2: error
 ```
@@ -478,7 +478,7 @@ convertible — a `string` column holding a code, say — use the `try*` forms
 instead: `tryInt`, `tryFloat`, `tryDecimal`. They return `maybe`, because the
 NULL has to be handled somewhere:
 
-```haskell
+```cagara-fragment
 q = t & select { n = coalesce 0 (tryInt .code) }
 ```
 
@@ -506,7 +506,7 @@ These two stages are the ones people mix up, so it is worth being precise.
 **`select` replaces the whole row.** The output row is exactly the fields you
 list, in the order you list them.
 
-```haskell
+```cagara-fragment
 picked = users & select { id = .id, label = upper .name }
 ```
 
@@ -518,7 +518,7 @@ SELECT id, UPPER(name) AS label FROM public.users;
 position and takes the new expression; a name it does not have is appended;
 everything else passes through untouched.
 
-```haskell
+```cagara-fragment
 greeting = users & update { age = .age + 1, display_name = .name }
 ```
 
@@ -530,7 +530,7 @@ Note `age` stayed in third position (it existed) and `display_name` was appended
 So `update` is how you rename or recompute a column, and `select` is how you
 decide which columns to publish.
 
-```haskell
+```cagara-fragment
 -- Drop password_hash by naming what is published; give name its public label.
 public_users = schema.users & select { .id, display_name = .name }
 ```
@@ -538,7 +538,7 @@ public_users = schema.users & select { .id, display_name = .name }
 The pipeline shorthand for `update` is `&+`, so the two definitions below are
 the same query:
 
-```haskell
+```cagara-fragment
 long_form  = users & update { name = upper .name } & select {.id, .name}
 short_form = users &+ { name = upper .name } &= {.id, .name}
 ```
@@ -555,7 +555,7 @@ operation: `&+` adds to the row, `&=` writes the row.
 A field written `{.name}` is short for `{name = .name}`. It mixes freely with
 computed fields:
 
-```haskell
+```cagara-fragment
 t = users & select {.id, label = upper .name}
 ```
 
@@ -572,7 +572,7 @@ column, while `prefix` and `suffix` rewrite names through type-level row maps.
 `omit "k"` removes one column and leaves every other column exactly where it
 was:
 
-```haskell
+```cagara-fragment
 public_users = schema.users & omit "password_hash"
 ```
 
@@ -588,7 +588,7 @@ deliberately.
 
 Because `omit` knows the row it produces, later stages see the column is gone:
 
-```haskell
+```cagara-fragment
 ok  = users & omit "age" & where (.active)
 bad = users & omit "age" & where (.age > 1)   -- error: no column `age`
 ```
@@ -596,7 +596,7 @@ bad = users & omit "age" & where (.age > 1)   -- error: no column `age`
 And it composes like any other transformation, because the row it produces is
 computed from the query it is applied to:
 
-```haskell
+```cagara-fragment
 no_id = omit "id"      -- one definition...
 a = users & no_id      -- ...used on different tables
 b = orders & no_id
@@ -617,7 +617,7 @@ bound at the call site: `no_id = k => q => omit k q` then `users & no_id "id"`.
 
 `prefix "text"` and `suffix "text"` apply a rewrite to **every** column name:
 
-```haskell
+```cagara-fragment
 prefixed = users & prefix "u_"               -- id -> u_id, name -> u_name, ...
 suffixed = users & suffix "_v2"              -- id -> id_v2, ...
 ```
@@ -634,7 +634,7 @@ column that is not there is the one to expect from this family of stages
 
 One column is `rename "new" "old"`:
 
-```haskell
+```cagara-fragment
 moved = users & rename "years" "age"      -- age -> years, everything else kept
 ```
 
@@ -668,7 +668,7 @@ left value under its own name and gives the right one `right_<name>`, so both ar
 readable. `.<x` / `.>x` belong to the join predicate only, so `.>id` is **not**
 available after the join — `.right_id` is:
 
-```haskell
+```cagara-fragment
 order_names =
   orders
   & innerJoin users (.<user_id == .>id)
@@ -684,14 +684,14 @@ See [section 9](#9-joins) for the join output rules this follows from.
 `where` keeps rows for which the predicate is true. It takes a `bool`
 expression.
 
-```haskell
+```cagara-fragment
 adults = users & where (.age >= 18 && .active)
 ```
 
 `order` sorts. Every sort key is written with `asc` or `desc` — there is no
 bare-key form — and takes an expression rather than just a column:
 
-```haskell
+```cagara-fragment
 ranked = orders & order [desc .amount, asc .id]
 ```
 
@@ -704,14 +704,14 @@ whatever each dialect needs to achieve it (`NULLS LAST`, or a leading
 and `nullsLast` states the default. Both wrap a *direction*, so `nullsFirst .due`
 is an error: where NULLs go depends on the direction the default already chose.
 
-```haskell
+```cagara-fragment
 unscheduled_first = tasks & order [nullsFirst (asc .due), asc .id]
 ```
 
 `limit` and `offset` cap and skip rows, and **the order matters** — they are pipeline
 stages, so each one acts on what the one before it returned:
 
-```haskell
+```cagara-fragment
 -- Page 2, twenty per page: skip twenty, then take twenty.
 page2 = orders & order [asc .id] & offset 20 & limit 20
 
@@ -749,7 +749,7 @@ that has no direction to give, so its keys are written without `asc`/`desc`.
 
 `where` fuses into the query below it when that is safe:
 
-```haskell
+```cagara-fragment
 a = orders & where (.status == "paid") & select {.id, .amount} & where (.amount > 10.0)
 ```
 
@@ -761,7 +761,7 @@ A `where` after `agg` is a boundary too. The predicate names an aggregate
 output, so the aggregate is lowered into a subquery and the filter sits outside
 it:
 
-```haskell
+```cagara-fragment
 b = orders & agg { n = count } & where (.n > 5)
 ```
 
@@ -776,7 +776,7 @@ A `limit` is also a boundary, and so is an `order` or `limit` sitting between
 the `agg` and the `where`: SQL cannot filter on a limited result in the same
 `SELECT`.
 
-```haskell
+```cagara-fragment
 c = orders & select {.id} & limit 5 & where (.id > 1)
 ```
 
@@ -795,7 +795,7 @@ the SQL you get.
 every other field must be an aggregate expression. There is no implicit
 grouping: the compiler will not guess.
 
-```haskell
+```cagara-fragment
 by_user =
   orders
   & agg {
@@ -812,7 +812,7 @@ SELECT user_id, SUM(amount) AS revenue, COUNT(*) AS orders FROM public.orders GR
 If **no** field is grouped, the result is one row for the whole input — a global
 aggregate:
 
-```haskell
+```cagara-fragment
 totals = orders & agg { total = sum .amount, n = count }
 ```
 
@@ -824,7 +824,7 @@ SELECT SUM(amount) AS total, COUNT(*) AS n FROM public.orders;
 
 This is the error the type system exists to catch:
 
-```haskell
+```cagara-fragment
 bad = users & agg { n = count, name = .name }
 ```
 
@@ -865,7 +865,7 @@ Every aggregate accepts a column declared `maybe` under its own name, because SQ
 already skips `NULL` in all of them — `SUM`, `AVG`, `MIN`, `MAX`, `COUNT(x)` and
 `COUNT(DISTINCT x)`:
 
-```haskell
+```cagara-fragment
 q = t & agg {
   total = coalesce 0 (sum .amount),
   average = avg .amount,
@@ -904,7 +904,7 @@ A predicate on an aggregate's **input rows** is `filtered`, the portable
 spelling of SQL's `SUM(x) FILTER (WHERE p)`: the filter changes which rows reach
 each aggregate, not which groups are kept.
 
-```haskell
+```cagara-fragment
 sales = orders & agg {
   user_id = group .user_id,
   paid = filtered (.status == "paid") (sum .amount),
@@ -935,7 +935,7 @@ group's `NULL` into `0`.
 When **every** aggregate in the stage shares one predicate, filter before
 `agg` instead:
 
-```haskell
+```cagara-fragment
 paid = orders & where (.status == "paid") & agg { user_id = group .user_id, total = sum .amount }
 ```
 
@@ -984,7 +984,7 @@ its type to `maybe`.
 The payoff is that the compiler refuses to let a `NULL` slip into a computation
 where it would silently poison the result:
 
-```haskell
+```cagara-fragment
 u : query { id = int } = table "public" "users"
 o : query { user_id = int, amount = float } = table "public" "orders"
 
@@ -998,14 +998,14 @@ error: field `amt`: field `amount`: type mismatch: expected float, found maybe f
 
 The fix is to say what a missing amount means:
 
-```haskell
+```cagara-fragment
 t = u & leftJoin o (.<id == .>user_id) & select {.id, amt = coalesce 0.0 .amount + 1.0}
 ```
 
 `countOf` is how matched rows are counted across a left join, because the synthetic
 null-extended row has a `NULL` key and `COUNT(x)` skips it:
 
-```haskell
+```cagara-fragment
 matches =
   users
   & leftJoin orders (.<id == .>user_id)
@@ -1014,7 +1014,7 @@ matches =
 
 The same count without a nullable helper sums an indicator:
 
-```haskell
+```cagara-fragment
 matches =
   users
   & leftJoin orders (.<id == .>user_id)
@@ -1035,7 +1035,7 @@ For a full treatment, see the [nullability reference](NULLABILITY.md).
 A join takes another query and a predicate. **The predicate must name which
 input each column comes from**: `.<x` is the left input, `.>x` is the right.
 
-```haskell
+```cagara-fragment
 user_orders =
   users
   & innerJoin orders (.<id == .>user_id)
@@ -1051,7 +1051,7 @@ user_orders =
 | `semiJoin q on` | — | left rows with a match (left columns only) |
 | `antiJoin q on` | — | left rows with no match (left columns only) |
 
-```haskell
+```cagara-fragment
 -- The same join written with the shorthand.
 user_orders = users & orders ? .<id == .>user_id
 ```
@@ -1079,7 +1079,7 @@ its name and the right one becomes `right_<name>`**, so nothing is lost and neit
 value is shadowed. A name already taken is prefixed again (`right_right_id`) rather
 than numbered.
 
-```haskell
+```cagara-fragment
 order_names =
   orders
   & innerJoin users (.<user_id == .>id)
@@ -1106,7 +1106,7 @@ and you can use it in arithmetic and in `select`/`update` fields.
 
 The spec is a record:
 
-```haskell
+```cagara
 spec = { partition = [.user_id], order = [desc .created_at] }
 ```
 
@@ -1125,7 +1125,7 @@ All three are optional; `{}` is a valid spec.
 > — a list of column expressions is inferred as a `sortkey` row, which is why one
 > whose elements are *sort keys* rather than columns is a type error there:
 
-```haskell
+```cagara-fragment
 bad  = users & select {.id, ks = [asc .age]}   -- a sort key is not an expression:
                                                -- `order [asc .age]` is, `.age` is
 bad3 = users & select {.id, rn = rowNumber [asc .age]}
@@ -1147,7 +1147,7 @@ bad3 = users & select {.id, rn = rowNumber [asc .age]}
 | `over spec (sum expr`), `over spec (avg expr`) | `maybe` |
 | `over spec count` | `int` |
 
-```haskell
+```cagara-fragment
 ranked =
   orders
   & select {.id, rn = rowNumber {partition = [.user_id], order = [desc .amount]}}
@@ -1160,7 +1160,7 @@ FROM public.orders;
 
 A running total uses a frame:
 
-```haskell
+```cagara-fragment
 running =
   orders
   & select {
@@ -1189,7 +1189,7 @@ error (`expected winspec ?a, found frame`); wrap it:
 Because a window is computed per row, it cannot appear in a place that must be
 normalized before rows exist. These are rejected, each with a targeted message:
 
-```haskell
+```cagara-fragment
 bad1 = orders & where ((rowNumber {order = [desc .amount]}) <= 3)
 -- this argument contains a window function; windows cannot nest
 -- (compute it in an earlier `select` stage)
@@ -1211,7 +1211,7 @@ until a stage has computed it.
 The pattern is always the same: compute the window in its own stage, then use
 the new column in the next one.
 
-```haskell
+```cagara-fragment
 ranked = orders & select {.id, rn = rowNumber {order = [desc .amount]}}
 top3   = ranked & where (.rn <= 3)
 ```
@@ -1240,7 +1240,7 @@ with the same types, matched by name, so the two may list them in either order. 
 result keeps the columns and order of the subject, which is the query written first
 (`users &| vips` answers in `users`' order):
 
-```haskell
+```cagara-fragment
 everyone = users &| vips        -- union
 both     = users &^ vips        -- intersect
 rest     = users &~ vips        -- except
@@ -1250,7 +1250,7 @@ allUsers = users &! vips        -- unionAll
 Each one also has a named function. A stage takes its subject **last**, and for
 a set operation the subject is the left operand:
 
-```haskell
+```cagara-fragment
 everyone = union vips users          -- users UNION vips
 both     = intersect vips users      -- users INTERSECT vips
 rest     = except vips users         -- users EXCEPT vips
@@ -1267,7 +1267,7 @@ not observable.
 
 `distinct` removes duplicate rows:
 
-```haskell
+```cagara-fragment
 names = users & select {.name} & distinct
 ```
 
@@ -1278,7 +1278,7 @@ otherwise change which rows are considered duplicates.
 
 Membership tests use `inList` (also available as `in`):
 
-```haskell
+```cagara-fragment
 t = users & where (inList [1, 2, 3] .id)
 ```
 
@@ -1300,7 +1300,7 @@ Cagara — you can read it, and it is the best reference for what is available.
 It is built on the `sql "..."` and `primitive "..."` **body forms**, which are
 the whole of what the Rust core provides:
 
-```haskell
+```cagara
 table : string -> string -> query ?r = primitive "__table"
 upper : expr ?r string -> expr ?r string = sql "UPPER($1)"
 ```
@@ -1313,7 +1313,7 @@ text `sql` reads. Nothing about it is in scope.
 
 A module that wants none of it puts this on the **first line**:
 
-```haskell
+```cagara
 -- no prelude
 table : string -> string -> query ?r = primitive "__table"
 t : query { a = int } = table "s" "t"
@@ -1333,7 +1333,7 @@ groups.
 
 Functions are written with `=>`:
 
-```haskell
+```cagara
 addOne = x => x + 1
 add = a => b => a + b
 ```
@@ -1341,7 +1341,7 @@ add = a => b => a + b
 **Arguments come last-in-the-signature, subject-last in usage.** This makes
 partial application a reusable transformation:
 
-```haskell
+```cagara-fragment
 coalesce 0          -- a function: turn a maybe int into an int
 addDays 7           -- a function: shift a date a week later
 contains "@"        -- a function: test a string
@@ -1365,7 +1365,7 @@ levels; the prelude defines what they mean, like every other operator.
 
 Composition with `>>>` is why subject-last matters:
 
-```haskell
+```cagara-fragment
 clean = users & select {.id, e = .email & trim >>> lower}
 ```
 
@@ -1373,7 +1373,7 @@ Because `&` is the pipeline it sits at level 1, one above `$`, so its right
 operand is a whole expression — the same as in Haskell, where `&` is `infixl 1`
 and `==` is `infix 4`. Compare after applying by parenthesising:
 
-```haskell
+```cagara-fragment
 -- `.a & toInt` is the applied value; without the parens `&` would swallow the
 -- comparison into its right operand.
 is_five = users & select { ok = (.a & toInt) == 5 }
@@ -1382,7 +1382,7 @@ is_five = users & select { ok = (.a & toInt) == 5 }
 A function name can be bound to another definition, and calling that alias is
 the same as calling what it names:
 
-```haskell
+```cagara-fragment
 up = upper                    -- an alias for a template
 myCase = caseWhen             -- `caseWhen` is itself an alias of `ifThenElse`
 s = sum                       -- an alias of an overload set
@@ -1400,7 +1400,7 @@ provides one — which is why `up`, `s` and `myCase` can be called at all.
 A name defined more than once, each with a type signature, is an **overload
 set**. The compiler picks the definition whose signature fits each use:
 
-```haskell
+```cagara-fragment
 _+_ : expr r int -> expr r int -> expr r int
 _+_ : expr r float -> expr r float -> expr r float
 ```
@@ -1411,7 +1411,7 @@ A helper whose overloads stay open keeps them as *holes* in its type, and every
 use fills them in — so one helper can be used at several types in the same
 query:
 
-```haskell
+```cagara-fragment
 twice = x => x + x
 t = users & select { a = twice .age, b = twice .amount }
 ```
@@ -1434,7 +1434,7 @@ A helper that reads a named column can still have a signature: name the fields
 it needs and use `| r` for the rest of the row. A bare `query ?r` says nothing
 about the row's fields, so it cannot be used for a column-reading helper:
 
-```haskell
+```cagara
 byId : expr { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
   i => q => where (.id == i) q
 ```
@@ -1469,7 +1469,7 @@ as 7 days and 3 months, so the date units the prelude spells are `DAY`, `MONTH` 
 `YEAR` (plus `HOUR`/`MINUTE`/`SECOND`, and `WEEK`/`QUARTER` for the `trunc*` helpers).
 String literals widen to `date` and `timestamp`, so comparisons read naturally:
 
-```haskell
+```cagara-fragment
 recent = orders & where (.created_at >= "2024-01-01")
 ```
 
@@ -1483,7 +1483,7 @@ types each function accepts, and the traps the signatures alone do not tell you 
 The lists in [section 12](#12-functions-types-and-the-prelude) say what exists.
 This section says how to *use* it. All of these examples share one table:
 
-```haskell
+```cagara
 orders : query { id = int, email = string, name = string, amount = float, status = string, created_at = timestamp, due = date } =
   table "public" "orders"
 ```
@@ -1512,7 +1512,7 @@ The order is the reverse of the SQL spelling, deliberately: `substring 1 3 .s`
 reads "three characters from position 1 of `.s`", and because the subject is
 last, `substring 1 3` is itself a reusable function.
 
-```haskell
+```cagara-fragment
 clean = orders & select {
   .id,
   slug = replaceAll " " "-" (trim .name),
@@ -1542,7 +1542,7 @@ the end of the string".
 
 These two are easy to reach for interchangeably, and they are not the same:
 
-```haskell
+```cagara-fragment
 a = orders & select { .id, has_at = contains "@" .email, plain = like "a%b" .name }
 ```
 
@@ -1555,7 +1555,7 @@ matches exactly one. `contains`, `startsWith`, and `endsWith` are plain substrin
 tests built on `strpos`, so `%` and `_` are literal characters there — which is
 what you want when testing for text a user typed:
 
-```haskell
+```cagara-fragment
 -- Finds a literal percent sign; like "%100%%" would need escaping.
 a = orders & where (contains "100%" .status)
 ```
@@ -1602,7 +1602,7 @@ The asymmetry is the point: a calendar day has no hour, and adding two hours to 
 `date` has no answer that is still a `date`. Asking anyway is a type error that
 names the fix:
 
-```haskell
+```cagara-fragment
 bad = orders & select {.id, h = hour .due}
 ```
 
@@ -1612,7 +1612,7 @@ error: field `due`: type mismatch: expected timestamp, found date
 
 Convert first with `toTimestamp` when you genuinely want the time:
 
-```haskell
+```cagara-fragment
 t = orders & select {.id, h = hour (toTimestamp .due)}
 ```
 
@@ -1621,7 +1621,7 @@ t = orders & select {.id, h = hour (toTimestamp .due)}
 A string literal widens to `date` or `timestamp` where one is expected, which is
 why comparisons read naturally:
 
-```haskell
+```cagara-fragment
 recent = orders & where (.created_at >= "2024-01-01" && .created_at < "2025-01-01")
 ```
 
@@ -1629,7 +1629,7 @@ But widening is driven by the **expected type**, and a bare literal passed to an
 overloaded function gives the checker nothing to go on. That split explains two
 results that look inconsistent until you see the rule:
 
-```haskell
+```cagara-fragment
 ok   = orders & select { x = daysBetween "2024-01-01" "2024-02-01" }  -- both widen to date
 ok2  = orders & select { x = .due > "2024-01-01" }                    -- widens for the comparison
 bad  = orders & select { x = addDays 7 "2024-01-01" }                 -- error: string, not date
@@ -1641,7 +1641,7 @@ widens. `addDays` and `yearOfDate` are each overloaded across `date` and `timest
 so a bare literal is ambiguous and stays a `string`. The fix is to say which one
 you mean, with `toDate` / `toTimestamp`:
 
-```haskell
+```cagara-fragment
 ok = orders & select { x = addDays 7 (toDate "2024-01-01") }
 ```
 
@@ -1660,7 +1660,7 @@ Conversions are explicit, in both directions:
 | `toString x` | `int`, `float`, `date`, or `timestamp` | `string` |
 | `toBool x` | `int` or `float` | `bool` |
 
-```haskell
+```cagara-fragment
 t = orders & select {
   .id,
   day = toDate .created_at,
@@ -1688,7 +1688,7 @@ write it once: the language reads strftime's `%Y %m %d %H %M %S` (plus `%%`), an
 target wants; a C-style `%M` means *minutes*, so passing the string through
 untranslated would turn a month name into a number.
 
-```haskell
+```cagara-fragment
 t = orders & select {
   .id,
   parsed = parseDate "%Y%m%d" .packed,          -- "20240131" -> date
@@ -1724,7 +1724,7 @@ known-good input or your own `CASE WHEN pg_input_is_valid(x, 'date') THEN …`
 Every function above is written for a present value, and none has a nullable
 overload. `lift` is the one combinator that bridges the gap. The function comes first, as in `map`, so it can be reused on its own:
 
-```haskell
+```cagara-fragment
 t = orders & select {
   .id,
   packed = lift (parseDate "%Y%m%d") .packed_date,   -- maybe string -> maybe date
@@ -1746,7 +1746,7 @@ timestamp as text, `toString (toDate .created_at)` still says that explicitly.
 `add*` functions shift a value by a signed count — negative goes back — and
 `trunc*` functions return the start of the containing period:
 
-```haskell
+```cagara-fragment
 t = orders & select {
   .id,
   next_month = addMonths 1 .created_at,
@@ -1788,7 +1788,7 @@ Three details worth remembering:
 Truncation is what makes date bucketing work, because the result is still a date
 you can group and sort by:
 
-```haskell
+```cagara-fragment
 monthly = orders & agg {
   month_start = group (truncMonth .created_at),
   orders = count,
@@ -1810,7 +1810,7 @@ Use `group` on the truncated expression rather than grouping the raw timestamp:
 Because the subject is last, these functions are all reusable transformations,
 which is the idiomatic way to name a cleaning step once:
 
-```haskell
+```cagara-fragment
 normalize = trim >>> lower              -- a function of a string
 clean = orders & select {.id, email = .email & normalize}
 half = substring 1 2                    -- a function of a string
@@ -1829,7 +1829,7 @@ Because a stage is just a function from a query to a query, a definition that
 is *any* such function can be used as a stage. The body may apply a single
 stage, or thread the query through several:
 
-```haskell
+```cagara-fragment
 no_id  = omit "id"                        -- point-free: the body is the stage
 big    = q => where (.age > 18) q         -- a lambda naming its parameter
 adults = q => where (.name != "") (where (.age > 18) q)   -- stages in sequence
@@ -1841,14 +1841,14 @@ b = users & big
 A stage's own parameters come **before** the query, following subject-last, so
 a helper may be partly configured at the use:
 
-```haskell
+```cagara-fragment
 byAge = n => q => where (.age > n) q
 grown = users & byAge 21
 ```
 
 An inline lambda works the same way, wherever a stage is expected:
 
-```haskell
+```cagara-fragment
 users & (q => where (.age > 18) q)
 ```
 
@@ -1856,7 +1856,7 @@ A parameter can carry its own annotation, in parentheses, and it is checked
 rather than merely noted: the body is typed with the parameter at that type,
 and every call site has to supply it.
 
-```haskell
+```cagara-fragment
 onlyAdults = (q : query {id = int, name = string, age = int}) =>
   q & where (.age > 18)
 
@@ -1872,7 +1872,7 @@ promise the helper works at every row.
 Because a stage is any function from a query to a query, stages also **compose**
 with `>>>` (and its mirror `<<<`) like any other function:
 
-```haskell
+```cagara-fragment
 public_ids = select {.id} >>> where (.id > 1)
 t = users & public_ids
 u = users & (select {.id} >>> where (.id > 1) >>> select {.id})   -- chains
@@ -1897,7 +1897,7 @@ too. The names that *are* plain templates are the ones no engine disagrees about
 
 The same expression therefore lowers differently depending on `--dialect`:
 
-```haskell
+```cagara-fragment
 t = orders & select {.id, y = yearOfDate .created_at, d = dayOfWeek .created_at}
 ```
 
@@ -1932,7 +1932,7 @@ saying so.
 When the prelude does not have what you need, a `sql` template drops down to
 SQL text with `$1`, `$2`, ... placeholders:
 
-```haskell
+```cagara
 myUpper : expr ?r string -> expr ?r string = sql "UPPER($1)"
 ```
 
@@ -1960,7 +1960,7 @@ unrecognized intrinsic is a compile error rather than SQL passed through. See
 
 Imports are relative to the importing file. The prelude is always available.
 
-```haskell
+```cagara-fragment
 import "schema.cagara" as schema
 
 public_users = schema.users & select {.id, .name}
@@ -1969,7 +1969,7 @@ public_users = schema.users & select {.id, .name}
 `as` is optional and decides how the module's definitions are reached. With an
 alias they stay behind it, and the bare name is not in scope:
 
-```haskell
+```cagara-fragment
 import "sch.cagara" as s
 x = users & select {.id}     -- error: unknown name `users`
 y = s.users & select {.id}   -- the aliased spelling
@@ -1986,7 +1986,7 @@ from anywhere. Cycles and duplicate definitions are reported.
 
 Modules are also how you share table declarations:
 
-```haskell
+```cagara-fragment
 -- schema.cagara
 users : query { id = int, name = string, age = int, active = bool, password_hash = string } =
   table "public" "users"
@@ -2006,7 +2006,7 @@ read the output.
 **Stages fuse** into one `SELECT` when that is safe. Filters, projections, and
 sorts on the same source become clauses of one query:
 
-```haskell
+```cagara-fragment
 t = orders & where (.status == "paid") & select {.id, .amount} & order [asc .id]
 ```
 
@@ -2018,7 +2018,7 @@ SELECT id, amount FROM public.orders WHERE (status = 'paid') ORDER BY id NULLS L
 against the aggregate outputs, so the grouped `SELECT` is lowered into a
 subquery and the filter sits outside it:
 
-```haskell
+```cagara-fragment
 t = orders & agg { user_id = group .user_id, total = coalesce 0.0 (sum .amount) } & where (.total > 100.0)
 ```
 
@@ -2034,7 +2034,7 @@ The filter is `HAVING`: it reads the group's own values.
 grouped rows and something that runs after grouping sits in between — a second
 `agg`, a `limit`, a `distinct`:
 
-```haskell
+```cagara-fragment
 u = orders & select {.id, rn = rowNumber { order = [asc .id] }} & where (.rn <= 3)
 v = orders & agg { u = group .user_id, n = count } & limit 5 & where (.n > 5)
 ```

@@ -2737,12 +2737,21 @@ impl<'w> Checker<'w> {
                 ));
                 Ok(())
             }
+            // Integer literals widen to the wider numeric types, and string
+            // literals to the two temporal ones. `decimal` belongs with `float`:
+            // an int is *exactly* representable as a decimal, so accepting
+            // `2` where `decimal 18 2` is expected is the same concession as
+            // accepting it where `float` is, and leaving it out made the two
+            // numeric types disagree for no reason a reader could see —
+            // `.a > 2` worked on a `float` column and was rejected one line later
+            // on a `decimal` one.
             Ty::Con(t, args)
                 if args.is_empty()
                     && matches!((s, t), ("int", "float") | ("string", "date" | "timestamp")) =>
             {
                 Ok(())
             }
+            Ty::Con(t, _) if matches!((s, t), ("int", "decimal")) => Ok(()),
             _ => self.unify(&con(s), target),
         }
     }

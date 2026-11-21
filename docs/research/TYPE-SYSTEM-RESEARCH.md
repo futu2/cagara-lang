@@ -46,7 +46,7 @@
 
 ### 1.1 类型
 
-```haskell
+```cagara-fragment
 type Expr (r :: Row) a = ReaderT r ExprM a
 -- 或者：newtype Expr r a = Expr (ReaderT r ExprM a)
 
@@ -66,7 +66,7 @@ field = asks (getField @l)
 
 **能自动 lift（结果类型不变）：**
 
-```haskell
+```cagara-fragment
 instance Num a       => Num (Expr r a)        -- (+) = liftA2 (+), fromInteger = pure . fromInteger
 instance Fractional a => Fractional (Expr r a)
 instance Semigroup a => Semigroup (Expr r a)  -- (<>) = liftA2 (<>)
@@ -78,7 +78,7 @@ instance IsString (Expr r String)             -- fromString = pure . fromString
 
 **不能直接用 Haskell 类（结果类型要变）：**
 
-```haskell
+```cagara-fragment
 -- Haskell 的 Eq 是 a -> a -> Bool，不能变成 a -> a -> Expr r Bool
 -- 所以需要 lifted class：
 class LiftEq a where
@@ -97,13 +97,13 @@ class LiftBool where
 `ifThenElse`/`case` 类似：它们的返回类型是 `Expr r a`，但条件/分支是表达式；
 需要 primitive/类：
 
-```haskell
+```cagara-fragment
 ifThenElse :: Expr r Bool -> Expr r a -> Expr r a -> Expr r a
 ```
 
 **`Maybe` 在值层，不在 `ReaderT` 层：**
 
-```haskell
+```cagara-fragment
 just, nothing :: a -> Expr r (Maybe a) / Expr r (Maybe a)
 coalesce      :: Expr r a -> Expr r (Maybe a) -> Expr r a
 isNull        :: Expr r (Maybe a) -> Expr r Bool
@@ -152,7 +152,7 @@ local f (pure x) = pure x
 
 ### 2.1 Deep Reader（推荐给编译器）
 
-```haskell
+```cagara-fragment
 data ExprF (r :: Row) a where
   Field :: HasField l r a => Label l -> ExprF r a
   Lit   :: a -> ExprF r a
@@ -174,7 +174,7 @@ newtype Expr (r :: Row) a = Expr (Free (ExprF r) a)
 
 ### 2.2 Tagless final（推荐给库/预置库）
 
-```haskell
+```cagara-fragment
 class ExprLang (m :: Row -> Type -> Type) where
   field :: HasField l r a => Label l -> m r a
   lit   :: a -> m r a
@@ -537,7 +537,7 @@ Code (Expr r a)  -- quoted expression（LID）
 
 ## 9. 方言 capability
 
-```haskell
+```cagara-fragment
 data Dialect = Postgres | DuckDB | SQLite | BigQuery | ...
 data Feature = FullJoin | NullsFirst | Decimal | TryCast | ...
 class Supports (d :: Dialect) (f :: Feature)

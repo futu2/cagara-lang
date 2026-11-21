@@ -23,7 +23,7 @@
 本文用一套 Haskell 风格、接近 Cagara 的伪语法，重点在表达式结构，
 不在最终关键字：
 
-```haskell
+```cagara-fragment
 -- 表：带行类型
 orders : Rel { id = int, user_id = int, amount = Decimal 18 2,
                status = string, created_at = date }
@@ -105,7 +105,7 @@ LIMIT 10;
 
 表达式：
 
-```haskell
+```cagara-fragment
 adults =
   do
     u <- users
@@ -117,7 +117,7 @@ adults =
 
 或者无 `do` 的管道：
 
-```haskell
+```cagara-fragment
 adults =
   users
   & filter (\u -> u.age >= 18 && u.active)
@@ -149,7 +149,7 @@ WHERE o.status = 'paid';
 
 表达式：
 
-```haskell
+```cagara-fragment
 order_names =
   do
     o <- orders
@@ -183,7 +183,7 @@ LEFT JOIN orders o ON u.id = o.user_id;
 
 表达式（一种设计）：
 
-```haskell
+```cagara-fragment
 user_orders =
   leftJoin orders (\u o -> u.id == o.user_id) users
   -- 结果行：{ left = users, right = Maybe orders }
@@ -227,7 +227,7 @@ LIMIT 10;
 
 表达式（糖）：
 
-```haskell
+```cagara-fragment
 revenue =
   orders
   & filter (.status == "paid")
@@ -243,7 +243,7 @@ revenue =
 
 核心展开（`summarize` 的语义）：
 
-```haskell
+```cagara-fragment
 revenue =
   orders
   & filter (.status == "paid")
@@ -287,7 +287,7 @@ GROUP BY user_id;
 
 表达式：
 
-```haskell
+```cagara-fragment
 & summarize (.user_id)
     { refunded = sumIf (.status == "refund") .amount
     , statuses = countDistinct .status
@@ -297,7 +297,7 @@ GROUP BY user_id;
 
 核心：
 
-```haskell
+```cagara-fragment
 & groupBy (.user_id)
 & fmap (foldMap1 (\o ->
     { refunded = if o.status == "refund" then Sum o.amount else mempty
@@ -329,7 +329,7 @@ GROUP BY GROUPING SETS ((region, product), (region), ());
 
 表达式（一种写法）：
 
-```haskell
+```cagara-fragment
 by_region_product =
   sales & summarize (.region, .product) { total = sum .amount }
 
@@ -368,7 +368,7 @@ GROUP BY u.id;
 
 表达式：
 
-```haskell
+```cagara-fragment
 user_totals =
   leftJoin orders (\u o -> u.id == o.user_id) users
   & fmap \{ l, r } ->
@@ -416,7 +416,7 @@ SELECT DISTINCT id, email FROM (
 
 表达式：
 
-```haskell
+```cagara-fragment
 all_contacts =
   (customers & fmap (\c -> { id = c.id, email = c.email }))
   <> (suppliers & fmap (\s -> { id = s.id, email = s.email }))
@@ -452,7 +452,7 @@ SELECT id FROM customers WHERE region IN ('EU', 'APAC');
 
 表达式：
 
-```haskell
+```cagara-fragment
 with_orders =
   customers & semiJoin orders (\c o -> c.id == o.customer_id)
 
@@ -486,7 +486,7 @@ FROM customers c;
 
 表达式：
 
-```haskell
+```cagara-fragment
 customer_max =
   leftJoin orders (\c o -> c.id == o.customer_id) customers
   & fmap \{ l, r } -> { id = l.id, amount = r <&> .amount }
@@ -521,7 +521,7 @@ WHERE rn <= 3;
 
 表达式：
 
-```haskell
+```cagara-fragment
 top3 =
   orders
   & window (partitionBy (.user_id)) (orderBy (desc .amount))
@@ -553,7 +553,7 @@ FROM orders;
 
 表达式：
 
-```haskell
+```cagara-fragment
 running =
   orders
   & window (partitionBy (.user_id)) (orderBy (asc .created_at))
@@ -586,7 +586,7 @@ ORDER BY user_id, created_at DESC;
 
 表达式：
 
-```haskell
+```cagara-fragment
 latest =
   orders
   & window (partitionBy (.user_id)) (orderBy (desc .created_at))
@@ -613,7 +613,7 @@ LIMIT 20 OFFSET 40;
 
 表达式：
 
-```haskell
+```cagara-fragment
 page2 =
   users
   & sortOn (ascNullsFirst .name, desc .id)
@@ -646,7 +646,7 @@ GROUP BY p.user_id;
 
 表达式：
 
-```haskell
+```cagara-fragment
 paid = orders & filter (.status == "paid")
 
 report =
@@ -676,7 +676,7 @@ f = pd => a & where (.k == pd) & select { k2 = .k } & where (.k2 >= pd)
 
 在两级/staged 设计里：
 
-```haskell
+```cagara-fragment
 f : Param Date -> Rel { k : string, k2 : string }
 f d =
   do
@@ -712,7 +712,7 @@ ORDER BY 1;
 
 表达式：
 
-```haskell
+```cagara-fragment
 monthly =
   orders
   & summarize (dateTrunc Month .created_at) { n = count }
@@ -737,7 +737,7 @@ GROUP BY user_id;
 
 表达式：
 
-```haskell
+```cagara-fragment
 payments : Rel { user_id = int, amount = Decimal 18 2 }
 & summarize (.user_id) { total = sum .amount }
 ```
@@ -760,7 +760,7 @@ SELECT id FROM t WHERE NOT (x = 1);  -- NULL x 仍不匹配
 
 表达式：
 
-```haskell
+```cagara-fragment
 -- x : Maybe int
 eq_one = t & filter (\r -> r.x == just 1)      -- 只有 Just 1
 is_null = t & filter (isNothing .x)
@@ -792,7 +792,7 @@ FROM orders GROUP BY user_id;
 
 表达式（一种写法）：
 
-```haskell
+```cagara-fragment
 & summarize (.user_id) { amounts = Collect .amount }   -- list monoid
 & fmap (\g -> { g | median = percentile 0.5 g.amounts })
 ```
@@ -818,7 +818,7 @@ SELECT * FROM org;
 
 表达式：
 
-```haskell
+```cagara-fragment
 org = fix \self ->
   (employees & filter (isNothing .manager_id)
              & fmap (\e -> { e | depth = 0 }))
@@ -914,7 +914,7 @@ Query r
 
 ### 9.4 一个可能的完整 surface
 
-```haskell
+```cagara-fragment
 report =
   do
     o <- orders

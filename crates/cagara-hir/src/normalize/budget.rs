@@ -65,7 +65,7 @@ impl Budget {
     /// Account for entering a definition.
     pub(crate) fn enter(&mut self, origin: Origin) -> Result<(), Control> {
         if self.depth >= MAX_DEPTH {
-            return Err(Control::unsupported(
+            return Err(Control::limit(
                 origin,
                 format!(
                     "this definition expands through more than {MAX_DEPTH} definitions; \
@@ -86,7 +86,7 @@ impl Budget {
     pub(crate) fn spend(&mut self, origin: Origin) -> Result<(), Control> {
         self.work += 1;
         if self.work > MAX_WORK {
-            return Err(Control::unsupported(
+            return Err(Control::limit(
                 origin,
                 format!(
                     "this definition expands to more than {MAX_WORK} normalization steps; \
@@ -114,7 +114,12 @@ mod tests {
             budget.spend(origin()).expect("within the budget");
         }
         let refusal = budget.spend(origin()).expect_err("past the budget");
-        assert!(matches!(refusal, Control::Unsupported { .. }));
+        // A limit, not a capability gap: it must reach the user as a diagnostic
+        // rather than as `internal error`.
+        let Control::Program(error) = refusal else {
+            panic!("exceeding a documented limit must be a diagnostic, not a compiler gap");
+        };
+        assert_eq!(error.fault, crate::core::Fault::Limit);
     }
 
     #[test]

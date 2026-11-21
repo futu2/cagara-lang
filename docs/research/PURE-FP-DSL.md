@@ -62,7 +62,7 @@ Nothing`、`undefined`、`Int` 溢出、`error`、异常、`unsafePerformIO` 都
 
 ### 2.1 查询是语法，不是执行
 
-```haskell
+```cagara-fragment
 data QueryF r a
   = Table   (Table r)
   | Empty
@@ -93,7 +93,7 @@ data Query a = Free QueryF a      -- 或 Fix QueryF
 
 ### 2.2 归一化 = 自然变换，后端 = `cata`
 
-```haskell
+```cagara-fragment
 normalize :: Query a -> Query a
 toSQL     :: Query a -> SQL d     -- cata over QueryF
 evalBag   :: Query a -> Bag a     -- 参考语义（测试/证明用）
@@ -129,7 +129,7 @@ Applicative/Arrow，内部 free monad**。
 
 ### 3.1 关系层：bag ringad
 
-```haskell
+```cagara-fragment
 newtype Rel r = Rel (Bag r)
 -- Functor, Applicative, Monad, MonadPlus, Alternative
 -- Semigroup/Monoid  : unionAll (<>) / empty
@@ -144,7 +144,7 @@ newtype Rel r = Rel (Bag r)
 
 ### 3.2 分组层：`Map` + `NonEmpty` + `foldMap`
 
-```haskell
+```cagara-fragment
 type Group k a = Map k (NonEmpty a)          -- 组非空，这是 SQL 的事实
 groupBy :: Ord k => (a -> k) -> Rel a -> Group k a
   -- 实现：foldMap (\a -> singleton (k a) (a :| []))
@@ -165,7 +165,7 @@ foldMap0 :: Monoid m    => (a -> m) -> Rel a -> Maybe m
 
 ### 3.3 呈现层：`Ordered` + comonad
 
-```haskell
+```cagara-fragment
 newtype Ordered a = Ordered [a]              -- 带排序见证；允许空结果
 sortOn :: Ord k => (a -> k) -> Rel a -> Ordered a
 take   :: Int -> Ordered a -> Ordered a
@@ -200,7 +200,7 @@ drop   :: Int -> Ordered a -> Ordered a
 Cagara 已经有行类型与 `keyMap`/`removeKey`/`merge`/`mapValue`；Haskell 化是
 把它们从"检查器里的 reducer"提升为**类型级函数**：
 
-```haskell
+```cagara-fragment
 type family Merge (r :: Row) (s :: Row) :: Row
   -- 冲突时 TypeError "duplicate label"
 type family Remove (l :: Symbol) (r :: Row) :: Row
@@ -223,7 +223,7 @@ type family Disjoint (r :: Row) (s :: Row) :: Constraint
 
 ### 4.2 相（phase）→ GADT / grade
 
-```haskell
+```cagara-fragment
 data Phase = Row | Agg | Win | Invalid      -- Invalid 由无方程的 Combine 产生
 data Expr (p :: Phase) r a where
   Column :: HasField l r a => Expr 'Row r a
@@ -240,7 +240,7 @@ type family Combine (p :: Phase) (q :: Phase) :: Phase
 
 ### 4.3 方言 → 类型类 capability
 
-```haskell
+```cagara-fragment
 data Dialect = Postgres | DuckDB | SQLite | BigQuery | ...
 data Feature = FullJoin | NullsFirst | Decimal | TryCast | ...
 class Supports (d :: Dialect) (f :: Feature)
@@ -255,7 +255,7 @@ fullJoin :: Supports d 'FullJoin => ... -> SQL d
 
 ### 4.4 基数 → grade（可选）
 
-```haskell
+```cagara-fragment
 data Card = One | Many
 Rel (c :: Card) r
 joinOne  :: Rel 'One  r -> ...
@@ -269,7 +269,7 @@ joinMany :: Rel 'Many r -> ...
 
 ### 4.5 精化 / totality
 
-```haskell
+```cagara-fragment
 NonEmpty a, NonZero a, Nat, Decimal p s, Between lo hi
 safeDiv :: Int -> Int -> Maybe Int
 div     :: Int -> NonZero Int -> Int
@@ -290,7 +290,7 @@ div     :: Int -> NonZero Int -> Int
 
 暴露一个**封闭的 prelude 类层次**（用户可以 `deriving`，但先不允许自定义实例）：
 
-```haskell
+```cagara-fragment
 Functor, Applicative, Monad, MonadPlus, Alternative
 Semigroup, Monoid, Foldable
 Semiring (或 Ringad: 0/1/+/×)
@@ -354,7 +354,7 @@ Haskell mind model 的核心不是"有 type class"，而是**类 + 定律 + 可�
 
 ### 6.1 `do` 与 combinators
 
-```haskell
+```cagara-fragment
 -- 关系层：do = comprehension；guard = WHERE；pure = SELECT
 adults = do
   u <- users

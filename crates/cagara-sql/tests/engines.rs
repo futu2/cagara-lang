@@ -4480,7 +4480,6 @@ INSERT INTO main.r VALUES (1, 'x'), (2, 'u');\n";
         None => {}
     }
 }
-
 /// No test in this file panics because an engine is absent.
 ///
 /// Two CI jobs run this binary under conditions where an engine is deliberately
@@ -4490,34 +4489,117 @@ INSERT INTO main.r VALUES (1, 'x'), (2, 'u');\n";
 /// jobs: one test with no guard at all, and one whose guard covered the test as a
 /// whole when it needed to cover each engine separately.
 ///
-/// `rows_or_skip` and `pg_rows_or_skip` own that decision now, so the rule this
-/// checks is simply that the file contains no other way to learn an engine is gone.
-/// It is a source scan rather than a run, because the failure only appears in an
+/// `rows_or_skip` and `pg_rows_or_skip` own that decision now. This checks that the
+/// file has no *other* way to learn an engine is gone, in three shapes:
+///
+/// 1. a `None` arm that panics, which is a test making the call on its own;
+/// 2. a sanctioned helper's `Option` unwrapped, which turns the skip it just
+///    decided into the panic it exists to prevent;
+/// 3. the engine environment read anywhere but the four functions that own it.
+///
+/// Shape 2 and 3 are here because the first version of this test only looked for
+/// shape 1 — it scanned for a literal `None => panic!(` prefix, so
+/// `rows_or_skip(..).expect("...")` and a fresh `std::env::var("CAGARA_ENGINES")`
+/// in a new test both sailed past the guard whose entire purpose was to catch
+/// them. A source scan rather than a run, because the failure only appears in an
 /// environment most local runs do not have — which is exactly why the bug survived
 /// to a release.
 #[test]
 fn no_test_decides_for_itself_that_an_engine_is_absent() {
     let src = include_str!("engines.rs");
-    // The two helpers are the sanctioned paths; a `None` arm that panics is a test
-    // making the call on its own.
-    let offenders: Vec<(usize, &str)> = src
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            let t = line.trim();
-            t.starts_with("None => panic!(")
-                && !t.contains("disappeared between the check and the run")
-                && !t.contains("is not installed (CAGARA_REQUIRE_ENGINES is set)")
+    let lines: Vec<&str> = src.lines().collect();
+
+    // The scan must not read itself: this function contains every pattern it looks
+    // for, as string literals.
+    let self_start = lines
+        .iter()
+        .position(|l| l.starts_with("fn no_test_decides_for_itself_that_an_engine_is_absent"))
+        .expect("the scanner's own definition");
+    let self_end = self_start
+        + (self_start..lines.len())
+            .find(|&i| lines[i] == "}")
+            .expect("the scanner's closing brace")
+        - self_start;
+    let scanned = |i: usize| i < self_start || i > self_end;
+
+    // The four functions allowed to ask the environment about engines. Everything
+    // else routes through them, so the decision has one home.
+    const ENV_READERS: [&str; 4] = [
+        "engines_disabled",
+        "allowed_engines",
+        "engine_enabled",
+        "must_run",
+    ];
+    const ENGINE_ENV: [&str; 3] = [
+        "CAGARA_NO_ENGINES",
+        "CAGARA_ENGINES",
+        "CAGARA_REQUIRE_ENGINES",
+    ];
+    // The panic messages that are about an engine disappearing *after* it was
+    // found, which is a real failure rather than an absence.
+    const EXPLAINED: [&str; 2] = [
+        "disappeared between the check and the run",
+        "is not installed (CAGARA_REQUIRE_ENGINES is set)",
+    ];
+
+    /// The name of the top-level `fn` that contains line `at`.
+    fn enclosing_fn<'a>(lines: &[&'a str], at: usize) -> Option<&'a str> {
+        (0..=at).rev().find_map(|i| {
+            let line = lines[i];
+            line.strip_prefix("fn ")
+                .and_then(|rest| rest.split(['(', '<']).next())
+                .map(str::trim)
         })
-        .map(|(i, line)| (i + 1, line.trim()))
+    }
+
+    let offenders: Vec<(usize, &str, &str)> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| scanned(*i))
+        .filter_map(|(i, raw)| {
+            let t = raw.trim();
+            // Prose, not code: a comment may name the shapes this looks for, and
+            // the doc above this test does exactly that.
+            if t.starts_with("//") {
+                return None;
+            }
+            if t.starts_with("None => ")
+                && [
+                    "panic!",
+                    "unreachable!",
+                    "todo!",
+                    "unimplemented!",
+                    "expect(",
+                ]
+                .iter()
+                .any(|m| t.contains(m))
+                && !EXPLAINED.iter().any(|e| t.contains(e))
+            {
+                return Some((i + 1, *raw, "a `None` arm that panics"));
+            }
+            if (t.contains("rows_or_skip(") || t.contains("pg_rows_or_skip("))
+                && (t.contains(".unwrap()") || t.contains(".expect("))
+            {
+                return Some((i + 1, *raw, "unwraps a skip decision"));
+            }
+            if t.contains("std::env::var") && ENGINE_ENV.iter().any(|v| t.contains(v)) {
+                let owner = enclosing_fn(&lines, i);
+                if !owner.is_some_and(|f| ENV_READERS.contains(&f)) {
+                    return Some((i + 1, *raw, "reads the engine environment directly"));
+                }
+            }
+            None
+        })
         .collect();
+
     assert!(
         offenders.is_empty(),
-        "these lines panic when an engine is absent instead of skipping; route them \
-         through `rows_or_skip` or `pg_rows_or_skip`:\n{}",
+        "these lines decide for themselves that an engine is absent; route them \
+         through `rows_or_skip`, `pg_rows_or_skip`, or one of {}:\n{}",
+        ENV_READERS.join(", "),
         offenders
             .iter()
-            .map(|(n, l)| format!("  engines.rs:{n}: {l}"))
+            .map(|(n, l, why)| format!("  engines.rs:{n}: {why}: {l}"))
             .collect::<Vec<_>>()
             .join("\n")
     );

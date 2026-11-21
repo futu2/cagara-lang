@@ -39,7 +39,7 @@ is handled with `coalesce` when a missing value should have a default. After a
 left join, for example, `sum .amount` keeps SQL's `SUM(amount)` meaning, while
 `sum (coalesce 0.0 .amount)` treats a missing amount as zero:
 
-```haskell
+```cagara
 total = coalesce 0.0 (sum .amount)
 ```
 
@@ -48,7 +48,7 @@ nulls — counting a nullable column *is* counting its non-null values, so there
 rule to restate and no helper needed. `countOfMaybe` still exists as an alias for
 queries written against it, and reads well on a nullable join side:
 
-```haskell
+```cagara
 matches = countOfMaybe .right_id
 ```
 

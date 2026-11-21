@@ -449,7 +449,7 @@ D( Σ_i ∏_j q_ij )
 
 ### 7.3 方言
 
-```haskell
+```cagara-fragment
 class Supports (d :: Dialect) (f :: Feature)
 compile :: forall d. KnownDialect d => Query () r -> SQL d
 ```
@@ -463,7 +463,7 @@ compile :: forall d. KnownDialect d => Query () r -> SQL d
 
 **核心 surface：**
 
-```haskell
+```cagara-fragment
 -- 关系（Query 用 >>> 组合，或用 >>= 做依赖 bind）
 q >>> map e
 q >>> filter p

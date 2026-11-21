@@ -110,6 +110,16 @@ impl Control {
         }
     }
 
+    /// A documented limit reached at `origin`.
+    ///
+    /// Reported as a real diagnostic rather than as a compiler fault: the program
+    /// is well typed and the compiler is working, it is simply past the size it can
+    /// build. [`Control::unsupported`] would print `internal error`, which tells the
+    /// reader their compiler is broken and gives them nothing to do.
+    pub(crate) fn limit(origin: Origin, what: impl Into<String>) -> Self {
+        Control::Program(Error::limit(what.into()).at(origin))
+    }
+
     /// The error the pipeline reports, classified by who is at fault.
     pub(crate) fn into_error(self) -> Error {
         match self {

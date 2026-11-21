@@ -269,7 +269,9 @@ fn compile_definition(
         Err(error) => {
             let fault = error.fault;
             let diag = match fault {
-                Fault::Program => input.diagnostic(error.origin, &error),
+                // A limit is a diagnostic, not a confession: it renders without the
+                // `internal error` prefix the compiler-gap arm earns.
+                Fault::Program | Fault::Limit => input.diagnostic(error.origin, &error),
                 Fault::Compiler => internal_error(input, name, &error),
                 Fault::NotAQuery => unreachable!("handled above"),
             };
@@ -295,7 +297,7 @@ fn compile_definition(
             Err(error) => {
                 let fault = error.fault;
                 let diag = match fault {
-                    Fault::Program => input.diagnostic(error.origin, &error),
+                    Fault::Program | Fault::Limit => input.diagnostic(error.origin, &error),
                     Fault::Compiler => internal_error(input, name, &error),
                     Fault::NotAQuery => unreachable!("the query shape was checked above"),
                 };

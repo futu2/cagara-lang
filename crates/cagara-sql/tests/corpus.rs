@@ -112,6 +112,9 @@ fn describe(ws: &Workspace, tc: &TypeCheck, name: &str, dialect: Dialect) -> Str
         let kind = match fault {
             Fault::Program => "rejected",
             Fault::Compiler => "COMPILER-GAP",
+            // A documented limit, not a defect: kept distinct so a snapshot can
+            // never quietly absorb "we stopped here" as "we are broken here".
+            Fault::Limit => "LIMIT",
             Fault::NotAQuery => "not-a-query",
         };
         return format!("{name}: {kind}");

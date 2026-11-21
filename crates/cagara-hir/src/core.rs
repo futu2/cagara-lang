@@ -323,8 +323,24 @@ pub struct Error {
 pub enum Fault {
     /// The program is malformed; the message is for the user.
     Program,
-    /// This phase cannot handle a well-typed program yet.
+    /// This phase cannot handle a well-typed program yet — a gap in what the
+    /// compiler knows how to build. The message is written for whoever fixes the
+    /// compiler, and renders as `internal error in …`, because a user cannot act
+    /// on it and telling them otherwise would send them looking in the wrong place.
     Compiler,
+    /// The program is fine and this phase is not broken: it is simply past a
+    /// documented limit of the implementation — a chain of definitions deeper than
+    /// [`crate::normalize::budget::MAX_DEPTH`], an expansion larger than
+    /// [`crate::normalize::budget::MAX_WORK`].
+    ///
+    /// A fourth case rather than folding these into [`Fault::Compiler`], because
+    /// the two say opposite things to a reader. `Compiler` means "this is our
+    /// bug, stop here"; a limit means "this is where we stop, and the way past it
+    /// is to write the program differently". Rendering a documented limit as
+    /// `internal error` — which is what happened before this variant existed — is
+    /// the phrasing a user cannot act on, and it invites a bug report instead of
+    /// an edit.
+    Limit,
     /// Not a failure at all: the definition simply is not a query, so there is
     /// nothing here for the checked layer to build.
     ///
@@ -356,6 +372,22 @@ impl Error {
         Error {
             kind,
             ..Error::new(message)
+        }
+    }
+
+    /// An error about a **documented limit** of this phase: the program is fine,
+    /// the compiler is not broken, and the limit is where it stops.
+    ///
+    /// Distinct from [`Error::unsupported`] only in how it is *reported*: a limit
+    /// is a real diagnostic a user can read and act on, so it must not carry the
+    /// `internal error` prefix that a compiler gap earns.
+    pub fn limit(message: impl Into<String>) -> Self {
+        Error {
+            message: message.into(),
+            kind: crate::workspace::DiagKind::Other,
+            origin: None,
+            def: None,
+            fault: Fault::Limit,
         }
     }
 

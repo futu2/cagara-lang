@@ -74,6 +74,7 @@ fn meaning(text: &str) -> Vec<String> {
         let kind = match fault {
             Fault::Program => "rejected",
             Fault::Compiler => "COMPILER-GAP",
+            Fault::Limit => "LIMIT",
             Fault::NotAQuery => "not-a-query",
         };
         out.push(format!("{name}: {kind}"));

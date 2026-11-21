@@ -9,7 +9,8 @@
 //! the prose around the compiler, which is the tail wagging the dog.
 //!
 //! So the property is a *snapshot*, not a rule: every `cagara` block either compiles
-//! or is listed below with the reason. That catches both failures worth catching —
+//! or is listed below with the reason, and every block that is not a program at all
+//! is tagged ```` ```cagara-fragment ```` instead of being left to look checked. That catches both failures worth catching —
 //! an example that used to compile and no longer does, and a new example that was
 //! never checked — without pretending a tutorial is a test suite.
 //!
@@ -29,6 +30,13 @@ fn repo_root() -> PathBuf {
 }
 
 /// Every ```` ```cagara ```` block in `src`, in document order.
+///
+/// ```` ```cagara-fragment ```` blocks are deliberately **not** collected: the tag
+/// says the block is an excerpt rather than a program, and compiling it would
+/// report the excerpt's missing surroundings as the document's error. The tag is
+/// not an escape hatch from review — `every_example_fence_uses_a_sanctioned_tag`
+/// requires every example fence to be one of the two, so a block cannot be skipped
+/// by being tagged something else.
 fn cagara_blocks(src: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut current: Option<Vec<&str>> = None;
@@ -389,18 +397,37 @@ fn every_document_in_docs_is_reachable() {
     );
 }
 
-/// A `cagara` fence is spelled exactly, so this test sees every one of them.
+/// Every example fence in `docs/` is one of the two sanctioned tags.
 ///
-/// The extractor matches ```` ```cagara ```` at a line start. A block tagged
-/// ```` ```Cagara ```` or ```` ```cagara-lang ```` would be silently skipped — an
-/// example nobody checks, which is the failure this whole file exists to prevent.
+/// There are exactly two, and the difference is what a reader and this file are
+/// told about the block:
+///
+/// * ```` ```cagara ```` — a program. The example test compiles it, and it must
+///   either build or be listed in [`FRAGMENTS`] with a reason.
+/// * ```` ```cagara-fragment ```` — an excerpt: a stage on its own, an expression
+///   that assumes a table introduced in prose, a deliberately broken line shown
+///   beside its diagnostic. Not a program, and not compiled.
+///
+/// Anything else is the failure this test exists to prevent: a block that *looks*
+/// like an example and is silently skipped. `LEARN.md` had 97 of them tagged
+/// ```` ```haskell ```` — a highlighter alias borrowed from a language the syntax
+/// was modelled on — so none was checked, and 12 of the 97 were complete programs
+/// that could have been. The alias is banned now, because its only effect was to
+/// make a checkable example look checked.
+///
+/// `haskell` is refused specifically rather than every unknown language: a
+/// document may legitimately show SQL, shell or JSON, and those are not Cagara
+/// examples by accident — they are a different language on purpose.
 #[test]
-fn every_cagara_fence_is_spelled_the_same_way() {
+fn every_example_fence_uses_a_sanctioned_tag() {
+    const SANCTIONED: [&str; 2] = ["cagara", "cagara-fragment"];
+    const BANNED: [&str; 1] = ["haskell"];
     let mut odd = Vec::new();
+    let mut untagged = Vec::new();
     for path in documents() {
         let src = std::fs::read_to_string(&path).expect("read a document");
         let name = doc_name(&path);
-        for line in src.lines() {
+        for (n, line) in src.lines().enumerate() {
             let t = line.trim_end();
             if !t.starts_with("```") {
                 continue;
@@ -410,7 +437,11 @@ fn every_cagara_fence_is_spelled_the_same_way() {
             if lang.is_empty() {
                 continue;
             }
-            if lang.to_ascii_lowercase().contains("cagara") && lang != "cagara" {
+            if BANNED.contains(&lang) {
+                untagged.push(format!("{name}:{}: ```{lang}", n + 1));
+            } else if lang.to_ascii_lowercase().contains("cagara") && !SANCTIONED.contains(&lang) {
+                // ```` ```Cagara ```` or ```` ```cagara-lang ````: a near miss that
+                // the extractor would skip.
                 odd.push(format!("{name}: ```{lang}"));
             }
         }
@@ -418,6 +449,13 @@ fn every_cagara_fence_is_spelled_the_same_way() {
     assert!(
         odd.is_empty(),
         "these fences are not tagged `cagara`, so the example test skips them: {odd:?}"
+    );
+    assert!(
+        untagged.is_empty(),
+        "these blocks are tagged `haskell`, which makes a Cagara example look checked \
+         when it is not. Use `cagara` for a program, or `cagara-fragment` for an \
+         excerpt:\n{}",
+        untagged.join("\n")
     );
 }
 

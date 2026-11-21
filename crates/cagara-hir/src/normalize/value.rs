@@ -624,7 +624,6 @@ impl<'a> Normalizer<'a, 'a> {
                 closure.body.def,
                 module,
                 closure.body.def,
-                &mut Vec::new(),
             ) {
             self.active.push(key);
             true
@@ -637,7 +636,16 @@ impl<'a> Normalizer<'a, 'a> {
         if let Some(site) = closure.site {
             self.sites.push(site);
         }
+        // Reducing a closure's body is where a chain of definitions becomes Rust
+        // recursion — `value` → `apply` → `apply_closure` → `body_value` → `value`,
+        // four frames per link — and it reached `body_value` directly, so the
+        // budget charged by `definition` never saw it. A program whose definitions
+        // each name the next is ordinary code, and 300 links aborted the compiler
+        // with `fatal runtime error: stack overflow` instead of saying the chain is
+        // too long to normalize.
+        self.budget.enter(origin)?;
         let result = self.body_value(module, closure.body.def, closure.body.expr, &env);
+        self.budget.leave();
         self.sites = saved;
         if entered {
             self.active.pop();
@@ -1476,68 +1484,73 @@ fn fold_int(sql: &str, args: &[i64]) -> Option<i64> {
 /// A non-recursive combinator such as the prelude's `_&_` may be applied again
 /// by a function argument, and treating that ordinary higher-order expansion
 /// as recursion rejects valid pipelines.
+///
+/// A **worklist, not a recursive walk**. This answers a reachability question over
+/// the definition graph, and that graph is as long as the program — a chain of
+/// definitions each naming the next is ordinary code, not a pathological input.
+/// Recursing one Rust frame per link made the depth of the user's program the depth
+/// of the compiler's stack: 300 links aborted the process with
+/// `fatal runtime error: stack overflow` instead of compiling or reporting
+/// anything. The expression walk below still recurses, and is bounded by the
+/// nesting the parser already limits.
 fn definition_reaches(
     input: crate::compile::CompilerInput<'_>,
     module: usize,
     def: usize,
     target_module: usize,
     target_def: usize,
-    seen: &mut Vec<(usize, usize)>,
 ) -> bool {
-    if seen.contains(&(module, def)) {
-        return false;
-    }
-    seen.push((module, def));
-    let body = &input.module(module).def(def).body;
-    fn visit(
+    /// The definitions named anywhere inside one expression's tree.
+    fn named(
         input: crate::compile::CompilerInput<'_>,
         module: usize,
         expr: &Expr,
-        target_module: usize,
-        target_def: usize,
-        seen: &mut Vec<(usize, usize)>,
-    ) -> bool {
+        out: &mut Vec<(usize, usize)>,
+    ) {
         if matches!(expr.kind, ExprKind::Name(_) | ExprKind::Proj(_, _)) {
             match input.type_check().resolution(module, expr.id) {
-                Some(Resolved::Def((next_module, next_def))) => {
-                    if (*next_module, *next_def) == (target_module, target_def)
-                        || definition_reaches(
-                            input,
-                            *next_module,
-                            *next_def,
-                            target_module,
-                            target_def,
-                            seen,
-                        )
-                    {
-                        return true;
+                Some(Resolved::Def(next)) => out.push(*next),
+                Some(Resolved::Overloads { module, defs }) => {
+                    for def in defs {
+                        out.push((*module, *def));
                     }
-                }
-                Some(Resolved::Overloads {
-                    module: next_module,
-                    defs,
-                }) if defs.iter().any(|next_def| {
-                    (*next_module, *next_def) == (target_module, target_def)
-                        || definition_reaches(
-                            input,
-                            *next_module,
-                            *next_def,
-                            target_module,
-                            target_def,
-                            seen,
-                        )
-                }) =>
-                {
-                    return true
                 }
                 _ => {}
             }
         }
-        crate::check::child_exprs(expr)
-            .into_iter()
-            .any(|child| visit(input, module, child, target_module, target_def, seen))
+        for child in crate::check::child_exprs(expr) {
+            named(input, module, child, out);
+        }
     }
-    visit(input, module, body, target_module, target_def, seen)
+
+    // The definition being expanded is the *start*, not a candidate: the question
+    // is whether its body names it again, directly or through other definitions.
+    // It is in `seen` so a cycle back to it is not expanded twice.
+    let mut seen: Vec<(usize, usize)> = vec![(module, def)];
+    let mut pending: Vec<(usize, usize)> = Vec::new();
+    named(
+        input,
+        module,
+        &input.module(module).def(def).body,
+        &mut pending,
+    );
+    while let Some(next) = pending.pop() {
+        if next == (target_module, target_def) {
+            return true;
+        }
+        if seen.contains(&next) {
+            continue;
+        }
+        seen.push(next);
+        let (next_module, next_def) = next;
+        named(
+            input,
+            next_module,
+            &input.module(next_module).def(next_def).body,
+            &mut pending,
+        );
+    }
+    false
 }
 /// A value moved into an accumulator's argument list.
 ///

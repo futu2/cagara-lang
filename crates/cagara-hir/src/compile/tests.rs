@@ -2080,3 +2080,39 @@ fn a_name_inside_an_imported_definition_keeps_its_own_module() {
         compilation.diagnostics
     );
 }
+
+/// A long chain of definitions is answered by a diagnostic, not by a crash.
+///
+/// `d{i} = q => d{i-1} q` is ordinary code: each definition names the one above it
+/// once. Two recursive walks used to make the depth of the *program* the depth of
+/// the compiler's stack, and 300 links aborted the process with
+/// `fatal runtime error: stack overflow` — no diagnostic, no exit code, nothing the
+/// user could act on:
+///
+/// * `definition_reaches` answered a reachability question over the definition
+///   graph by recursing one frame per definition. It is a worklist now.
+/// * Reducing a closure's body reached `body_value` directly rather than through
+///   `definition`, so the normalization budget that exists to bound exactly this
+///   recursion was never charged. `apply_closure` charges it now.
+///
+/// The assertion is deliberately weak — either the chain compiles or it is
+/// refused — because both are correct answers and the limit is the compiler's, not
+/// the language's. What must not happen is the abort, which fails the test by
+/// taking the process with it.
+#[test]
+fn a_long_chain_of_definitions_does_not_overflow_the_stack() {
+    const LINKS: usize = 400;
+    let mut src = String::from(
+        "base : query { a = int } = table \"s\" \"base\"\n\
+         d0 = q => q & where (.a > 0)\n",
+    );
+    for i in 1..=LINKS {
+        src.push_str(&format!("d{i} = q => d{} q\n", i - 1));
+    }
+    src.push_str(&format!("main = d{LINKS} base\n"));
+
+    let ws = Workspace::from_source(&src);
+    let tc = crate::check::check(&ws);
+    // Checking must survive on its own, whatever lowering then decides.
+    let _ = crate::compile_checked(&ws, &tc);
+}

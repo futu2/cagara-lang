@@ -26,9 +26,17 @@ use super::Control;
 
 /// How many definitions may nest on one normalization path.
 ///
-/// This limit is generous enough for the deepest helper chains the corpus and
-/// examples use while still refusing a cycle immediately.
-pub(crate) const MAX_DEPTH: usize = 200;
+/// **Set from measurement, not from comfort.** Reducing a closure's body recurses
+/// four Rust frames per definition (`value` → `apply` → `apply_closure` →
+/// `body_value`), and those frames are large in a debug build, so this number is
+/// also a statement about stack: at 200 a 400-link chain still overflowed the 2 MiB
+/// a test thread gets, aborting the process before the limit could refuse anything.
+///
+/// What real programs need is far less. Measured over the 733-file port in
+/// `res/icmidle` the deepest chain is **7**, and the deepest in `examples/` is 4.
+/// 64 is nine times the deepest real program and still refuses long before the
+/// stack is at risk, which is the only property this constant has to have.
+pub(crate) const MAX_DEPTH: usize = 64;
 
 /// How many nodes one definition's normalization may visit or construct.
 ///
@@ -60,8 +68,8 @@ impl Budget {
             return Err(Control::unsupported(
                 origin,
                 format!(
-                    "this definition expands more than {MAX_DEPTH} definitions deep; \
-                     recursion is not supported"
+                    "this definition expands through more than {MAX_DEPTH} definitions; \
+                     that is deeper than the compiler can build a query from"
                 ),
             ));
         }

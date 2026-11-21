@@ -2116,3 +2116,67 @@ fn a_long_chain_of_definitions_does_not_overflow_the_stack() {
     // Checking must survive on its own, whatever lowering then decides.
     let _ = crate::compile_checked(&ws, &tc);
 }
+
+/// A modifier applied to something that is not an aggregate is a **program**
+/// error, not a compiler gap.
+///
+/// `filtered`, `distinctAgg` and `over` take an aggregate. The checker accepts a
+/// plain expression there — `filtered true 1` type-checks, and `1` even generalizes
+/// to `agg (expr ?a ?b)` — so the refusal happens during normalization. It was
+/// written as a capability gap, which renders as
+///
+///     internal error in `q`: only an aggregate can be filtered, …
+///
+/// telling the reader their compiler is broken when their query is. The message was
+/// already right; only its classification was wrong.
+///
+/// `arrayAggBy` is the second case: it carries its own ordering, so wrapping it in a
+/// modifier would silently drop the keys. That is a mistake with a fix — filter with
+/// `where` first — and the message says so.
+///
+/// Found by probing each `Control::unsupported` site with a program the checker
+/// accepts; a 3,000-seed fuzz sweep over generated programs found none of these,
+/// because the generator never builds a modifier over a non-aggregate.
+#[test]
+fn a_modifier_over_a_non_aggregate_is_a_program_error() {
+    fn diag(src: &str) -> (crate::workspace::DiagKind, String) {
+        let ws = Workspace::from_source(src);
+        let tc = crate::check::check(&ws);
+        let compilation = compile_checked(&ws, &tc);
+        let d = compilation
+            .diagnostics
+            .iter()
+            .find(|d| d.severity == crate::workspace::Severity::Error)
+            .unwrap_or_else(|| panic!("no error for {src:?}"));
+        (d.kind, d.message.clone())
+    }
+
+    let (kind, message) = diag(
+        "t : query { a = int } = table \"s\" \"t\"\n\
+         q = t & agg { x = filtered true 1 }\n",
+    );
+    assert_eq!(kind, crate::workspace::DiagKind::AggregatePlacement);
+    assert!(
+        !message.contains("internal error"),
+        "a wrong query must not be reported as a compiler failure: {message}"
+    );
+    assert!(
+        message.contains("aggregate"),
+        "the message must say what was needed: {message}"
+    );
+
+    let (kind, message) = diag(
+        "t : query { a = int } = table \"s\" \"t\"\n\
+         q = t & agg { x = filtered true (arrayAggBy [asc .a] .a) }\n",
+    );
+    assert_eq!(kind, crate::workspace::DiagKind::AggregatePlacement);
+    assert!(
+        !message.contains("internal error"),
+        "a wrong query must not be reported as a compiler failure: {message}"
+    );
+    // The message carries the fix, which is the whole reason it is a program error.
+    assert!(
+        message.contains("where"),
+        "an ordered aggregate's refusal must name the way out: {message}"
+    );
+}

@@ -38,6 +38,10 @@ impl Rng {
         self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
     fn below(&mut self, n: usize) -> usize {
+        assert!(
+            n > 0,
+            "the generator asked for an index into an empty range"
+        );
         (self.next() % n as u64) as usize
     }
     fn chance(&mut self, pct: usize) -> bool {
@@ -138,12 +142,27 @@ fn predicate(rng: &mut Rng, row: &Row) -> String {
     if let Some(c) = row.cols_of(Ty::Date).first() {
         opts.push(format!("yearOfDate .{c} >= 2000"));
     }
+    // A `select` may project a float column and nothing else, so a row with no int,
+    // string or bool is reachable. The generator assumed one of those three was
+    // always present and indexed an empty list — a harness crash that the fuzzer
+    // would have reported as a compiler failure.
+    if let Some(c) = row.cols_of(Ty::Float).first() {
+        opts.push(format!(".{c} > 1.5"));
+        opts.push(format!(".{c} <= 0.0"));
+        opts.push(format!("isNull (just .{c})"));
+        opts.push(format!(".{c} != 2.5"));
+    }
     if opts.len() >= 2 && rng.chance(30) {
         let a = opts[rng.below(opts.len())].clone();
         let b = opts[rng.below(opts.len())].clone();
         return format!("({a}) {} ({b})", if rng.chance(50) { "&&" } else { "||" });
     }
-    // `opts` always has at least one entry: every generated row has an int.
+    assert!(
+        !opts.is_empty(),
+        "no predicate can be built over this row, so the generator has produced a \
+         column type it has no predicate for: {:?}",
+        row.0
+    );
     opts[rng.below(opts.len())].clone()
 }
 

@@ -348,9 +348,17 @@ fn agg_parts(agg: &CheckedExpr, origin: Origin) -> Result<AggParts, Control> {
             if !order.is_empty() {
                 // An ordered aggregate already carries keys; wrapping it in a
                 // modifier would silently drop them.
-                return Err(Control::unsupported(
-                    origin,
-                    "an ordered aggregate (`arrayAggBy`) cannot take a modifier",
+                // Also a program error: `arrayAggBy` already carries its ordering,
+                // so wrapping it in `filtered`/`distinctAgg`/`over` would silently
+                // drop the keys. The reader needs to know that, not to be told the
+                // compiler failed.
+                return Err(Control::Program(
+                    crate::core::Error::kinded(
+                        crate::workspace::DiagKind::AggregatePlacement,
+                        "an ordered aggregate (`arrayAggBy`) cannot take a modifier; \
+                         its keys would be dropped — filter the rows first, with `where`",
+                    )
+                    .at(origin),
                 ));
             }
             Ok((
@@ -359,9 +367,17 @@ fn agg_parts(agg: &CheckedExpr, origin: Origin) -> Result<AggParts, Control> {
                 filter.as_ref().map(|p| p.as_ref().clone()),
             ))
         }
-        _ => Err(Control::unsupported(
-            origin,
-            "only an aggregate can be filtered, made distinct or windowed",
+        // A **program** error, not a capability gap. `filtered`, `distinctAgg` and
+        // `over` take an aggregate; handing them a plain expression is a mistake in
+        // the query, and the message says which one. Reporting it as a compiler gap
+        // printed `internal error in `q`` — telling the reader their compiler is
+        // broken when their query is, and inviting a bug report instead of an edit.
+        _ => Err(Control::Program(
+            crate::core::Error::kinded(
+                crate::workspace::DiagKind::AggregatePlacement,
+                "only an aggregate can be filtered, made distinct or windowed",
+            )
+            .at(origin),
         )),
     }
 }

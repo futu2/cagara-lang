@@ -384,7 +384,7 @@ impl Error {
     pub fn limit(message: impl Into<String>) -> Self {
         Error {
             message: message.into(),
-            kind: crate::workspace::DiagKind::Other,
+            kind: crate::workspace::DiagKind::Limit,
             origin: None,
             def: None,
             fault: Fault::Limit,

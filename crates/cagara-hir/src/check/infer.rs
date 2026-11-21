@@ -1382,10 +1382,16 @@ impl<'w> Checker<'w> {
             if let (Cons::Overload { origin, .. }, Some(site)) = (&mut c, site) {
                 if let Origin::Hole(k) = *origin {
                     // Resolved as hole `k` of the definition used at `site`.
+                    // A limit of the *encoding* (8 bits of hole, 23 of site), not a
+                    // mistake: the definition is well typed and this implementation
+                    // cannot hold the origin. Tagged so it reads as the edge of what
+                    // the compiler covers rather than as a wrong program.
                     let encoded = encode(site, k).ok_or_else(|| {
-                        "too many open overloads: this definition is used where it would need more \
-                         than 256 unresolved overloaded names; give it a type signature"
-                            .to_string()
+                        Fail::kinded(
+                            crate::workspace::DiagKind::Limit,
+                            "too many open overloads: this definition is used where it would need \
+                             more than 256 unresolved overloaded names; give it a type signature",
+                        )
                     })?;
                     *origin = Origin::Site(encoded);
                 }

@@ -223,6 +223,17 @@ pub enum DiagKind {
     /// A construct the target cannot express: the SQL lowering's refusals, and
     /// the ones that are about the target's dialect rather than the program.
     Lowering,
+    /// A **documented limit** of the implementation was reached: the program is
+    /// well formed and the compiler is not broken, it simply cannot build
+    /// something this deep or this large.
+    ///
+    /// Its own kind rather than [`DiagKind::Other`], because the two ask a reader
+    /// for opposite things. Every other kind names a mistake in the *program*,
+    /// and the fix is an edit; this one names the edge of what the compiler
+    /// covers, and the fix is to write the query differently or to raise the
+    /// limit. A client that groups failures for a human needs to tell those apart,
+    /// and so does a CI job deciding whether to file a bug.
+    Limit,
     /// A failure that is none of the above. The catch-all, so that a kind is
     /// always known and a caller never has to guess.
     #[default]
@@ -248,6 +259,7 @@ impl DiagKind {
             DiagKind::Syntax => "syntax",
             DiagKind::Recursion => "recursion",
             DiagKind::Lowering => "lowering",
+            DiagKind::Limit => "limit",
             DiagKind::Other => "error",
         }
     }
@@ -1186,8 +1198,21 @@ fn file_diags(
                 &starts,
                 e.offset,
                 e.offset,
-                format!("syntax error: {}", e.message),
-                DiagKind::Syntax,
+                // A nesting limit is not a syntax mistake: the text is well formed
+                // and this implementation stops. It must not be *called* a syntax
+                // error either — a reader told to look for a typo will not find one,
+                // and will reasonably conclude the compiler is wrong. So both the
+                // prefix and the kind follow the parser's own answer.
+                match e.kind {
+                    cagara_syntax::ParseErrorKind::Syntax => {
+                        format!("syntax error: {}", e.message)
+                    }
+                    cagara_syntax::ParseErrorKind::Limit => e.message.clone(),
+                },
+                match e.kind {
+                    cagara_syntax::ParseErrorKind::Syntax => DiagKind::Syntax,
+                    cagara_syntax::ParseErrorKind::Limit => DiagKind::Limit,
+                },
                 Vec::new(),
             )
         })

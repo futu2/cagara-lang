@@ -9,6 +9,29 @@
 - `mapValue "list"` constructs singleton lists rather than just changing field types.
 - Decimal `avg` is exact at the input scale on PostgreSQL and DuckDB.
   An unrepresentable mean raises an error; other targets refuse decimal `avg`.
+- **A limit of the implementation is no longer reported as a defect.** Three kinds of
+  failure were indistinguishable: a mistake in the program, a gap in what the
+  compiler knows how to build, and the edge of what it can hold. The third now has
+  its own vocabulary.
+  - `Fault::Limit` and `DiagKind::Limit` (diagnostic code `limit`), so a limit reaches
+    the editor as `limit` rather than as `syntax` or as `internal error in …`. The
+    compiler-gap prefix stays reserved for actual gaps, which is the only thing that
+    makes it worth reading.
+  - Reaching the parser's nesting budget used to print `syntax error: expression is
+    nested too deeply`, which sends a reader looking for a typo that is not there. It
+    now says which budget was reached and what to do: *"this expression nests more
+    than 128 levels deep, which is past the depth this compiler parses; split it into
+    definitions to go deeper"*, and likewise for an over-long operator chain or
+    application.
+  - The normalization budgets, the unifier's depth bound and the overload-origin
+    encoding are tagged the same way.
+- **An integer literal widens to `decimal`**, as it already did to `float`. The
+  widening arm was guarded on `args.is_empty()` and a decimal carries its precision
+  and scale, so it could not reach it — which made the two numeric types disagree
+  for no visible reason: `.a > 2` typed against a `float` column and was rejected one
+  line later against a `decimal` one. An int is exactly representable as a decimal,
+  so this is the same concession, and still one-directional: a float literal is not
+  accepted where a decimal is expected.
 
 ## 0.5.0 — 2026-11-18
 

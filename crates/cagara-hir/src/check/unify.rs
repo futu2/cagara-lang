@@ -369,7 +369,11 @@ impl<'w> Checker<'w> {
         // that no real term reaches it.
         const MAX_UNIFY_DEPTH: usize = 512;
         if self.unify_depth >= MAX_UNIFY_DEPTH {
-            return Err(Fail::from(
+            // A limit of this implementation, not a mistake in the program: the
+            // type is well formed, the unifier simply stops at this depth. Tagged so
+            // a client can tell "write it differently" from "your query is wrong".
+            return Err(Fail::kinded(
+                crate::workspace::DiagKind::Limit,
                 "type is too deeply nested to unify; a `keyMap` term may \
                  reduce in a cycle",
             ));

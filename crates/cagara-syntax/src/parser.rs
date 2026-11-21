@@ -4,11 +4,31 @@ use crate::syntax_kind::SyntaxKind as K;
 use crate::{CagaraLanguage, SyntaxNode};
 use rowan::{Checkpoint, GreenNode, GreenNodeBuilder, Language};
 
+/// What sort of failure a [`ParseError`] is.
+///
+/// Almost every parse error is a mistake in the text. The exceptions are the
+/// refusals that come from [`MAX_DEPTH`] — nesting, operator-chain length and
+/// application length, which share one budget. Those are a **documented limit of
+/// the implementation**: the source is well formed and the parser declines to
+/// recurse further, so reporting them as syntax errors sends the reader looking for
+/// a typo that is not there. The distinction is carried rather than guessed from the
+/// message, because the message is prose and this decides how a diagnostic is
+/// classified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ParseErrorKind {
+    /// The text does not parse.
+    #[default]
+    Syntax,
+    /// A documented limit of this implementation was reached.
+    Limit,
+}
+
 /// A syntax error with the byte offset where it was detected.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ParseError {
     pub offset: usize,
     pub message: String,
+    pub kind: ParseErrorKind,
 }
 
 /// Result of parsing: a lossless green tree plus recovered errors.
@@ -62,12 +82,14 @@ pub fn parse_with(input: &str, ops: &Ops) -> Parse {
             Token::UnterminatedComment => lexical.push(ParseError {
                 offset: lexeme.offset,
                 message: "unterminated block comment: `{-` must be closed by `-}`".to_string(),
+                kind: ParseErrorKind::Syntax,
             }),
             Token::Error if lexeme.text == "#" => lexical.push(ParseError {
                 offset: lexeme.offset,
                 message: "`#` is not a comment: a comment starts with `--`, and a block \
                           comment is `{- … -}`"
                     .to_string(),
+                kind: ParseErrorKind::Syntax,
             }),
             _ => {}
         }
@@ -144,6 +166,23 @@ struct Parser<'a> {
 /// Pipelines share this expression budget. Common filter chains are lowered
 /// iteratively, so there is no separate pipeline-specific cap.
 const MAX_DEPTH: usize = 128;
+
+/// What the parser says when it reaches [`MAX_DEPTH`].
+///
+/// These are **limits of the implementation**, not mistakes in the text: the source
+/// is well formed and the parser declines to recurse further. The message says so
+/// and says what to do, because a reader who is told "syntax error" about a program
+/// that has no syntax error concludes the compiler is broken — which is what
+/// happened before this wording existed.
+const LIMIT_NESTING: &str =
+    "this expression nests more than 128 levels deep, which is past the depth this \
+     compiler parses; split it into definitions to go deeper";
+const LIMIT_LENGTH: &str =
+    "this operator chain is more than 128 links long, which is past the length this \
+     compiler parses; split it into definitions to go longer";
+const LIMIT_APPLICATION: &str =
+    "this application chain is more than 128 arguments long, which is past the length \
+     this compiler parses; split it into definitions to go longer";
 
 /// A token shaped like an operator that the fixed table does not contain.
 ///
@@ -244,7 +283,7 @@ impl<'a> Parser<'a> {
     fn descend(&mut self) -> bool {
         if self.depth >= MAX_DEPTH {
             if !self.at_boundary() {
-                self.bail("expression is nested too deeply");
+                self.bail(LIMIT_NESTING);
             }
             return false;
         }
@@ -332,6 +371,10 @@ impl<'a> Parser<'a> {
     }
 
     fn error(&mut self, message: impl Into<String>) {
+        self.error_kinded(message, ParseErrorKind::Syntax);
+    }
+
+    fn error_kinded(&mut self, message: impl Into<String>, kind: ParseErrorKind) {
         if self.bailed {
             return;
         }
@@ -339,6 +382,7 @@ impl<'a> Parser<'a> {
         self.errors.push(ParseError {
             offset,
             message: message.into(),
+            kind,
         });
     }
 
@@ -378,11 +422,27 @@ impl<'a> Parser<'a> {
         self.finish();
     }
 
-    /// Report the depth limit and consume the rest of the definition. Later
+    /// Report the **nesting limit** and consume the rest of the definition. Later
     /// errors in it are follow-on noise, so they are held back.
+    ///
+    /// The only caller is [`Parser::descend`], and the failure it reports is the
+    /// one parse error that is not a mistake in the text: the source nests deeper
+    /// than this implementation recurses. Tagged [`ParseErrorKind::Limit`] for that
+    /// reason — see its doc.
     fn bail(&mut self, message: &str) {
-        self.recover(message);
+        self.recover_limited(message);
         self.bailed = true;
+    }
+
+    /// [`Parser::recover`], tagged as a documented limit rather than a syntax error.
+    fn recover_limited(&mut self, message: &str) {
+        self.error_kinded(message, ParseErrorKind::Limit);
+        self.start(K::ErrorNode);
+        self.bump();
+        while !self.at_boundary() {
+            self.bump();
+        }
+        self.finish();
     }
 
     /// Report the first continuation line that starts in column 0.
@@ -409,6 +469,7 @@ impl<'a> Parser<'a> {
                     message: "a line starting with an identifier in column 0 begins a new \
                               definition; indent it to continue the previous definition"
                         .into(),
+                    kind: ParseErrorKind::Syntax,
                 });
                 break;
             }
@@ -835,7 +896,7 @@ impl<'a> Parser<'a> {
             }
             chain += 1;
             if self.depth + chain >= MAX_DEPTH {
-                self.bail("expression is too long");
+                self.bail(LIMIT_LENGTH);
                 break;
             }
             self.bump();
@@ -949,7 +1010,7 @@ impl<'a> Parser<'a> {
         while self.atom_start() {
             chain += 1;
             if self.depth + chain >= MAX_DEPTH {
-                self.bail("application is too long");
+                self.bail(LIMIT_APPLICATION);
                 break;
             }
             self.atom();
@@ -997,7 +1058,7 @@ impl<'a> Parser<'a> {
                     while self.toks.get(self.pos).map(|l| l.kind) == Some(Token::Field) {
                         chain += 1;
                         if self.depth + chain >= MAX_DEPTH {
-                            self.bail("expression is too long");
+                            self.bail(LIMIT_LENGTH);
                             break;
                         }
                         self.bump();
@@ -1674,7 +1735,7 @@ mod tests {
         for src in [deep_parens, deep_neg, long_chain] {
             let p = parse(&src);
             assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
-            assert!(p.errors[0].message.contains("too "), "{:?}", p.errors);
+            assert_eq!(p.errors[0].kind, ParseErrorKind::Limit, "{:?}", p.errors);
             let later = parse(&format!("{src}z = (1\n"));
             assert_eq!(later.errors.len(), 2, "{:?}", later.errors);
             assert_eq!(later.errors[1].message, "expected `)`");
@@ -1704,10 +1765,10 @@ mod tests {
             let src = stages(n);
             let p = parse(&src);
             assert_eq!(p.errors.len(), 1, "n={n}: {:?}", p.errors);
-            assert!(
-                p.errors[0].message.contains("too long")
-                    || p.errors[0].message.contains("too deeply"),
-                "n={n}: {:?}",
+            assert_eq!(
+                p.errors[0].kind,
+                ParseErrorKind::Limit,
+                "n={n}: a budget refusal is a limit, not a syntax mistake: {:?}",
                 p.errors
             );
             // The tree stays lossless, so the editor can still work on it.
@@ -1733,9 +1794,10 @@ mod tests {
             let src = applied(n);
             let p = parse(&src);
             assert_eq!(p.errors.len(), 1, "n={n}: {:?}", p.errors);
-            assert!(
-                p.errors[0].message.contains("too long"),
-                "n={n}: {:?}",
+            assert_eq!(
+                p.errors[0].kind,
+                ParseErrorKind::Limit,
+                "n={n}: a budget refusal is a limit, not a syntax mistake: {:?}",
                 p.errors
             );
             // The tree stays lossless, so the editor can still work on it.
@@ -1755,11 +1817,28 @@ mod tests {
             src.push('\n');
             let p = parse(&src);
             assert_eq!(p.errors.len(), 1, "{op}: {:?}", p.errors);
-            assert!(
-                p.errors[0].message.contains("too long")
-                    || p.errors[0].message.contains("too deeply"),
-                "{op}: {:?}",
+            assert_eq!(
+                p.errors[0].kind,
+                ParseErrorKind::Limit,
+                "{op}: a budget refusal is a limit, not a syntax mistake: {:?}",
                 p.errors
+            );
+        }
+    }
+
+    /// The limit messages name the budget they were written against.
+    ///
+    /// A `const &str` cannot interpolate `MAX_DEPTH`, so the number is written out —
+    /// and a written-out number is one that drifts. Raising the budget without
+    /// updating the sentence would leave the compiler telling the user "more than
+    /// 128" about a limit that is now 256, which is worse than saying nothing,
+    /// because it is a specific claim that is false.
+    #[test]
+    fn the_limit_messages_name_the_real_budget() {
+        for message in [LIMIT_NESTING, LIMIT_LENGTH, LIMIT_APPLICATION] {
+            assert!(
+                message.contains(&MAX_DEPTH.to_string()),
+                "this message names a budget that is not {MAX_DEPTH}: {message}"
             );
         }
     }
@@ -2109,7 +2188,7 @@ mod tests {
                 "{:?}",
                 &p.errors[..p.errors.len().min(3)]
             );
-            assert!(p.errors[0].message.contains("too "), "{:?}", p.errors);
+            assert_eq!(p.errors[0].kind, ParseErrorKind::Limit, "{:?}", p.errors);
             assert_eq!(defs(&p), ["x", "y"]);
         }
     }

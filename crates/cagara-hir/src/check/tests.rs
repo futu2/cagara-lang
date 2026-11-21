@@ -2627,11 +2627,39 @@ fn the_parser_budget_leaves_the_checker_room() {
     let ws = Workspace::from_source(&chain(100));
     assert!(ws.diags.is_empty(), "{:?}", ws.diags);
     assert!(check(&ws).errors().is_empty(), "{:?}", check(&ws).errors());
-    // Past it: a syntax diagnostic, not a crash.
+    // Past it: a diagnostic, not a crash.
     let ws = Workspace::from_source(&chain(300));
     assert!(
         !ws.diags.is_empty(),
         "a chain past the parser budget must be reported"
+    );
+}
+
+/// A nesting limit is reported as a limit, not as a syntax mistake.
+///
+/// The message keeps its `syntax error:` prefix — that is the phrase a reader
+/// looks for — but the *kind* is [`DiagKind::Limit`], because the text is well
+/// formed and the compiler is the thing that stopped. A client grouping failures
+/// for a human needs to tell "you wrote a typo" from "this is deeper than the
+/// compiler goes"; before the kind existed, both arrived as `syntax`.
+#[test]
+fn a_nesting_limit_is_reported_as_a_limit() {
+    let src = format!(
+        "t : query {{ a = int }} = table \"s\" \"t\"\nq = t & select {{ x = {}1{} }}\n",
+        "(".repeat(300),
+        ")".repeat(300)
+    );
+    let ws = Workspace::from_source(&src);
+    let kinds: Vec<crate::workspace::DiagKind> = ws.diags.iter().map(|d| d.kind).collect();
+    assert!(
+        kinds.contains(&crate::workspace::DiagKind::Limit),
+        "a nesting limit must carry the limit kind, got {kinds:?}: {:?}",
+        ws.diags
+    );
+    assert!(
+        !kinds.contains(&crate::workspace::DiagKind::Syntax),
+        "a nesting limit is not a syntax mistake: {:?}",
+        ws.diags
     );
 }
 

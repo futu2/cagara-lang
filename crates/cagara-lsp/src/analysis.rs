@@ -2134,6 +2134,7 @@ mod tests {
             (DiagKind::Syntax, "syntax"),
             (DiagKind::Recursion, "recursion"),
             (DiagKind::Lowering, "lowering"),
+            (DiagKind::Limit, "limit"),
             (DiagKind::Other, "error"),
         ] {
             assert_eq!(diagnostic_code(kind), code, "{kind:?}");
@@ -2196,6 +2197,14 @@ mod tests {
             ("q = @\n", "syntax"),
             // A definition that refers to itself.
             ("q = q\n", "recursion"),
+            // A documented limit of the implementation, not a mistake in the
+            // program: this nests past the depth the parser recurses. It must reach
+            // the editor as `limit` rather than as `syntax`, so a client can tell
+            // "fix your query" from "this is deeper than the compiler goes".
+            (
+                "q = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))\n",
+                "limit",
+            ),
         ] {
             let ws = Workspace::from_source(src);
             let ds = diagnostics(&ws);

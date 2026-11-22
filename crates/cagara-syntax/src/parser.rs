@@ -944,19 +944,34 @@ impl<'a> Parser<'a> {
     /// `in` is a contextual identifier: only the value position stops at it.
     /// The AST lowering desugars the form to `(name => body) value`, so the
     /// checker, normalizer, and SQL backend need no new expression case.
+    /// `let name = value in body`, and the same with more than one binding:
+    /// `let a = e1; b = e2 in body`.
+    ///
+    /// The bindings are one `LetExpr` node rather than nested ones, because the
+    /// tree mirrors the text: nesting would make `fmt` print the chain as
+    /// `let a = e1 in let b = e2 in body`, which is the same program written a way
+    /// the author did not write it. The lowering flattens the list into nested
+    /// applications, so nothing downstream sees a difference.
     fn let_expr(&mut self) {
         self.start(K::LetExpr);
         self.bump(); // let
-        if self.at_inner(Token::Ident) {
+        loop {
+            if self.at_inner(Token::Ident) {
+                self.bump();
+            } else {
+                self.error("expected a name after `let`");
+            }
+            self.expect(Token::Eq, "`=` after a let binding's name");
+            let outer = self.stop_at_in;
+            self.stop_at_in = true;
+            self.expr();
+            self.stop_at_in = outer;
+            // `;` continues the binding list; anything else ends it.
+            if !self.at_inner(Token::Semicolon) {
+                break;
+            }
             self.bump();
-        } else {
-            self.error("expected a name after `let`");
         }
-        self.expect(Token::Eq, "`=` after a let binding's name");
-        let outer = self.stop_at_in;
-        self.stop_at_in = true;
-        self.expr();
-        self.stop_at_in = outer;
         if self.at_in() {
             self.bump();
         } else {

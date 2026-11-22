@@ -3,7 +3,7 @@
 //! core has no built-in knowledge of arithmetic or pipelines.
 
 use crate::ops::{op_name, Ops};
-use crate::{ops, parse_with, ParseError, SyntaxKind as K, SyntaxNode};
+use crate::{ops, parse_with, ParseError, SyntaxKind as K, SyntaxNode, SyntaxToken};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Span {
@@ -641,37 +641,94 @@ impl Lower<'_> {
                 ExprKind::Case(arms)
             }
             K::LetExpr => {
-                let name = token(n, K::Ident);
-                let mut cs = n.children();
-                match (name, cs.next(), cs.next()) {
-                    (Some(name), Some(value), Some(body)) => {
-                        let binding = name.text().to_string();
-                        let range = name.text_range();
-                        // The desugared lambda spans the binding name through
-                        // the end of the `let`, which is exactly the local
-                        // scope the LSP needs for hover, go-to-definition, and
-                        // completion.
-                        let lambda_span = Span {
-                            start: range.start().into(),
-                            end: sp.end,
-                        };
-                        let value = self.expr(&value);
-                        let body = self.expr(&body);
-                        let param = LambdaParam {
-                            name: binding,
-                            span: Span {
-                                start: range.start().into(),
-                                end: range.end().into(),
-                            },
-                            ty: None,
-                        };
-                        let lambda = self.mk(
-                            lambda_span,
-                            ExprKind::Lambda(Box::new(param), Box::new(body)),
-                        );
-                        ExprKind::App(Box::new(lambda), vec![value].into())
+                // `let a = e1; b = e2 in body` is one node holding every binding,
+                // and desugars to the nested form: `(a => (b => body) e2) e1`.
+                // Folded from the right, so the last binding is the innermost
+                // scope — `b`'s value can see `a`, and the body sees both.
+                //
+                // The lambda's span runs from the binding name to the end of the
+                // `let`, which is exactly the local scope the LSP needs for hover,
+                // go-to-definition, and completion.
+                let mut bindings: Vec<(SyntaxToken, SyntaxNode)> = Vec::new();
+                let mut pending: Option<SyntaxToken> = None;
+                let mut body: Option<SyntaxNode> = None;
+                for child in n.children_with_tokens() {
+                    match child {
+                        rowan::NodeOrToken::Token(t) if t.kind() == K::Ident => {
+                            if t.text() != "in" {
+                                pending = Some(t);
+                            }
+                        }
+                        rowan::NodeOrToken::Token(t) if t.kind() == K::LetKw => {}
+                        rowan::NodeOrToken::Node(node) => match pending.take() {
+                            Some(name) => bindings.push((name, node)),
+                            None => body = Some(node),
+                        },
+                        _ => {}
                     }
-                    _ => ExprKind::Error,
+                }
+                match body {
+                    // No body: the parser already reported it, and there is nothing
+                    // to desugar.
+                    None => ExprKind::Error,
+                    Some(body) => {
+                        // Innermost first: the body, then each binding from the last
+                        // to the first. Every wrap but the outermost is a real node;
+                        // the outermost is returned as a kind for the caller to
+                        // build, because that is what every other arm here does and
+                        // building it twice would put the expression in the tree
+                        // twice.
+                        let mut inner: Option<Expr> = None;
+                        let mut outer: Option<ExprKind> = None;
+                        let total = bindings.len();
+                        // **Reversed**: `let a = e1; b = e2 in body` is
+                        // `(a => (b => body) e2) e1`, so `b`'s value is inside `a`'s
+                        // scope and each binding can see the ones above it. Folding
+                        // forwards would put `e1` inside `b`'s scope and leave `e2`
+                        // unable to see `a`.
+                        for (i, (name, value)) in bindings.into_iter().rev().enumerate() {
+                            let range = name.text_range();
+                            let lambda_span = Span {
+                                start: range.start().into(),
+                                end: sp.end,
+                            };
+                            let param = LambdaParam {
+                                name: name.text().to_string(),
+                                span: Span {
+                                    start: range.start().into(),
+                                    end: range.end().into(),
+                                },
+                                ty: None,
+                            };
+                            let body_expr = match inner.take() {
+                                Some(e) => e,
+                                None => self.expr(&body),
+                            };
+                            let lambda = self.mk(
+                                lambda_span,
+                                ExprKind::Lambda(Box::new(param), Box::new(body_expr)),
+                            );
+                            let value = self.expr(&value);
+                            let app = ExprKind::App(Box::new(lambda), vec![value].into());
+                            if i + 1 == total {
+                                outer = Some(app);
+                            } else {
+                                inner = Some(self.mk(
+                                    Span {
+                                        start: range.start().into(),
+                                        end: sp.end,
+                                    },
+                                    app,
+                                ));
+                            }
+                        }
+                        match outer {
+                            Some(kind) => kind,
+                            // No bindings at all: the body alone is the most useful
+                            // recovery, and the parser has already reported it.
+                            None => self.expr(&body).kind,
+                        }
+                    }
                 }
             }
             K::SqlExpr => match token(n, K::String) {

@@ -603,6 +603,29 @@ sum : expr ?r (maybe float) -> agg (expr ?r (maybe float)) = sql "SUM($1)"
 sum : expr ?r (decimal ?p ?s) -> agg (expr ?r (maybe (decimal 38 ?s))) = sql "SUM($1)"
 sum : expr ?r (maybe (decimal ?p ?s)) -> agg (expr ?r (maybe (decimal 38 ?s))) = sql "SUM($1)"
 
+--- `sumOr fallback x`: the sum, or `fallback` when the group is empty or every
+--- value in it is NULL.
+---
+--- The answer a report usually wants, and the reason this exists: `SUM` over no
+--- rows is NULL in SQL, so `sum` is nullable and every use needs
+--- `coalesce 0 (sum .amount)`. That spelling hides the decision in a combinator and
+--- reads as "add a zero somewhere", while `sumOr 0 .amount` says what is meant —
+--- an empty group contributes nothing. It is also one node in the emitted SQL
+--- rather than a `COALESCE` around a `SUM`.
+sumOr : int -> expr ?r int -> agg (expr ?r int) = sql "COALESCE(SUM($2), $1)"
+sumOr : float -> expr ?r float -> agg (expr ?r float) = sql "COALESCE(SUM($2), $1)"
+sumOr : int -> expr ?r (maybe int) -> agg (expr ?r int) = sql "COALESCE(SUM($2), $1)"
+sumOr : float -> expr ?r (maybe float) -> agg (expr ?r float) = sql "COALESCE(SUM($2), $1)"
+--- Money needs `coalesce`: `SUM` widens a `decimal p s` to 38 digits, so the
+--- fallback's type is the *result* type rather than the column's, and the two
+--- cannot be spelled with one parameter. `coalesce (toDecimal 38 2 0) (sum .m)` is
+--- the explicit form; `sumOr` covers the int and float cases, which is where the
+--- `coalesce 0` noise came from.
+
+--- `countOr` is `count`: a count is already zero over no rows, which is the one
+--- aggregate SQL gets right. It is named here only so the `Or` family reads as a
+--- family, and so a reader looking for it finds the reason it is not needed.
+
 --- Arithmetic mean, skipping NULLs; an empty/all-NULL input returns NULL.
 --- Integers and floats give a float. A decimal mean is exact at its input
 --- scale: a fractional minor unit is an arithmetic error, not a rounded answer.

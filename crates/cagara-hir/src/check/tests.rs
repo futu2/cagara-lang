@@ -4622,3 +4622,72 @@ fn a_list_is_a_column_type() {
     )
     .contains("type mismatch"));
 }
+
+/// `let a = e1; b = e2 in body` binds every name, each seeing the ones above it.
+///
+/// One `LetExpr` node holds the flat list rather than nesting, so `fmt` prints the
+/// chain the way it was written instead of expanding it into `let a = … in let b =
+/// … in …`. The desugaring folds from the right, which is what makes `b`'s value
+/// able to read `a`.
+#[test]
+fn a_let_can_bind_several_names() {
+    // One binding still works, and the row flows through it.
+    assert_eq!(
+        ty(
+            "t : query { a = int } = table \"s\" \"t\"\n\
+             q = let s1 = t & select { y = .a + 1 } in s1 & select { z = .y * 2 }\n",
+            "q"
+        ),
+        "query { z = int }"
+    );
+    // Two bindings, the second reading the first.
+    assert_eq!(
+        ty(
+            "t : query { a = int } = table \"s\" \"t\"\n\
+             q =\n\
+             \x20 let s1 = t & select { y = .a + 1 }; s2 = s1 & select { z = .y * 2 }\n\
+             \x20 in s2 & select { .z }\n",
+            "q"
+        ),
+        "query { z = int }"
+    );
+    // Three, each reading the one above.
+    assert_eq!(
+        ty(
+            "t : query { a = int } = table \"s\" \"t\"\n\
+             q =\n\
+             \x20 let s1 = t & select { y = .a + 1 }; s2 = s1 & select { z = .y * 2 }; \
+             s3 = s2 & where (.z > 0)\n\
+             \x20 in s3 & select { .z }\n",
+            "q"
+        ),
+        "query { z = int }"
+    );
+}
+
+/// `sumOr fallback x` is non-null, which is the whole point of naming it.
+///
+/// `sum` is `maybe` because SQL's `SUM` over no rows is NULL, so a report needs
+/// `coalesce 0 (sum .x)` — 73 of those in the ported code base. `sumOr` says the
+/// same thing in one word and emits one `COALESCE(SUM(…))` node.
+#[test]
+fn sum_or_answers_non_null() {
+    assert_eq!(
+        ty(
+            "t : query { a = int, f = float } = table \"s\" \"t\"\n\
+             q = t & agg { k = group .a, s = sumOr 0 .a, g = sumOr 0.0 .f }\n",
+            "q"
+        ),
+        "query { k = int, s = int, g = float }"
+    );
+    // The plain aggregate is still nullable: `sumOr` is an addition, not a
+    // replacement.
+    assert_eq!(
+        ty(
+            "t : query { a = int } = table \"s\" \"t\"\n\
+             q = t & agg { s = sum .a }\n",
+            "q"
+        ),
+        "query { s = maybe int }"
+    );
+}

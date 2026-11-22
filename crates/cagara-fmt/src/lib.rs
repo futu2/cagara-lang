@@ -870,26 +870,54 @@ impl Fmt<'_> {
     /// [`huggable`](Fmt::huggable).
     fn let_expr(&self, n: &SyntaxNode, top: bool) -> R {
         let els = sig(n);
-        let [let_tok, name, eq, value, in_tok, body] = els.as_slice() else {
+        // `let`, then one `name = value` per binding separated by `;`, then `in`,
+        // then the body. One binding is the six-element case the shape below was
+        // written for; more than one repeats the middle four.
+        let Some(in_at) = els
+            .iter()
+            .position(|e| token(Some(e), K::Ident).is_ok_and(|t| t.text() == "in"))
+        else {
+            return Err(Bail);
+        };
+        let (head, rest) = els.split_at(in_at);
+        let [in_tok, body] = rest else {
             return Err(Bail);
         };
         let in_tok = token(Some(in_tok), K::Ident)?;
-        if in_tok.text() != "in" {
+        let Some((let_tok, bindings)) = head.split_first() else {
+            return Err(Bail);
+        };
+        // `name = value;` per binding but the **last has no `;`**, so the list is
+        // three elements for one binding and four more for each additional one.
+        // Requiring a multiple of four rejected every single-binding `let` and sent
+        // it to the generic printer, which flattened the small ones and left the
+        // large ones hanging off the arrow.
+        if bindings.is_empty() || bindings.len() % 4 != 3 {
             return Err(Bail);
         }
         // `let name = value` measured at the column it starts in, so the value
-        // stays on the `=` line whenever it fits there.
-        let binding = concat(vec![
-            self.tok(&token(Some(let_tok), K::LetKw)?),
-            text(" "),
-            self.tok(&token(Some(name), K::Ident)?),
-            text(" "),
-            self.tok(&token(Some(eq), K::Eq)?),
-            indent(concat(vec![
+        // stays on the `=` line whenever it fits there. A `;` belongs to the
+        // binding it closes, so a break lands after it.
+        let mut parts = vec![self.tok(&token(Some(let_tok), K::LetKw)?)];
+        for (i, chunk) in bindings.chunks(4).enumerate() {
+            let (name, eq, value, sep) = match chunk {
+                [name, eq, value] => (name, eq, value, None),
+                [name, eq, value, sep] => (name, eq, value, Some(sep)),
+                _ => return Err(Bail),
+            };
+            parts.push(text(if i == 0 { " " } else { "; " }));
+            parts.push(self.tok(&token(Some(name), K::Ident)?));
+            parts.push(text(" "));
+            parts.push(self.tok(&token(Some(eq), K::Eq)?));
+            parts.push(indent(concat(vec![
                 Doc::Line,
                 self.expr(&node(Some(value))?, false)?,
-            ])),
-        ]);
+            ])));
+            if let Some(sep) = sep {
+                parts.push(self.tok(&token(Some(sep), K::Semicolon)?));
+            }
+        }
+        let binding = concat(parts);
         Ok(group(concat(vec![
             group(binding),
             indent(concat(vec![

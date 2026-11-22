@@ -60,7 +60,8 @@ pub fn parse_with(input: &str, ops: &Ops) -> Parse {
         end: input.len(),
         depth: 0,
         bailed: false,
-        arm_depth: None,
+        arm_nest: None,
+        nest: 0,
         paren_atoms: 0,
         stop_at_in: false,
         ops,
@@ -128,12 +129,19 @@ struct Parser<'a> {
     /// The rest of it has been consumed, so every enclosing construct would
     /// otherwise add its own "expected ..." error while unwinding.
     bailed: bool,
-    /// The expression-nesting depth a `case` arm's condition sits at, while one
+    /// How many brackets are open inside the expression being parsed.
+    ///
+    /// This is *not* the recursion depth: `a < b` recurses for its right operand
+    /// without opening anything, and a `case` arm's condition must keep treating
+    /// `=>` as the arm's separator through that recursion. Only an opening bracket
+    /// starts a construct where `=>` means a lambda again.
+    nest: usize,
+    /// The bracket nesting a `case` arm's condition sits at, while one
     /// is being parsed, so `cond => value` is not mistaken for a lambda (see
     /// [`Parser::at_lambda_operand`]). A *depth* rather than a flag because the
     /// exception is about the arm's own level: a lambda nested inside the
     /// condition — in parentheses, in an argument — is a lambda like any other.
-    arm_depth: Option<usize>,
+    arm_nest: Option<usize>,
     /// Are we inside a `(` … `)` expression atom, where a `:` starts a type
     /// ascription rather than being a mistake? A count, because ascriptions nest.
     ///
@@ -800,10 +808,10 @@ impl<'a> Parser<'a> {
     ///
     /// `arm` records the depth it sits at, and the condition's own `expr` frame
     /// is one deeper than that (it is the frame `descend` charges), so equality
-    /// with `arm_depth + 1` is "at the arm's level" and anything deeper is a
+    /// with `arm_nest` is "at the arm's level" and anything inside a bracket is a
     /// nested construct, where `=>` means a lambda again.
     fn at_arm(&self) -> bool {
-        self.arm_depth.is_some_and(|d| self.depth == d + 1)
+        self.arm_nest.is_some_and(|d| self.nest == d)
     }
 
     fn expr(&mut self) {
@@ -1125,7 +1133,9 @@ impl<'a> Parser<'a> {
                 self.start(K::ParenExpr);
                 self.bump();
                 self.paren_atoms += 1;
+                self.nest += 1;
                 self.without_in_stop(|p| p.expr());
+                self.nest -= 1;
                 self.paren_atoms -= 1;
                 // `(e : ty)` — a type *ascription*: the expression is checked
                 // against the type rather than inferred. The `:` cannot be part
@@ -1184,12 +1194,13 @@ impl<'a> Parser<'a> {
         let outer = self.stop_at_in;
         self.stop_at_in = false;
         self.bump(); // {
-                     // A field is `name = expr`, or the shorthand `.name` for
-                     // `name = .name`, so `select {.id, .name}` chooses columns
-                     // without naming each one twice.
-                     // A field name that is not a name: the same rule as an expression, said
-                     // where a reader will meet it — inside a record, "expected `}`" points at
-                     // the character and explains nothing.
+        self.nest += 1;
+        // A field is `name = expr`, or the shorthand `.name` for
+        // `name = .name`, so `select {.id, .name}` chooses columns
+        // without naming each one twice.
+        // A field name that is not a name: the same rule as an expression, said
+        // where a reader will meet it — inside a record, "expected `}`" points at
+        // the character and explains nothing.
         if let Some(l) = self.peek_lex(0) {
             if l.kind == Token::Error && !l.text.is_ascii() && !self.at(Token::Field) {
                 let ch = l.text.chars().next().unwrap_or('?');
@@ -1218,6 +1229,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(Token::RBrace, "`}`");
+        self.nest -= 1;
         self.stop_at_in = outer;
         self.finish();
     }
@@ -1227,6 +1239,7 @@ impl<'a> Parser<'a> {
         let outer = self.stop_at_in;
         self.stop_at_in = false;
         self.bump(); // [
+        self.nest += 1;
         while !self.at(Token::RBracket) && !self.at_boundary() {
             self.expr();
             if self.at(Token::Comma) {
@@ -1236,6 +1249,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(Token::RBracket, "`]`");
+        self.nest -= 1;
         self.stop_at_in = outer;
         self.finish();
     }
@@ -1259,6 +1273,7 @@ impl<'a> Parser<'a> {
             self.finish();
             return;
         }
+        self.nest += 1;
         loop {
             // A name in column 0 ends the definition, so it is never an arm.
             if self.at(Token::RBrace) || self.at_boundary() {
@@ -1272,6 +1287,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(Token::RBrace, "`}` closing `case`");
+        self.nest -= 1;
         self.stop_at_in = outer;
         self.finish();
     }
@@ -1286,10 +1302,10 @@ impl<'a> Parser<'a> {
     /// must not leave the outer one unmarked.
     fn arm(&mut self) {
         self.start(K::CaseArm);
-        let outer = self.arm_depth;
-        self.arm_depth = Some(self.depth);
+        let outer = self.arm_nest;
+        self.arm_nest = Some(self.nest);
         self.expr();
-        self.arm_depth = outer;
+        self.arm_nest = outer;
         if self.expect(
             Token::FatArrow,
             "`=>` between a case's condition and its value",
@@ -1552,6 +1568,33 @@ mod tests {
         assert_eq!(
             body("x = case { (y => 1) => 2; true => 3 }"),
             "(CaseExpr (CaseArm (ParenExpr (Lambda y (Literal 1))) (Literal 2)) (CaseArm (NameRef true) (Literal 3)))"
+        );
+    }
+
+    /// A condition whose last term is a name still ends at the arm's `=>`.
+    ///
+    /// `x > finish => false` is a well-formed lambda, so an arm's condition used
+    /// to swallow its own `=>` and the arm never ended:
+    ///
+    ///     case { x > start && x < finish => true; true => false; }
+    ///     # error: expected `=>` between a case's condition and its value
+    ///
+    /// The marker that keeps `=>` as the arm's separator compared the parser's
+    /// **recursion depth**, and a binary operator's right operand recurses without
+    /// opening anything — so by the time `finish` was reached the parser thought it
+    /// was in a nested construct and read `finish => false` as a lambda. It now
+    /// compares bracket nesting, which is the distinction that was meant: only an
+    /// opening bracket makes `=>` a lambda again.
+    #[test]
+    fn a_case_condition_ends_at_its_arrow_even_after_a_name() {
+        assert_eq!(
+            body("x = case { a > b && a < c => 1; true => 2 }"),
+            "(CaseExpr (CaseArm (BinExpr (BinExpr (NameRef a) (NameRef b)) (BinExpr (NameRef a) (NameRef c))) (Literal 1)) (CaseArm (NameRef true) (Literal 2)))"
+        );
+        // A single comparison was always fine, and still is.
+        assert_eq!(
+            body("x = case { a > b => 1; true => 2 }"),
+            "(CaseExpr (CaseArm (BinExpr (NameRef a) (NameRef b)) (Literal 1)) (CaseArm (NameRef true) (Literal 2)))"
         );
     }
 

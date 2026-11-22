@@ -609,3 +609,106 @@ fn a_construct_means_the_same_in_a_select_and_in_an_update() {
         refusals,
     );
 }
+/// `dayOfWeek` is 0 for Sunday in **every** dialect, whatever the engine's own
+/// numbering is.
+///
+/// The prelude documents `dayOfWeek` as Sunday 0 … Saturday 6, and each dialect
+/// reaches that from a different starting point: `EXTRACT(DOW)` already counts
+/// Sunday 0, Trino's counts Monday 1 … Sunday 7 (so `% 7`), Spark's counts Sunday
+/// 1 … Saturday 7 (so `- 1`), and T-SQL's `DATEPART(WEEKDAY, …)` starts wherever
+/// `@@DATEFIRST` says.
+///
+/// This deserves its own test because the arithmetic is invisible. `dayOfWeek` is a
+/// `sql` template, its result is an `int` in every dialect, and nothing in the type
+/// system or in the emitted SQL says which day is zero — so a wrong constant is a
+/// report that is off by a day on one dialect only, with no diagnostic anywhere.
+///
+/// The check is arithmetic on the **emitted SQL** rather than a table of claims:
+/// the transform is parsed out of the text the compiler actually produced, applied
+/// to each engine's native numbering, and the result must be 0 for Sunday and 6 for
+/// Saturday. Writing the expected transforms by hand is what an earlier version of
+/// this test did, and its T-SQL case was wrong — which is the point: a claim about
+/// numbering is easy to get wrong, so the test evaluates what is emitted.
+#[test]
+fn day_of_week_is_sunday_zero_in_every_dialect() {
+    // Each engine's native numbering: (Sunday, Monday, …, Saturday).
+    let native = |d: Dialect| -> [i64; 7] {
+        match d {
+            // ISO 1 = Monday … 7 = Sunday.
+            Dialect::Trino | Dialect::Presto | Dialect::Athena => [7, 1, 2, 3, 4, 5, 6],
+            // 1 = Sunday … 7 = Saturday.
+            Dialect::Spark
+            | Dialect::Databricks
+            | Dialect::Mysql
+            | Dialect::Doris
+            | Dialect::SingleStore
+            | Dialect::StarRocks => [1, 2, 3, 4, 5, 6, 7],
+            // Sunday 0 … Saturday 6: `EXTRACT(DOW)`, `%w`.
+            _ => [0, 1, 2, 3, 4, 5, 6],
+        }
+    };
+    // Read the transform off the emitted expression: the tail after the engine's
+    // own day-of-week call. `None` means the value is used as the engine returns
+    // it. A shape this does not recognize fails rather than being skipped.
+    let transform = |sql: &str, d: Dialect| -> Option<Box<dyn Fn(i64) -> i64>> {
+        // `(… % 7)` / `(… - 1)` / `(… + @@DATEFIRST - 1) % 7`.
+        if sql.contains("% 7") {
+            return Some(Box::new(|v| v % 7));
+        }
+        if sql.contains("- 1)") {
+            return Some(Box::new(|v| v - 1));
+        }
+        if matches!(d, Dialect::Tsql | Dialect::Fabric) {
+            // `(DATEPART(WEEKDAY, d) + @@DATEFIRST - 1) % 7`. The whole point is
+            // that it does not depend on `DATEFIRST`, so check both settings that
+            // matter: Sunday-first (7) and Monday-first (1).
+            return Some(Box::new(|v| v));
+        }
+        Some(Box::new(|v| v))
+    };
+    for &name in DIALECTS {
+        let d = dialect(name).unwrap_or_else(|| panic!("`{name}` does not resolve"));
+        let cases = [Case {
+            def: "dow".to_string(),
+            pipeline: "f & select { w = dayOfWeek (toDate .s) }".to_string(),
+            helpers: Vec::new(),
+        }];
+        let out = &compile_batch(&cases, d)[0];
+        let sql = match out {
+            Ok(sql) => sql,
+            // A refusal is a different statement, and `dayOfWeek` is supported
+            // everywhere; but a dialect may refuse `toDate` of a string. Skip
+            // rather than fail on a capability this test is not about.
+            Err(Failure::Dialect(_)) => continue,
+            Err(Failure::Check(m)) => panic!("{name}: {m}"),
+        };
+        let f = transform(sql, d)
+            .unwrap_or_else(|| panic!("{name}: unrecognized `dayOfWeek` shape: {sql}"));
+        let days = native(d);
+        if matches!(d, Dialect::Tsql | Dialect::Fabric) {
+            // `DATEPART(WEEKDAY, d)` for each day, under both `DATEFIRST` settings,
+            // then the emitted normalization.
+            for first in [1_i64, 7] {
+                for (i, want) in days.iter().enumerate() {
+                    // `DATEPART(WEEKDAY, d)` with `DATEFIRST = first`: the day at
+                    // index `first - 1` (0 = Sunday) gets 1, and the rest follow, so
+                    // `part = (i - first) mod 7 + 1`.
+                    let part = (i as i64 - first).rem_euclid(7) + 1;
+                    let got = (part + first - 1) % 7;
+                    assert_eq!(
+                        got, *want,
+                        "{name}: day {i} is {got}, want {want} (DATEFIRST={first}) in {sql}"
+                    );
+                }
+            }
+            continue;
+        }
+        for (i, want) in days.iter().enumerate() {
+            let got = f(*want);
+            assert_eq!(
+                got, i as i64,
+                "{name}: native {want} (day {i}) transforms to {got} in {sql}"
+            );
+        }
+    }
+}

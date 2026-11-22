@@ -296,6 +296,9 @@ impl<'w> Checker<'w> {
                 out.push_str(&format!("{s:?}"));
                 out.push(')');
             }
+            Ty::Poly(v, n) => {
+                out.push_str(&format!("poly({v},{n})"));
+            }
             Ty::Nat(n) => {
                 out.push_str(&format!("nat({n})"));
             }

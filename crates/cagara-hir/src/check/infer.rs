@@ -809,11 +809,34 @@ impl<'w> Checker<'w> {
                                       constructor that takes one",
             )),
             TypeExpr::App {
-                head, args, var, ..
+                head,
+                args,
+                var,
+                poly,
+                ..
             } => {
                 // A `?a` head is a type variable by construction. It is checked
                 // first, because the name after the sigil is arbitrary: `?int`
                 // is a variable called `int`, not the constructor.
+                if *poly {
+                    if !args.is_empty() {
+                        return Err(Fail::from(format!(
+                            "`??{head}` is a row-polymorphic type variable and takes no arguments"
+                        )));
+                    }
+                    // Same name in one annotation means the same variable; the
+                    // `??` prefix keeps it in a separate namespace from `?r`, so
+                    // `expr ??r ?a -> expr ?r ?a` names two different things.
+                    let key = format!("??{head}");
+                    if let Some(t) = names.get(&key) {
+                        return Ok(t.clone());
+                    }
+                    let id = self.poly_next;
+                    self.poly_next += 1;
+                    let t = Ty::Poly(id, head.clone());
+                    names.insert(key, t.clone());
+                    return Ok(t);
+                }
                 if *var {
                     if !args.is_empty() {
                         return Err(Fail::from(format!(
@@ -1410,6 +1433,54 @@ impl<'w> Checker<'w> {
     }
 
     /// Fresh arena variables for a scheme's `Gen` variables.
+    /// Replace every `??r` in `t` with a fresh variable.
+    ///
+    /// This is what makes `??r` mean "a different row at each use". The substitution
+    /// happens at the **use site**, not at the binding, so the uses never meet: a
+    /// helper taking `expr ??r string` can be used on both sides of a join, and each
+    /// side's row is its own.
+    ///
+    /// Fresh variables are plain row variables — not `Poly` — so an ordinary use is
+    /// an ordinary expression once it is freshened, and nothing downstream has to
+    /// know this marker exists.
+    pub(crate) fn freshen_poly(&mut self, t: &Ty) -> Ty {
+        match t {
+            // The flags match what `rigid_with_kind` gives an ordinary `?r`: a row
+            // variable is *not* `row_or_win` (that flag marks "may be a row or a
+            // win", which is a different question) and it is non-null. Getting them
+            // the wrong way round made the fresh variable refuse to stand where a
+            // row belongs, and the failure surfaced as a phase error on the wrong
+            // operand.
+            Ty::Poly(..) => Ty::Var(self.fresh_with(false, true, Kind::Row)),
+            Ty::Con(n, args) => Ty::Con(n, args.iter().map(|a| self.freshen_poly(a)).collect()),
+            Ty::Fun(a, b) => fun(self.freshen_poly(a), self.freshen_poly(b)),
+            Ty::Row(fs, tail) => {
+                let fs = fs
+                    .iter()
+                    .map(|(k, v)| (k.clone(), self.freshen_poly(v)))
+                    .collect();
+                row(fs, self.freshen_poly(tail))
+            }
+            Ty::MapKey(km, r) => Ty::MapKey(
+                Box::new(self.freshen_poly(km)),
+                Box::new(self.freshen_poly(r)),
+            ),
+            Ty::Merge(a, b) => Ty::Merge(
+                Box::new(self.freshen_poly(a)),
+                Box::new(self.freshen_poly(b)),
+            ),
+            Ty::MapValue(l, r) => Ty::MapValue(
+                Box::new(self.freshen_poly(l)),
+                Box::new(self.freshen_poly(r)),
+            ),
+            Ty::RemoveKey(k, r) => Ty::RemoveKey(
+                Box::new(self.freshen_poly(k)),
+                Box::new(self.freshen_poly(r)),
+            ),
+            other => other.clone(),
+        }
+    }
+
     pub(crate) fn inst(&mut self, t: &Ty, map: &mut HashMap<u32, Ty>, gens: &[GenInfo]) -> Ty {
         match self.resolve(t) {
             Ty::Gen(k) => {
@@ -1423,6 +1494,10 @@ impl<'w> Checker<'w> {
             }
             Ty::KeyAffix(n, s) => Ty::KeyAffix(n, s.clone()),
             Ty::Nat(n) => Ty::Nat(n),
+            // `??r` is not a scheme variable: it is a *local* polymorphism marker,
+            // and instantiation leaves it in place so that each use inside the body
+            // freshens it independently (see `freshen_poly`).
+            Ty::Poly(v, n) => Ty::Poly(v, n.clone()),
             Ty::Con(n, args) => Ty::Con(n, args.iter().map(|a| self.inst(a, map, gens)).collect()),
             Ty::Fun(a, b) => fun(self.inst(&a, map, gens), self.inst(&b, map, gens)),
             Ty::Row(fs, tail) => {
@@ -1523,6 +1598,7 @@ impl<'w> Checker<'w> {
             }
             Ty::KeyAffix(n, s) => Ty::KeyAffix(n, s.clone()),
             Ty::Sym(s) => Ty::Sym(s),
+            Ty::Poly(v, n) => Ty::Poly(v, n.clone()),
             Ty::Con(n, args) => Ty::Con(n, args.iter().map(|a| self.gen(a, map, gens)).collect()),
             Ty::Fun(a, b) => fun(self.gen(&a, map, gens), self.gen(&b, map, gens)),
             Ty::Row(fs, tail) => {
@@ -1831,7 +1907,9 @@ impl<'w> Checker<'w> {
             unreachable!("dispatched on ExprKind::Name")
         };
         let t = match env.iter().rev().find(|(k, _)| k == n) {
-            Some((_, t)) => t.clone(),
+            // A parameter annotated `??r` is polymorphic *locally*: each mention
+            // gets its own row, which is the whole point of the marker.
+            Some((_, t)) => self.freshen_poly(t),
             None => self.lookup(n, e.id, sp).map_err(at(sp))?,
         };
         self.uses.push((e.id, sp, t.clone(), None));

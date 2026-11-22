@@ -11,6 +11,22 @@ pub(crate) enum Ty {
     Var(u32),
     /// Type variable from a signature; unifies only with itself.
     Rigid(u32, String),
+    /// A **row-polymorphic** variable, written `??r`.
+    ///
+    /// `?r` is one row: every use of the value it types shares it, which is what
+    /// makes a helper taking a date unusable on both sides of a join — the two
+    /// sides are different rows, and unifying them reports a column of the *other*
+    /// operand.
+    ///
+    /// `??r` says each use instantiates its own row. It never unifies with
+    /// anything; a use site replaces it with a fresh variable (see
+    /// `Checker::freshen_poly`), so the uses are independent by construction
+    /// rather than by a rule that has to hold them apart.
+    ///
+    /// The id is the *name's* identity within one annotation, so `??r` written
+    /// twice means the same variable twice, and two different annotations never
+    /// collide.
+    Poly(u32, String),
     /// A quantified variable of a type scheme (index into `Scheme::gens`).
     /// Schemes use these instead of arena variables, so they stand alone.
     Gen(u32),
@@ -434,7 +450,9 @@ pub(crate) fn ty_to_scalar(t: &Ty) -> ScalarType {
     match t {
         // A variable that reaches here was never solved. "Unknown" is the
         // honest answer: the rest of the definition is already reported.
-        Ty::Var(_) | Ty::Rigid(..) | Ty::Gen(_) | Ty::Sym(_) | Ty::Nat(_) => ScalarType::Unknown,
+        Ty::Var(_) | Ty::Rigid(..) | Ty::Gen(_) | Ty::Sym(_) | Ty::Nat(_) | Ty::Poly(..) => {
+            ScalarType::Unknown
+        }
         Ty::Con(name, args) => match (*name, args.len()) {
             ("int", 0) => ScalarType::Int,
             ("float", 0) => ScalarType::Float,
@@ -552,7 +570,7 @@ pub(crate) fn scheme_view(t: &Ty) -> SchemeView {
                 SchemeView::Row { fields }
             }
         }
-        Ty::Var(_) | Ty::Rigid(..) | Ty::Gen(_) | Ty::Empty => SchemeView::Open,
+        Ty::Var(_) | Ty::Rigid(..) | Ty::Gen(_) | Ty::Empty | Ty::Poly(..) => SchemeView::Open,
         // `expr ?r a` is the *scalar* `a` together with a phase and a row. A
         // consumer asking for the type of an expression wants `a`: the row is
         // what the column is read from and the phase is where it may be used,
@@ -857,6 +875,7 @@ impl<'w> Checker<'w> {
             uses: Vec::new(),
             resolutions: HashMap::new(),
             row_stages: Vec::new(),
+            poly_next: 0,
             combines: Vec::new(),
             combine_partials: HashMap::new(),
             holes: HashMap::new(),
@@ -902,6 +921,9 @@ pub(crate) struct Checker<'w> {
     /// Cycles already reported, so a recursive use reached twice does not
     /// produce the same diagnostic twice.
     pub(crate) recursion_reported: HashSet<(usize, usize)>,
+    /// The next id to give a `??r` variable. See [`Ty::Poly`].
+    pub(crate) poly_next: u32,
+
     /// How many `def_scheme` calls are on the stack, for `MAX_DEF_DEPTH`.
     pub(crate) depth: usize,
     /// Whether the `MAX_DEF_DEPTH` diagnostic was already reported.

@@ -626,6 +626,7 @@ impl<'a> Parser<'a> {
                 Some(
                     Token::Ident
                         | Token::TyVar
+                        | Token::PolyTyVar
                         | Token::LBrace
                         | Token::LParen
                         | Token::String
@@ -657,8 +658,9 @@ impl<'a> Parser<'a> {
             }
             // `?a` is a type *variable*, which is an atom and never a head: a
             // variable takes no arguments, so `?f int` is a syntax error rather
-            // than a constructor application.
-            Some(Token::TyVar) => {
+            // than a constructor application. `??a` is the row-polymorphic one and
+            // is an atom for the same reason.
+            Some(Token::TyVar) | Some(Token::PolyTyVar) => {
                 self.start(K::TyApp);
                 self.bump();
                 self.finish();

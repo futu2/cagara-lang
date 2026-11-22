@@ -57,6 +57,9 @@ impl Printer {
             // parses, `maybe a` does not (a bare name is a constructor).
             Ty::Var(v) => format!("?{}", self.var(*v)),
             Ty::Rigid(_, n) => format!("?{n}"),
+            // Printed with both sigils: `??r` is what parses back, and the extra
+            // `?` is the whole difference a reader has to see.
+            Ty::Poly(_, n) => format!("??{n}"),
             Ty::Sym(s) => format!("{s:?}"),
             Ty::Nat(n) => n.to_string(),
             // A scheme's quantified variable carries the `?` too, for the same

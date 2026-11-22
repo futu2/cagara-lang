@@ -187,6 +187,8 @@ pub(crate) fn kind_of(t: &Ty, vars: &[VarInfo]) -> Kind {
     match t {
         Ty::Var(v) => vars[*v as usize].kind,
         Ty::Rigid(v, _) => vars[*v as usize].kind,
+        // `??r` is a row: it is instantiated to a row variable at each use.
+        Ty::Poly(..) => Kind::Row,
         Ty::Gen(_) => Kind::Type, // schemes handle their own kinding
         // A literal type is an ordinary type: it unifies only with itself.
         Ty::Sym(_) => Kind::Type,

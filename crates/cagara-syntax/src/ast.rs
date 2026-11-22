@@ -57,6 +57,9 @@ pub enum TypeExpr {
         head: String,
         args: Vec<TypeExpr>,
         var: bool,
+        /// `??a`: a **row-polymorphic** variable, fresh at each use of the value
+        /// it types. `?a` is one row shared by every use.
+        poly: bool,
         span: Span,
     },
     Record {
@@ -315,6 +318,7 @@ impl Lower<'_> {
                 head: "query".to_string(),
                 args: vec![columns],
                 var: false,
+                poly: false,
                 span,
             };
             // `table "schema" "name"`, applied one argument at a time: the
@@ -359,19 +363,28 @@ impl Lower<'_> {
 
     fn ty(&mut self, n: &SyntaxNode) -> TypeExpr {
         match n.kind() {
-            K::TyApp => match token(n, K::Ident).or_else(|| token(n, K::TyVar)) {
+            K::TyApp => match token(n, K::Ident)
+                .or_else(|| token(n, K::PolyTyVar))
+                .or_else(|| token(n, K::TyVar))
+            {
                 Some(head) => {
-                    // `?a` keeps its `?` in the token, so the sigil is stripped
-                    // here and remembered as a flag: the checker has to tell
-                    // "a variable the writer named" from "a type name the
-                    // language does not have".
+                    // `?a` and `??a` keep their sigil in the token, so it is
+                    // stripped here and remembered as a flag: the checker has to
+                    // tell "a variable the writer named" from "a type name the
+                    // language does not have", and `??a` from `?a`.
                     let text = head.text();
-                    let (head, var) = match text.strip_prefix('?') {
+                    let (head, poly) = match text.strip_prefix("??") {
                         Some(rest) => (rest.to_string(), true),
                         None => (text.to_string(), false),
                     };
+                    let (head, var) = match head.strip_prefix('?') {
+                        Some(rest) => (rest, true),
+                        None => (head.as_str(), false),
+                    };
+                    let head = head.to_string();
                     TypeExpr::App {
                         head,
+                        poly,
                         args: n.children().map(|c| self.ty(&c)).collect(),
                         var,
                         span: span(n),

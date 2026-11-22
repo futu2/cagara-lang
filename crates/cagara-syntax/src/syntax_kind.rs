@@ -306,6 +306,17 @@ kind_table! {
         /// was *any* single lowercase letter — a rule that made a one-letter
         /// typo in a `table` annotation silently unconstrained, because `m`
         /// meant "some type" rather than "no such type".
+        /// `??r`: a **row-polymorphic** type variable.
+        ///
+        /// `?r` is one row, shared by every use of the value it types. `??r` says
+        /// the opposite: each use instantiates its own row, which is what lets a
+        /// helper take a date and use it on both sides of a join — the two sides
+        /// are different rows, and with `?r` the checker would unify them and
+        /// report a column of the *other* operand.
+        ///
+        /// Written before `TyVar` so the longer token wins, though logos matches
+        /// longest-first regardless.
+        PolyTyVar #[regex(r"\?\?[\p{XID_Start}_][\p{XID_Continue}]*")],
         TyVar #[regex(r"\?[\p{XID_Start}_][\p{XID_Continue}]*")],
 
         Int #[regex(r"[0-9]+")],
@@ -434,7 +445,7 @@ mod tests {
             AndAnd OrOr EqEq NotEq Diamond LtEq GtEq Lt Gt PlusPlus Plus Minus Star Slash Percent AmpOp Op \
             QuestionQuestion Question LtQuestion QuestionGt LtQuestionGt Dollar Bar LParen RParen \
             LBrace RBrace LBracket RBracket Comma Eq Colon Semicolon Field LeftField RightField \
-            Ident TyVar Int Float String UnterminatedString Error LetKw SourceFile ImportDecl \
+            Ident PolyTyVar TyVar Int Float String UnterminatedString Error LetKw SourceFile ImportDecl \
             Definition TypeAnn TyApp TyRecord TyField TyFun TyParen TyStr TyNat Lambda BinExpr App \
             NegExpr ParenExpr RecordExpr RecordField ListExpr NameRef Literal FieldExpr ProjExpr \
             SqlExpr PrimitiveExpr CaseExpr CaseArm ErrorNode LetExpr CatalogDecl CatalogEntry";

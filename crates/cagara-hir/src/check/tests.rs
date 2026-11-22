@@ -4664,3 +4664,80 @@ fn a_let_can_bind_several_names() {
         "query { z = int }"
     );
 }
+
+/// `??r` is a row-polymorphic variable: each use gets its own row.
+///
+/// `?r` is one row, shared by every use of the value it types, so a helper taking a
+/// date could not be used on both sides of a join — the two sides are different
+/// rows, and unifying them reported a column of the *other* operand:
+///
+/// ```text
+/// nat = p => (x & where (.pt_dt == p)) & leftJoin (y & where (.pt_dt == p)) (.<id == .>id)
+/// # error: no column `amt`; available: id, pt_dt, name
+/// ```
+///
+/// Annotating the parameter `??r` says the opposite: freshen at each mention, so
+/// the uses never meet. This is the local polymorphism a *value* parameter needs;
+/// the parameter itself stays monomorphic, which is why
+/// `x => { a = x ++ "!"; b = x + 1 }` is still rejected (see
+/// `scalar_type_errors`).
+#[test]
+fn a_polymorphic_row_parameter_is_fresh_at_each_use() {
+    let tables = "x : query { id = int, pt_dt = string, amt = float } = table \"s\" \"x\"\n\
+                  y : query { id = int, pt_dt = string, name = string } = table \"s\" \"y\"\n";
+    // One use works with either annotation.
+    assert_eq!(
+        ty(
+            &format!("{tables}q = (p : expr ??r string) => x & where (.pt_dt == p)\n"),
+            "q"
+        ),
+        // `??r` survives into the printed type: it is what parses back.
+        "expr ??r string -> query { pt_dt = string, id = int, amt = float }"
+    );
+    // Two uses on different rows: this is what `?r` could not express.
+    assert_eq!(
+        ty(
+            &format!(
+                "{tables}q = (p : expr ??r string) =>\n\
+                 \x20 (x & where (.pt_dt == p))\n\
+                 \x20 & leftJoin (y & where (.pt_dt == p)) (.<id == .>id)\n"
+            ),
+            "q"
+        ),
+        "expr ??r string -> query { pt_dt = string, id = int, amt = float, \
+         right_pt_dt = maybe string, right_id = maybe int, name = maybe string }"
+    );
+    // `?r` still means one shared row, so the same program without the extra `?`
+    // is still the error it always was.
+    assert!(
+        ty_err(
+            &format!(
+                "{tables}q = (p : expr ?r string) =>\n\
+                 \x20 (x & where (.pt_dt == p))\n\
+                 \x20 & leftJoin (y & where (.pt_dt == p)) (.<id == .>id)\n"
+            ),
+            "q"
+        )
+        .is_some(),
+        "`?r` must keep its single-row meaning"
+    );
+}
+
+/// The two sigils are different variables, and both print back.
+#[test]
+fn the_row_sigils_are_distinct_and_round_trip() {
+    // `??r` in the parameter, `?a` in the value: the printed type keeps both.
+    assert_eq!(
+        ty("f = (p : expr ??r string) => p\n", "f"),
+        "expr ??r string -> expr ?a string"
+    );
+    // A row variable of kind `Row` can stand where a row belongs.
+    assert_eq!(
+        ty(
+            "t : query { a = int } = table \"s\" \"t\"\n\
+             f = (p : expr ??r string) => t & where (true)\n",
+            "f"
+        ),
+        "expr ??r string -> query { a = int }"
+    );
+}

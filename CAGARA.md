@@ -812,12 +812,6 @@ Rules:
 - `sum`, `avg`, `min`, `max` return `maybe`. `count`, `countOf`, `countDistinct` return `int`. A
 nullable column needs no separate name: `sum` accepts `int`, `float`, `maybe int` and `maybe float`,
 and every overload emits the same `SUM(x)`.
-- `sumOr fallback x` is the sum, or `fallback` when the group is empty or all-NULL. It is the
-answer most reports want, and it says so: `sumOr 0 .amount` is one `COALESCE(SUM(amount), 0)`
-node, where `coalesce 0 (sum .amount)` reads as a `COALESCE` around a `SUM` and hides the
-decision in a combinator. `count` needs no twin — a count is already `0` over no rows. Money
-keeps `coalesce`: `SUM` widens `decimal p s` to 38 digits, so the fallback's type is the
-*result* type rather than the column's, which one parameter cannot spell.
 - A nullable column goes to the same aggregate — `sum .m` is `maybe int`, and `countOf .m`
   counts the non-null values. Coalescing first changes `avg`/`min`/`max`.
 - An aggregate is a **value**, so three combinators modify one instead of a name per

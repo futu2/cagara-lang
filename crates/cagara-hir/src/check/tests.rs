@@ -4664,30 +4664,3 @@ fn a_let_can_bind_several_names() {
         "query { z = int }"
     );
 }
-
-/// `sumOr fallback x` is non-null, which is the whole point of naming it.
-///
-/// `sum` is `maybe` because SQL's `SUM` over no rows is NULL, so a report needs
-/// `coalesce 0 (sum .x)` — 73 of those in the ported code base. `sumOr` says the
-/// same thing in one word and emits one `COALESCE(SUM(…))` node.
-#[test]
-fn sum_or_answers_non_null() {
-    assert_eq!(
-        ty(
-            "t : query { a = int, f = float } = table \"s\" \"t\"\n\
-             q = t & agg { k = group .a, s = sumOr 0 .a, g = sumOr 0.0 .f }\n",
-            "q"
-        ),
-        "query { k = int, s = int, g = float }"
-    );
-    // The plain aggregate is still nullable: `sumOr` is an addition, not a
-    // replacement.
-    assert_eq!(
-        ty(
-            "t : query { a = int } = table \"s\" \"t\"\n\
-             q = t & agg { s = sum .a }\n",
-            "q"
-        ),
-        "query { s = maybe int }"
-    );
-}

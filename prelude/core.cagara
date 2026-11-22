@@ -3,7 +3,7 @@
 --! Everything here is either a `primitive "..."` (a relational operator, a
 --! window frame) or a definition the type checker relies on: the pipeline, the
 --! stages, the joins and set operations, the aggregates and windows, the
---! comparison and arithmetic operators, and null handling (`coalesce`, `just`,
+--! comparison and arithmetic operators, and null handling (`??`, `just`,
 --! `isNull`). Without these a query cannot be written at all.
 --!
 --! Anything that is merely *useful* — string functions, date arithmetic, casts —
@@ -573,9 +573,9 @@ except : query ?r -> query ?r -> query ?r = primitive "__except"
 -- pass the column through unchanged (`SUM(x)`, `COUNT(x)`) rather than
 -- coalescing it first. That matters for `avg`/`min`/`max`, where a sentinel
 -- would change the answer: over `[NULL, 5]`, `avgMaybe` is 5 while
--- `avg (coalesce 0 .x)` is 2.5.
+-- `avg (.x ?? 0)` is 2.5.
 -- `sum` / `avg` / `min` / `max` are NULL for an all-NULL or empty input, so
--- they return `maybe`: write `coalesce 0 (sum .x)` for a number.
+-- they return `maybe`: write `sum .x ?? 0` for a number.
 
 --- `count` counts the rows of the group, NULLs included (`COUNT(*)`). A count
 --- is never NULL: an empty group counts 0.
@@ -593,7 +593,7 @@ countDistinct : expr ?r ?a -> agg (expr ?r int) = sql "COUNT(DISTINCT $1)"
 countDistinct : expr ?r (maybe ?a) -> agg (expr ?r int) = sql "COUNT(DISTINCT $1)"
 
 --- Sum of a column, overloading `int` and `float`. NULL for an all-NULL or
---- empty group, so the result is `maybe`: `coalesce 0 (sum .amount)`.
+--- empty group, so the result is `maybe`: `sum .amount ?? 0`.
 sum : expr ?r int -> agg (expr ?r (maybe int)) = sql "SUM($1)"
 sum : expr ?r float -> agg (expr ?r (maybe float)) = sql "SUM($1)"
 sum : expr ?r (maybe int) -> agg (expr ?r (maybe int)) = sql "SUM($1)"
@@ -602,29 +602,6 @@ sum : expr ?r (maybe float) -> agg (expr ?r (maybe float)) = sql "SUM($1)"
 --- widest the portable family supports.
 sum : expr ?r (decimal ?p ?s) -> agg (expr ?r (maybe (decimal 38 ?s))) = sql "SUM($1)"
 sum : expr ?r (maybe (decimal ?p ?s)) -> agg (expr ?r (maybe (decimal 38 ?s))) = sql "SUM($1)"
-
---- `sumOr fallback x`: the sum, or `fallback` when the group is empty or every
---- value in it is NULL.
----
---- The answer a report usually wants, and the reason this exists: `SUM` over no
---- rows is NULL in SQL, so `sum` is nullable and every use needs
---- `coalesce 0 (sum .amount)`. That spelling hides the decision in a combinator and
---- reads as "add a zero somewhere", while `sumOr 0 .amount` says what is meant —
---- an empty group contributes nothing. It is also one node in the emitted SQL
---- rather than a `COALESCE` around a `SUM`.
-sumOr : int -> expr ?r int -> agg (expr ?r int) = sql "COALESCE(SUM($2), $1)"
-sumOr : float -> expr ?r float -> agg (expr ?r float) = sql "COALESCE(SUM($2), $1)"
-sumOr : int -> expr ?r (maybe int) -> agg (expr ?r int) = sql "COALESCE(SUM($2), $1)"
-sumOr : float -> expr ?r (maybe float) -> agg (expr ?r float) = sql "COALESCE(SUM($2), $1)"
---- Money needs `coalesce`: `SUM` widens a `decimal p s` to 38 digits, so the
---- fallback's type is the *result* type rather than the column's, and the two
---- cannot be spelled with one parameter. `coalesce (toDecimal 38 2 0) (sum .m)` is
---- the explicit form; `sumOr` covers the int and float cases, which is where the
---- `coalesce 0` noise came from.
-
---- `countOr` is `count`: a count is already zero over no rows, which is the one
---- aggregate SQL gets right. It is named here only so the `Or` family reads as a
---- family, and so a reader looking for it finds the reason it is not needed.
 
 --- Arithmetic mean, skipping NULLs; an empty/all-NULL input returns NULL.
 --- Integers and floats give a float. A decimal mean is exact at its input
@@ -796,7 +773,7 @@ _>=_ : expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r (maybe bool) = sql "$
 
 --- Boolean AND. Both sides are non-null `bool`, so SQL's three-valued logic
 --- does not apply here; a nullable predicate is made non-null first
---- (`isTrue`, `coalesce`).
+--- (`isTrue`, `??`).
 _&&_ : expr ?r bool -> expr ?r bool -> expr ?r bool = sql "$1 AND $2"
 
 --- Boolean OR. Non-null `bool` on both sides, like `&&`.
@@ -850,17 +827,25 @@ _%_ : expr ?r int -> expr ?r int -> expr ?r int = sql "CAGARA_MOD($1, $2)"
 
 -- ── nulls: operators need non-null arguments, so nulls are handled here ────
 
---- `coalesce fallback x` returns `x` when present, otherwise `fallback`.
---- The subject comes last, so `orZero = coalesce 0` is a reusable function.
---- A nullable fallback leaves the result nullable.
-coalesce : expr ?r ?a -> expr ?r (maybe ?a) -> expr ?r ?a = sql "COALESCE($2, $1)"
-coalesce : expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r (maybe ?a) = sql "COALESCE($2, $1)"
+--- `x ?? fallback` returns `x` when present, otherwise `fallback`.
+---
+--- The spelling everywhere in this prelude and in the reports built on it. It
+--- associates to the right, so `x ?? y ?? 0` uses zero only when both `x` and `y`
+--- are NULL, and it reads in the order the values arrive — the nullable thing
+--- first, the default second. `coalesce` is the same operation written subject
+--- last; it exists for partial application (`orZero = coalesce 0`), which the
+--- infix spelling cannot express.
+_??_ : expr ?r (maybe ?a) -> expr ?r ?a -> expr ?r ?a = sql "COALESCE($1, $2)"
+_??_ : expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r (maybe ?a) = sql "COALESCE($1, $2)"
 
---- `x ?? fallback` is `coalesce fallback x`. It associates to the right, so
---- `x ?? y ?? 0` uses zero only when both `x` and `y` are NULL.
-_??_ : expr ?r (maybe ?a) -> expr ?r ?a -> expr ?r ?a = x => fallback => coalesce fallback x
-_??_ : expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r (maybe ?a) = x => fallback =>
-  coalesce fallback x
+--- `coalesce fallback x` is `x ?? fallback`, with the subject last.
+---
+--- Kept because the subject-last order is what makes a default reusable:
+--- `orZero = coalesce 0` is a function, where `x => x ?? 0` is a lambda around
+--- one. A nullable fallback leaves the result nullable.
+coalesce : expr ?r ?a -> expr ?r (maybe ?a) -> expr ?r ?a = fallback => x => x ?? fallback
+coalesce : expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r (maybe ?a) = fallback => x =>
+  x ?? fallback
 
 --- Lift a value into SQL nullability. Lifting an already nullable value
 --- changes nothing: SQL has one NULL, not a separate `just nothing` value.

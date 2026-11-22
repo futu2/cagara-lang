@@ -319,13 +319,26 @@ impl Builder {
         let (kind, payload, row) = match kept {
             Kept::Filter(pred) => {
                 crate::checked::place(Place::Where, &pred, origin)?;
-                if !pred.ty().is_condition() {
+                // A predicate whose type is still open was **deferred to the
+                // definition's users**, and every one of them has been checked:
+                // `where`'s two signatures differ only in the nullability of the
+                // predicate's value type, so leaving the choice open leaves the
+                // definition polymorphic in it —
+                //
+                //     f = n => n & where (.ok)
+                //     f : query { ok = ?a | ?b } -> query { ok = ?a | ?b }
+                //
+                // and each use instantiates `?a` to `bool` or `maybe bool`, which is
+                // exactly the constraint the overload set imposes. Checking the
+                // un-instantiated variable here would reject a program the checker
+                // accepted, and — because the fact is read from the *definition's*
+                // tree — report it against a node whose type the use site has since
+                // resolved. A predicate whose type is known is still checked.
+                let ty = pred.ty();
+                if !ty.is_condition() && !matches!(ty, ScalarType::Unknown) {
                     return Err(Error::kinded(
                         crate::workspace::DiagKind::NotACondition,
-                        format!(
-                            "a `where` predicate must be bool or maybe bool, found {}",
-                            pred.ty()
-                        ),
+                        format!("a `where` predicate must be bool or maybe bool, found {ty}"),
                     )
                     .at(origin));
                 }

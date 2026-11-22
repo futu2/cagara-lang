@@ -2180,3 +2180,61 @@ fn a_modifier_over_a_non_aggregate_is_a_program_error() {
         "an ordered aggregate's refusal must name the way out: {message}"
     );
 }
+
+/// A predicate whose type the definition left open is checked at its *uses*.
+///
+/// `where`'s two signatures differ only in the nullability of the predicate's
+/// value type, so a definition whose column type is not yet known stays
+/// polymorphic in it:
+///
+/// ```text
+/// f = n => n & where (.ok)
+/// f : query { ok = ?a | ?b } -> query { ok = ?a | ?b }
+/// ```
+///
+/// Each use instantiates `?a` to `bool` or `maybe bool`, which is the constraint
+/// the overload set imposes — so the definition is well typed, and rejecting it
+/// here rejected a program the checker had accepted. The report was misleading
+/// too: the fact is read from the *definition's* tree, and the node's type had
+/// since been resolved at the use site, so the message named a type the
+/// definition does not have.
+///
+/// A predicate whose type *is* known is still checked, and a `where` over a
+/// non-bool is still refused — by the overload set, at the use.
+#[test]
+fn an_open_predicate_type_is_checked_at_its_uses() {
+    let tables = "t : query { a = int, ok = bool } = table \"s\" \"t\"\n";
+    // The reported case: the row is open, so the column type is deferred. This
+    // used to fail with `a where predicate must be bool or maybe bool, found ?`.
+    let ws = Workspace::from_source(&format!("{tables}f = n => n & where (.ok)\nmain = f t\n"));
+    let tc = crate::check::check(&ws);
+    assert!(tc.errors().is_empty(), "{:?}", tc.errors());
+    let compilation = compile_checked(&ws, &tc);
+    assert!(
+        compilation.diagnostics.is_empty(),
+        "{:?}",
+        compilation.diagnostics
+    );
+    // `main` compiled, which is the regression: it used to be an `Err`.
+    let main = compilation
+        .queries
+        .iter()
+        .find(|q| q.name == "main")
+        .expect("no `main` query");
+    assert!(
+        main.result.is_ok(),
+        "`main` did not compile: {:?}",
+        main.result.as_ref().err()
+    );
+
+    // A known non-bool predicate is still an error.
+    let ws = Workspace::from_source(
+        "t : query { a = int } = table \"s\" \"t\"\nf = n => n & where (.a)\nmain = f t\n",
+    );
+    let tc = crate::check::check(&ws);
+    let compilation = compile_checked(&ws, &tc);
+    assert!(
+        !tc.errors().is_empty() || !compilation.diagnostics.is_empty(),
+        "`where` over an int column must still fail"
+    );
+}

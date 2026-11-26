@@ -509,11 +509,23 @@ pub(crate) fn nullable_note(expected: &Ty, found: &Ty, ck: &Checker<'_>) -> Opti
 /// "argument 2 expects `int`, the use has `string`", or the same about the
 /// result when the disagreement is past the last parameter.
 fn where_at(depth: usize, expected: &Ty, found: &Ty, ck: &Checker<'_>) -> String {
-    let expected = ck.show(expected);
-    let found = ck.show(found);
-    if depth == 0 {
-        format!("the result expects `{expected}`, the use has `{found}`")
+    let (want, got) = (ck.show(expected), ck.show(found));
+    let base = if depth == 0 {
+        format!("the result expects `{want}`, the use has `{got}`")
     } else {
-        format!("argument {depth} expects `{expected}`, the use has `{found}`")
+        format!("argument {depth} expects `{want}`, the use has `{got}`")
+    };
+    // A `maybe bool` where a `bool` is wanted is a **nullable condition**, and it
+    // has its own vocabulary: `whereTrue` filters on it, `isTrue` reads NULL as
+    // false on the value. Saying so here is what keeps the reader from reaching
+    // for `??`, which answers "NULL means this default" and so decides which rows
+    // survive — a different query.
+    let nullable_condition = |t: &Ty| matches!(t, Ty::Con("maybe", a) if matches!(a.first(), Some(Ty::Con("bool", b)) if b.is_empty()));
+    if nullable_condition(expected) && matches!(found, Ty::Con("bool", _)) {
+        return format!(
+            "{base}; a nullable condition is `whereTrue p` (keep the rows where it is TRUE) \
+             or `isTrue p` (read NULL as false)"
+        );
     }
+    base
 }

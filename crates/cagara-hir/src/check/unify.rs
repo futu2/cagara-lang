@@ -268,7 +268,16 @@ impl<'w> Checker<'w> {
                             self.vars[*u as usize].version.wrapping_add(1);
                     }
                 }
-                Ty::Con("maybe", _) => return Err(NULLABLE.into()),
+                // `maybe bool` against a `bool` is the condition case, where the
+                // generic `??` advice would answer a different question.
+                Ty::Con("maybe", args) => {
+                    let is_bool = matches!(args.first(), Some(Ty::Con("bool", a)) if a.is_empty());
+                    return Err(if is_bool {
+                        NULLABLE_CONDITION.into()
+                    } else {
+                        NULLABLE.into()
+                    });
+                }
                 _ => {}
             }
         }
@@ -806,6 +815,26 @@ impl<'w> Checker<'w> {
             );
         }
         let maybe = |t: &Ty| matches!(t, Ty::Con("maybe", _));
+        // One side `bool` and the other `maybe bool` is the **condition** case,
+        // and the generic `??` advice is wrong there: it answers "NULL means this
+        // default", which decides which rows survive. Name the filters instead.
+        let bool_vs_maybe_bool = |x: &Ty, y: &Ty| {
+            let is_bool = |t: &Ty| matches!(t, Ty::Con("bool", z) if z.is_empty());
+            let is_maybe_bool = |t: &Ty| matches!(t, Ty::Con("maybe", z) if matches!(z.first(), Some(b) if is_bool(b)));
+            (is_bool(x) && is_maybe_bool(y)) || (is_maybe_bool(x) && is_bool(y))
+        };
+        // A `bool` and a `maybe bool` are the same condition at different
+        // nullability, so "expected X, found Y" reads backwards whichever way the
+        // two arrived: the user wrote a `maybe bool` and the position wants a
+        // `bool`. Say that directly.
+        if bool_vs_maybe_bool(a, e) {
+            return Fail::kinded(
+                crate::workspace::DiagKind::TypeMismatch,
+                "a condition here must be a non-null `bool`, and this one is a \
+                 `maybe bool`; use `whereTrue p` to keep the rows where it is TRUE, \
+                 or `isTrue p` to read NULL as false",
+            );
+        }
         let hint = if maybe(a) != maybe(e) {
             "; only one side is nullable: `x ?? default` takes a `maybe`, `just x` makes one"
         } else {

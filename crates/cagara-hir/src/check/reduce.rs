@@ -291,6 +291,17 @@ pub(crate) fn expected_arg_kinds(con: &str) -> Vec<Kind> {
 pub(crate) const NULLABLE: &str = "expected a non-null value, found a `maybe`; use `x ?? default` \
                         (or `isNull` / `isNotNull` to test it)";
 
+/// A `maybe bool` where a plain `bool` is wanted, **as a condition**.
+///
+/// The generic [`NULLABLE`] advice is wrong here: `x ?? default` answers "NULL
+/// means `default`", which for a predicate decides which rows survive. A filter
+/// over a nullable condition is `whereTrue`, and `isTrue` makes the same choice on
+/// the value, so those are what the message offers.
+pub(crate) const NULLABLE_CONDITION: &str =
+    "a condition must be a non-null `bool`; this one is a `maybe bool`. \
+     Use `whereTrue p` to keep the rows where `p` is TRUE (a NULL condition drops \
+     the row), or `isTrue p` to read NULL as false on the value";
+
 /// An aggregate reaching a phase that must be row or window: next to a
 /// plain column, or as a `select` field.
 pub(crate) const UNGROUPED: &str =

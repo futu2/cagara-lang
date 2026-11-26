@@ -850,9 +850,11 @@ fn mixing_join_side_and_plain_columns_is_explained() {
         e.contains("cannot mix join-side columns") && e.contains("`.<x`"),
         "{e}"
     );
-    // And in a `where`, where there is no join row at all.
+    // And in a `where`, where there is no join row at all — so the message says
+    // what `.<x` is for rather than talking about mixing, because there is
+    // nothing here to mix it with.
     let e = err("q = users & where (.>id)\n", "q");
-    assert!(e.contains("cannot mix join-side columns"), "{e}");
+    assert!(e.contains("can only be used in a join predicate"), "{e}");
     // The forward direction still names the column, because the row knows it.
     let e = err("q = users & innerJoin orders (.id == .user_id)\n", "q");
     assert!(e.contains("`.<id`") && e.contains("`.>id`"), "{e}");
@@ -1272,7 +1274,7 @@ fn join_errors() {
     // `.<x` outside a join predicate: there is no join row to read, so the message
     // names the spelling rather than a kind mismatch.
     let e = err("q = users & where (.<id == 1)\n", "q");
-    assert!(e.contains("cannot mix join-side columns"), "{e}");
+    assert!(e.contains("can only be used in a join predicate"), "{e}");
     // Comparing an `int` key to a `string` one: `==` is an overload set, so the
     // message lists the candidates and names the argument that disagrees.
     let e = err("q = orders & innerJoin users (.<user_id == .>name)\n", "q");
@@ -1876,12 +1878,31 @@ fn nullable_columns_are_explicit() {
         "query { e = string, s = int }"
     );
     // A nullable column compares to a `maybe`: mixing it with a plain value is
-    // a type error that names the fix, and `just` makes the literal nullable.
+    // a type error, and the message names the two ways to make the literal
+    // nullable (`just`) or the column non-null (`??`).
     let e = err(&q("where (.email == \"x\")"), "q");
-    assert!(e.contains("just"), "{e}");
+    assert!(e.contains("??") && e.contains("isNull"), "{e}");
+    // `just` makes the comparison nullable, and `where` takes a non-null `bool`,
+    // so the filter that reads NULL as false says so: `whereTrue`.
     assert_eq!(
-        ty(&q("where (.email == just \"x\") & select { .id }"), "q"),
+        ty(&q("whereTrue (.email == just \"x\") & select { .id }"), "q"),
         "query { id = int }"
+    );
+    // The same choice made inline, which is what `whereTrue` stands for.
+    assert_eq!(
+        ty(
+            &q("where (isTrue (.email == just \"x\")) & select { .id }"),
+            "q"
+        ),
+        "query { id = int }"
+    );
+    // And `where` itself refuses it. The refusal names both nullable filters,
+    // because the obvious fix — `??` — answers a different question: it decides
+    // which rows survive.
+    let e = err(&q("where (.email == just \"x\")"), "q");
+    assert!(
+        e.contains("whereTrue") && e.contains("isTrue"),
+        "the refusal should name the nullable filters: {e}"
     );
     assert!(err(&q("select { s = .score + 1 }"), "q").contains("no overload of `+`"));
     // `just` makes a value nullable explicitly; there is no implicit lift.
@@ -1903,16 +1924,22 @@ fn nullable_columns_are_explicit() {
     // The subject (last argument) must be nullable.
     let e = err(&q("select { m = coalesce 0 .id }"), "q");
     assert!(e.contains("one side is nullable"), "{e}");
-    // `where` takes a `bool` or a `maybe bool`: a NULL condition drops the row,
-    // which is SQL's own three-valued filter (so `isTrue` is a spelling of the
-    // same choice, not a requirement).
-    let src = format!("{NULLABLE}flags : query {{ ok = maybe bool }} = table \"p\" \"f\"\nq = flags & where .ok\nr = flags & where (isTrue .ok)\n");
+    // `where` takes a non-null `bool`; the nullable filter is `whereTrue`, and
+    // `where (isTrue .ok)` is the same choice made inline.
+    let src = format!("{NULLABLE}flags : query {{ ok = maybe bool }} = table \"p\" \"f\"\nq = flags & whereTrue .ok\nr = flags & where (isTrue .ok)\n");
     ty(&src, "q");
     ty(&src, "r");
+    // A bare `maybe bool` predicate is refused, and the message names both
+    // nullable filters rather than leaving the reader to find them.
+    let e = err(
+        &format!("{NULLABLE}flags : query {{ ok = maybe bool }} = table \"p\" \"f\"\nq = flags & where .ok\n"),
+        "q",
+    );
+    assert!(e.contains("whereTrue") && e.contains("isTrue"), "{e}");
 
     let helpers = format!(
         "{NULLABLE}flags : query {{ ok = maybe bool }} = table \"p\" \"f\"\n\
-         q = flags & where .ok\n\
+         q = flags & whereTrue .ok\n\
          r = people & select {{ same = eqMaybe .email .email, cleared = nullIf (coalesce 0 .score) 0, b = toBool .id }}\n"
     );
     ty(&helpers, "q");

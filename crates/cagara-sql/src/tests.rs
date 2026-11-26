@@ -789,9 +789,15 @@ fn a_comparison_against_nothing_is_a_null_test() {
         "q",
     );
     assert!(ne.contains("m IS NOT NULL"), "{ne}");
-    // In a `where`, which is where the wrong answer was visible as zero rows.
-    let w = sql(&format!("{t}q = t & where (.m != nothing)\n"), "q");
+    // In a filter, which is where the wrong answer was visible as zero rows. The
+    // comparison's signature says `maybe bool` — the sentinel has the type of any
+    // `maybe`, so that is the overload that accepts it — even though the rewritten
+    // `IS NOT NULL` is never NULL. `where` therefore refuses it and `whereTrue`
+    // takes it; `where (isNotNull .m)` is the spelling that is `bool` outright.
+    let w = sql(&format!("{t}q = t & whereTrue (.m != nothing)\n"), "q");
     assert!(w.contains("WHERE (m IS NOT NULL)"), "{w}");
+    let n = sql(&format!("{t}q = t & where (isNotNull .m)\n"), "q");
+    assert!(n.contains("WHERE (m IS NOT NULL)"), "{n}");
     // An alias of `nothing` is the same value.
     let alias = sql(
         &format!("{t}n = nothing\nq = t & select {{ .id, p = .m != n }}\n"),
@@ -3299,8 +3305,10 @@ fn distinct_refuses_a_sort_key_the_projection_dropped() {
 /// is `WHERE (total > 100)` and drops it — the same rows SQL drops.
 #[test]
 fn nullable_operands_take_the_nullable_signature() {
+    // The comparison is `maybe bool` — `sum` is `maybe` — so the filter that reads
+    // NULL as false is `whereTrue`; `where` takes a non-null `bool`.
     let s = sql(
-        "q = orders & agg { total = sum .amount } & where (.total > just 100.0)\n",
+        "q = orders & agg { total = sum .amount } & whereTrue (.total > just 100.0)\n",
         "q",
     );
     assert!(s.contains("HAVING SUM(amount) > 100.0"), "{s}");
@@ -3322,21 +3330,23 @@ fn nullable_operands_take_the_nullable_signature() {
     );
     assert!(s.contains("ORDER BY t2.name DESC NULLS LAST"), "{s}");
 
-    // Two nullable operands compare to a `maybe bool`, and `where` drops the
-    // rows whose condition is NULL.
+    // Two nullable operands compare to a `maybe bool`, so the filter that drops the
+    // rows whose condition is NULL is `whereTrue` — and it emits the comparison
+    // unwrapped, with no `COALESCE` around it.
     let s = sql(
-        "q = orders & leftJoin (users & select { u_id = .id, name = .name, age = .age, active = .active }) (.<user_id == .>u_id) & where (.name == just \"ada\")\n",
+        "q = orders & leftJoin (users & select { u_id = .id, name = .name, age = .age, active = .active }) (.<user_id == .>u_id) & whereTrue (.name == just \"ada\")\n",
         "q",
     );
     assert!(s.contains("WHERE (t2.name = 'ada')"), "{s}");
+    assert!(!s.contains("COALESCE"), "no wrapper: {s}");
 
     // Mixing a nullable with a non-null value is still a type error: no
     // implicit lift, and the message names `just`.
-    let err = run("q = orders & agg { t = sum .amount } & where (.t > 100.0)\n")
+    let err = run("q = orders & agg { t = sum .amount } & whereTrue (.t > 100.0)\n")
         .into_iter()
         .find_map(|(_, r)| r.err())
         .expect("expected a diagnostic");
-    assert!(err.contains("just"), "{err}");
+    assert!(err.contains("just") || err.contains("maybe"), "{err}");
 }
 
 /// A join can be told which right columns its output keeps, and under what

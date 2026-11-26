@@ -65,10 +65,9 @@ _$_ : (?a -> ?b) -> ?a -> ?b = f => x => f x
 -- `cagara-syntax`'s `ops` puts every spelling here, so `q &? p & select {.a}`
 -- parses as the same chain as `q & where p & select {.a}`.
 
---- `q &? p` — `q & where p`. A `maybe bool` predicate is the stage's own
---- nullable signature, not a second meaning.
+--- `q &? p` — `q & where p`, and it takes the same predicate: non-null `bool`.
+--- A nullable condition is `q & whereTrue p`.
 _&?_ : query ?r -> expr ?r bool -> query ?r = q => p => where p q
-_&?_ : query ?r -> expr ?r (maybe bool) -> query ?r = q => p => where p q
 
 --- `q &= f` — `q & select f`.
 _&=_ : query ?r -> expr ?r (row ?s) -> query ?s = q => f => select f q
@@ -131,10 +130,18 @@ id : ?a -> ?a = x => x
 --- `catalog`.
 table : string -> string -> query ?r = primitive "__table"
 
---- Filter rows: `where (.age >= 18)`. The predicate is non-null `bool`; a
---- nullable condition goes through `whereTrue` or `isTrue`.
+--- Filter rows: `where (.age >= 18)`. The predicate is a non-null `bool`.
+---
+--- A nullable condition is **refused**, not silently read as "NULL means false".
+--- That choice is real — SQL's `WHERE x` drops a row whose `x` is NULL — but it is
+--- a decision about the data, so the program says it: `whereTrue p` for the
+--- three-valued filter, or `where (isTrue p)` to make the same choice inline.
+---
+--- The stage used to accept `maybe bool` as well, which made the two spellings
+--- equivalent and the decision invisible. Every other stage already takes `bool`
+--- only — `innerJoin`, `leftJoin`, and `ifThenElse`'s condition among them — so
+--- `where` was the one place a nullable slipped through.
 where : expr ?r bool -> query ?r -> query ?r = primitive "__where"
-where : expr ?r (maybe bool) -> query ?r -> query ?r = primitive "__where"
 
 --- Project a result row: `select { id = .id, label = upper .name }`, or
 --- `select {.a, .b}` for the plain projection. Columns not listed are dropped;
@@ -396,11 +403,9 @@ cube : expr ?r (maybe ?a) -> agg (expr ?r (maybe ?a)) = primitive "__cube"
 
 --- Inner join: `users & innerJoin orders (.<id == .>user_id)`.
 ---
---- The predicate is a *condition*, so a `maybe bool` is accepted as well as a
---- `bool` — SQL's join semantics already say `NULL = anything` is never true,
---- which is what joining on a key an outer join made nullable wants. Comparing a
---- nullable key to a present one needs `isTrue` around the comparison, because
---- `==` gives `maybe bool` there:
+--- The predicate is a non-null `bool`, like every other condition here. Comparing
+--- a nullable key to a present one gives a `maybe bool` (`==` has no non-null
+--- answer when one side is NULL), so the choice is made explicit with `isTrue`:
 ---
 --- ```
 --- t1   = a & leftJoin b (.<id == .>aid)
@@ -863,16 +868,18 @@ isNull : expr ?r (maybe ?a) -> expr ?r bool = sql "$1 IS NULL"
 --- Whether a nullable value is not NULL; non-null `bool`.
 isNotNull : expr ?r (maybe ?a) -> expr ?r bool = sql "$1 IS NOT NULL"
 
---- A nullable `bool` as a plain one, with NULL read as false — the same choice
---- `where` makes, stated where the value is used rather than where it is
---- filtered.
+--- A nullable `bool` as a plain one, with NULL read as false.
+---
+--- This is the choice `whereTrue` makes implicitly; here it is made on the value,
+--- so it composes — `where (isTrue p)` filters like `whereTrue p`, and
+--- `select { x = isTrue .flag }` reports the same reading as a column.
 isTrue : expr ?r (maybe bool) -> expr ?r bool = sql "COALESCE($1, FALSE)"
 
---- Filter on a nullable condition, keeping the rows where it is TRUE — the same
---- three-valued filter as `where`, under a name that says the condition may be
---- NULL. `q & whereTrue .flag` is `q & where .flag`.
+--- Filter on a nullable condition, keeping the rows where it is TRUE — SQL's
+--- three-valued filter, where a NULL condition drops the row.
 ---
---- It exists because `where` accepts a `maybe bool` but a reader looking at
---- `whereTrue` in this file's own text had nothing to find: the name was cited
---- in `where`'s documentation before it existed.
+--- This is the spelling for a predicate that may be NULL, and it is the *only*
+--- one: `where` takes a non-null `bool`. The two emit the same SQL — the predicate
+--- is passed through, not wrapped — so choosing between them is a question of
+--- saying what the data means, not of what the query costs.
 whereTrue : expr ?r (maybe bool) -> query ?r -> query ?r = primitive "__where"

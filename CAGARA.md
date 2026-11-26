@@ -42,7 +42,8 @@ Give this file to an agent as context, then ask for **one** `.cagara` file.
 7. **Windows live only in `select` or `update` fields.** Compute one in a stage, then filter or sort
    on the resulting column in a later stage.
 8. **Predicates and sort keys are row-phase and non-null.** Handle `maybe` with `coalesce`, `??`,
-   `isNull`/`isNotNull`, `isTrue`, `eqMaybe`. A `where` takes a `maybe bool` directly.
+   `isNull`/`isNotNull`, `isTrue`, `eqMaybe`. A `where` takes a non-null `bool`; a nullable
+   condition is `whereTrue`.
 9. **Joins require side-qualified columns in the predicate:** `.<x` (left) and `.>x` (right).
    A shared output name keeps the left column and renames the right one to `right_<name>`, which
    stays readable; outer joins make the nullable side `maybe`.
@@ -758,17 +759,32 @@ main = users & where (.age >= 18 && .active)
 ```
 
 `where` sees the row produced by the previous stage. A predicate may not **construct** an aggregate or
-a window. It is a `bool`, or a `maybe bool` — which is SQL's own three-valued filter, where a NULL
-condition drops the row. That is what makes a filter over an aggregate need no sentinel: `sum` is
-`maybe`, so `.total > just 100` is a `maybe bool` and `where (.total > just 100)` is
-`WHERE (total > 100.0)`. `where (coalesce 0 .total > 100)` is a *different* query: it keeps a group
-whose sum is NULL, which `WHERE (total > 100.0)` drops.
+a window, and it is a non-null `bool`. A nullable condition is refused rather than silently read as
+"NULL means false": that reading is SQL's three-valued filter, and it is a decision about the data, so
+the program says it. `whereTrue p` is that filter; `where (isTrue p)` is the same choice made inline.
 
 ```cagara
 t : query { id = int, flag = maybe bool } = table "public" "t"
 
-main = t & where .flag
+main = t & whereTrue .flag          -- WHERE flag
+-- main = t & where .flag            -- refused: expected bool, found maybe bool
+-- main = t & where (isTrue .flag)   -- also fine: WHERE COALESCE(flag, FALSE)
 ```
+
+The distinction matters most over an aggregate, where it decides whether a NULL group survives. `sum`
+is `maybe`, so `.total > just 100` is a `maybe bool`:
+
+```cagara
+t : query { id = int, n = maybe int } = table "public" "t"
+
+by_id = t & agg { k = group .id, total = sum .n }
+
+kept = by_id & whereTrue (.total > just 100)   -- HAVING SUM(n) > 100
+-- wrong = by_id & whereTrue (coalesce 0 .total > 100)  -- keeps a NULL-sum group
+```
+
+`whereTrue` passes the predicate through, so this costs no `COALESCE` in the emitted SQL: the first is
+`HAVING SUM(n) > 100`, and only an explicit `isTrue` adds the wrapper.
 
 ### 5.3 `select` and `update`
 
@@ -1485,7 +1501,7 @@ isNull     : expr ?r (maybe ?a) -> expr ?r bool
 isNotNull  : expr ?r (maybe ?a) -> expr ?r bool
 isTrue     : expr ?r (maybe bool) -> expr ?r bool
 eqMaybe    : expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r bool
-whereTrue  : expr ?r (maybe bool) -> query ?r -> query ?r     (the same filter as `where`)
+whereTrue  : expr ?r (maybe bool) -> query ?r -> query ?r     (the nullable filter)
 ```
 
 `coalesce fallback value` takes the nullable value **last**: `coalesce 0 .score`,
@@ -2012,7 +2028,8 @@ The compiler names the column and often the fix. Match the wording, then apply t
 | `uses a column that is not grouped; wrap it in \`group\` or aggregate it` | bare column in `agg` | `x = group .x` or aggregate it |
 | `this argument contains an aggregate; aggregates cannot nest` | `sum (sum .x)` | aggregate in an earlier `agg` stage |
 | `field \`x\` is an aggregate; aggregates belong in \`agg\`, not \`select\`` | aggregate in `select`/`update` | move it into `agg` |
-| `expected a non-null value, found a \`maybe\`` | operator on nullable | `coalesce`, `??`, `isNull`, `isTrue`; a `where` takes a `maybe bool` directly |
+| `expected a non-null value, found a \`maybe\`` | operator on nullable | `coalesce`, `??`, `isNull`, `isTrue`; a nullable *condition* is `whereTrue` |
+| `a condition here must be a non-null \`bool\`` | `maybe bool` in `where` | `whereTrue p`, or `isTrue p` on the value |
 | `only one side is nullable: \`x ?? default\` takes a \`maybe\`` | `??`/`just` mismatch | `??` only on `maybe`; `just` to add maybe |
 | `join predicates must say which input a column comes from` | plain `.x` in a join predicate | `.<x` / `.>x` |
 | `\`.<x\` and \`.>x\` ... only be used in a join predicate` | side field after the join | use `.x` on the output row |

@@ -216,8 +216,9 @@ dialect-specific lowering.
 Nullable values are not silently coerced. The prelude provides the operators:
 `coalesce d x` (`sql "COALESCE($2, $1)"`) and infix `x ?? d`, `just`,
 `nullIf`, `isNull`/`isNotNull`, `isTrue` (treats a nullable `NULL` as false),
-`eqMaybe` (two `NULL`s count as equal). A `where` takes a `maybe bool` directly,
-and its `NULL` condition drops the row, which is SQL's own filter. These are
+`eqMaybe` (two `NULL`s count as equal). A `where` takes a non-null `bool`;
+`whereTrue` takes the `maybe bool`, and its `NULL` condition drops the row, which
+is SQL's own filter. The choice is explicit because it decides which rows survive. These are
 ordinary templates, so their null behaviour is the SQL they name. A plain
 comparison requires non-null operands, and the ordinary aggregate signatures do
 too; the nullable overloads of `sum`/`avg`/`min`/`max` opt a nullable input

@@ -690,8 +690,42 @@ impl Workspace {
         if self.modules[m].text != text && !self.set_source(m, text) {
             return false;
         }
-        self.needs_publish.insert(m);
+        // Every root that reads this module needs republishing, not just `m`.
+        //
+        // A root's diagnostics were computed against a compilation that included
+        // the old text, so an editor still shows them until they are replaced —
+        // and an error that is *gone* stays on screen forever, which is the
+        // "only a restart clears it" report. `invalidate_compile_caches` marks
+        // exactly these roots, but only the ones it finds in the compile cache;
+        // a root whose compilation was already dropped (by `take_needs_publish`
+        // plus a publish, or by an earlier edit in the same burst) is missed, so
+        // the sweep is repeated here.
+        self.mark_needs_publish_with_dependents(m);
         true
+    }
+
+    /// Record `m` and every root that reads it as needing a republish.
+    ///
+    /// The set the language server publishes from: a module's own document, plus
+    /// every open document whose compilation reached it. Marking only `m` left an
+    /// error visible in a document that no longer had it — the editor keeps a
+    /// diagnostic until it is replaced or cleared, so the fix never showed.
+    pub fn mark_needs_publish_with_dependents(&mut self, m: usize) {
+        self.needs_publish.insert(m);
+        // A root is any module an editor could have asked a query about, which this
+        // workspace tracks as the modules a `set_root_path` has selected plus the
+        // ones with a cached compilation. Taking the union is what makes the sweep
+        // independent of which cache happens to be populated.
+        // Every loaded module, not just the ones with a cached compilation:
+        // `take_needs_publish` empties the set and `forget_root` drops caches, so a
+        // root that an editor still has open can be absent from both. Walking the
+        // graph is the only way to find it, and the graph is what `reaches` reads.
+        let all: Vec<usize> = (0..self.modules.len()).collect();
+        for root in all {
+            if root != m && self.reaches(root, m) {
+                self.needs_publish.insert(root);
+            }
+        }
     }
 
     /// Stop treating `path` as a buffer, and go back to what is on disk.
@@ -741,6 +775,18 @@ impl Workspace {
         self.compile_cache.borrow_mut().remove(&root);
         self.previous_compile_cache.borrow_mut().remove(&root);
         self.needs_publish.remove(&root);
+    }
+
+    /// The roots recorded as needing a republish, without consuming them.
+    ///
+    /// For tests only: the language server's "a fix did not clear an error" report
+    /// is about *which* roots land in this set, and reading it is the only way to
+    /// see that without driving a whole client.
+    #[doc(hidden)]
+    pub fn needs_publish_for_test(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self.needs_publish.iter().copied().collect();
+        out.sort_unstable();
+        out
     }
 
     /// Take the roots that need republishing, leaving the set empty.

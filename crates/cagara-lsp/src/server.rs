@@ -1338,7 +1338,12 @@ fn publish_dirty(sender: &Sender<Message>, state: &mut State) -> Res<()> {
         .collect();
     // Document order, so a client sees the edits and the publishes in the same
     // order however the set was built.
-    roots.sort();
+    //
+    // Deduplicated by document: a module that needs republishing and a root that
+    // reaches it can both map to the same open document, and publishing it twice
+    // costs a whole recompile of that document for no new information.
+    roots.sort_by(|a, b| a.0.cmp(&b.0));
+    roots.dedup_by(|a, b| a.0 == b.0);
     for (key, path) in roots {
         if !state.ws.set_root_path(&path) {
             continue;
@@ -2980,10 +2985,23 @@ mod tests {
                 ))
                 .unwrap();
         }
-        // Opening publishes each document as it arrives.
+        // Opening publishes each document as it arrives. `a` can appear twice: it
+        // is published when it opens, and again when `lib` opens, because `a` reads
+        // `lib` and its diagnostics were computed against a workspace where `lib`
+        // was whatever was on disk. Republishing a root that reaches the module
+        // that just arrived is what keeps a fix from staying on screen — see
+        // `Workspace::mark_needs_publish_with_dependents`.
+        let opened = published(&client, SERVER_BUDGET);
+        let unique: Vec<&String> = {
+            let mut v: Vec<&String> = opened.iter().collect();
+            v.sort();
+            v.dedup();
+            v
+        };
         assert_eq!(
-            published(&client, SERVER_BUDGET),
-            vec!["a.cagara", "b.cagara", "lib.cagara"]
+            unique,
+            vec!["a.cagara", "b.cagara", "lib.cagara"],
+            "every opened document is published: {opened:?}"
         );
 
         let quiet = SERVER_BUDGET;

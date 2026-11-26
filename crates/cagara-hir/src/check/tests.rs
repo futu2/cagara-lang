@@ -4768,3 +4768,55 @@ fn the_row_sigils_are_distinct_and_round_trip() {
         "expr ??r string -> query { a = int }"
     );
 }
+
+/// `ifThenElse` accepts nullable branches, exactly as `case` does.
+///
+/// Its signature says `expr ?r ?a -> expr ?r ?a -> expr ?r ?a`, and `?a` there is a
+/// **value** type, which is never `maybe` — so `ifThenElse p (just x) nothing` was
+/// rejected while the same program written as
+/// `case { p => just x; true => nothing }` was accepted. `case` has no such limit:
+/// its arms are checked against a result type that may be `maybe`.
+///
+/// That made the two spellings of one conditional disagree, and the disagreement
+/// surfaced as `expected a non-null value, found a maybe` pointing at a branch that
+/// was written correctly.
+#[test]
+fn a_conditional_may_have_nullable_branches() {
+    // The rejected case: a nullable branch.
+    assert_eq!(
+        ty(
+            "q = users & select { n = ifThenElse true (just 1) nothing }\n",
+            "q"
+        ),
+        "query { n = maybe int }"
+    );
+    // Both branches nullable.
+    assert_eq!(
+        ty(
+            "q = users & select { n = ifThenElse true (just 1) (just 2) }\n",
+            "q"
+        ),
+        "query { n = maybe int }"
+    );
+    // The non-null form is unchanged, and still non-null.
+    assert_eq!(
+        ty("q = users & select { n = ifThenElse true 1 0 }\n", "q"),
+        "query { n = int }"
+    );
+    // `caseWhen` is the same function under another name, so it follows.
+    assert_eq!(
+        ty(
+            "q = users & select { n = caseWhen true (just 1) nothing }\n",
+            "q"
+        ),
+        "query { n = maybe int }"
+    );
+    // And `case` keeps agreeing with both.
+    assert_eq!(
+        ty(
+            "q = users & select { n = case { true => just 1; true => nothing } }\n",
+            "q"
+        ),
+        "query { n = maybe int }"
+    );
+}

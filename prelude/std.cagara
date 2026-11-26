@@ -15,10 +15,20 @@
 --- after `agg` or `select` when the surrounding stage permits that phase.
 ifThenElse : expr ?r bool -> expr ?r ?a -> expr ?r ?a -> expr ?r ?a =
   sql "CASE WHEN $1 THEN $2 ELSE $3 END"
+--- A nullable branch makes the whole conditional nullable, which the signature
+--- above cannot express: its `?a` is a value type, and a value type here is never
+--- `maybe`. `case` has no such limit — its arms are checked against a result type
+--- that may be `maybe` — so the two spellings disagreed, and
+--- `ifThenElse p (just x) nothing` was rejected while
+--- `case { p => just x; true => nothing }` was accepted.
+ifThenElse : expr ?r bool -> expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r (maybe ?a) =
+  sql "CASE WHEN $1 THEN $2 ELSE $3 END"
 
 --- Case-style alias of `ifThenElse`, for reading a chain as if/else. Multi-way
 --- conditionals are written with the `case { p => a; ... }` form instead.
 caseWhen : expr ?r bool -> expr ?r ?a -> expr ?r ?a -> expr ?r ?a = ifThenElse
+caseWhen : expr ?r bool -> expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r (maybe ?a) =
+  ifThenElse
 
 --- `countOf` for a nullable column. `countOf` accepts one directly — `COUNT(x)`
 --- skips NULLs by definition, which is what counting the non-null values of a

@@ -1359,12 +1359,14 @@ fn dialects_rewrite_every_block() {
     assert!(dialect(q, "q", "postgres").unwrap().contains("name || '!'"));
     let my = dialect(q, "q", "mysql").unwrap();
     assert!(!my.contains("||"), "`||` is OR in MySQL: {my}");
-    // MySQL has no NULLS LAST: a leading `IS NULL` key sorts them last.
+    // MySQL has no NULLS LAST: a leading `IS NULL` key sorts them last. The key is
+    // the **output name** — `ORDER BY s` — not the expression behind it, so the
+    // emulation reads `s IS NULL` rather than repeating `CONCAT(...)`. Both order
+    // the same rows the same way; the name is the portable spelling, and it is the
+    // one that cannot re-bind a name inside the expression.
     assert!(
         my.contains("CONCAT(name, '!') AS s")
-            && my.contains(
-                "ORDER BY CASE WHEN CONCAT(name, '!') IS NULL THEN 1 ELSE 0 END, CONCAT(name, '!')"
-            ),
+            && my.contains("ORDER BY CASE WHEN s IS NULL THEN 1 ELSE 0 END, s"),
         "{my}"
     );
     // `limit 10 & offset 5` keeps rows 6..=10 — five of them — so the statement
@@ -4180,4 +4182,65 @@ fn a_list_value_is_a_column_an_aggregate_and_a_literal() {
     }
     let e = dialect(src, "b", "sqlite").unwrap_err();
     assert!(e.contains("a list literal"), "{e}");
+}
+
+/// A sort key that names an output column is written as that name, not as the
+/// expression behind it.
+///
+/// Resolving it to the expression is what the rest of the lowerer does, and it is
+/// wrong here for two reasons. The smaller one is aliasing: `select { id = .a, a =
+/// .id }` puts `a` in the select list as an alias for a *different* column, so a
+/// resolved `ORDER BY a` binds to that alias.
+///
+/// The larger one is that pasting an expression back can **re-bind names inside
+/// it**:
+///
+/// ```text
+/// agg { k = group .k, n = countOf .n, m = count } & update { r = … } & order [desc .r]
+/// ```
+///
+/// lowered to `ORDER BY COUNT(n) / COUNT(*)`, pasted after a select list that
+/// aliases `COUNT(n)` **as** `n`. An engine that resolves `ORDER BY` against the
+/// output names first — Trino/Hetu does — reads the `n` in `COUNT(n)` as that alias,
+/// gets `COUNT(COUNT(n))`, and rejects the query with a nested-aggregate error that
+/// names no Cagara line. The name is the spelling every engine in the family
+/// implements, so it cannot happen.
+#[test]
+fn a_sort_key_uses_the_output_name() {
+    // The reported shape: an aggregate aliased to the name of its own input column.
+    let s = sql(
+        "q = orders & agg { user_id = group .user_id, amount = sum .amount, n = count } \
+         & update { r = (.amount ?? 0.0) / toFloat .n } & order [desc .r]\n",
+        "q",
+    );
+    assert!(s.contains("ORDER BY r"), "the key is the output name: {s}");
+    assert!(
+        !s.contains("ORDER BY COUNT") && !s.contains("ORDER BY SUM"),
+        "no aggregate is repeated in ORDER BY: {s}"
+    );
+
+    // A computed key is the same: `label` is `UPPER(name)`.
+    let s = sql(
+        "q = users & select { label = upper .name, n = .age } & order [asc .label]\n",
+        "q",
+    );
+    assert!(s.contains("ORDER BY label"), "{s}");
+
+    // A key naming a **constant** output is still dropped: `ORDER BY b` where `b`
+    // is `1` would bring back a key the language removed.
+    let s = sql(
+        "q = users & select { a = .name, b = 1 } & order [asc .b, asc .a]\n",
+        "q",
+    );
+    assert!(!s.contains("ORDER BY b"), "{s}");
+
+    // A qualified column keeps its qualifier. `t2.name` and `name` are the same
+    // column in a one-input stage and different ones in a join, so rewriting it to
+    // the bare output name would be wrong exactly where it matters.
+    let s = sql(
+        "q = orders & leftJoin (users & select { u_id = .id, name = .name }) \
+         (.<user_id == .>u_id) & order [desc .name]\n",
+        "q",
+    );
+    assert!(s.contains("ORDER BY t2.name"), "{s}");
 }

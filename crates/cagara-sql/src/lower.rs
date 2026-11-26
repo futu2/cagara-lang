@@ -957,17 +957,52 @@ impl Lowerer {
     /// key asked for `a`. Only the renaming case is rewritten; when the item is
     /// the column of the same name the two spellings are the same text.
     fn sort_key(&mut self, st: &Stage, k: &IrExpr) -> Result<Expr, String> {
-        let IrExpr::Col(Side::Single, name) = k else {
-            return st.resolve(k);
-        };
-        match st.item(name)? {
-            Expr::Column {
-                name: source,
-                table: None,
-                ..
-            } if &source != name => Ok(col(None, name)),
-            _ => st.resolve(k),
+        let expr = st.resolve(k)?;
+        // A key that names one of this stage's **output** columns is written as
+        // that name, whatever its expression is.
+        //
+        // Resolving it to the expression instead is what the rest of the lowerer
+        // does, and it is wrong here for two reasons. The smaller one is the one
+        // this used to handle: `select { id = .a, a = .id }` puts `a` in the select
+        // list as an alias for a different column, so a resolved `ORDER BY a` binds
+        // to that alias and orders by `id`.
+        //
+        // The larger one is that repeating an expression can *re-bind names inside
+        // it*. `agg { k = group .k, n = countOf .n, m = count } & update { r =
+        // toFloat .n / toFloat .m } & order [desc .r]` resolved the key to
+        // `COUNT(n) / COUNT(*)`, and pasted it after a select list that aliases
+        // `COUNT(n)` **as** `n`: on an engine that resolves `ORDER BY` against the
+        // output names first — Trino/Hetu does — the `n` in `COUNT(n)` becomes that
+        // alias, the query reads `COUNT(COUNT(n))`, and the engine rejects it with
+        // a nested-aggregate error that names no Cagara line.
+        //
+        // Writing the name avoids both, and it is the standard reading: `ORDER BY`
+        // on an output name is what every engine in the family implements.
+        if let IrExpr::Col(Side::Single, name) = k {
+            // A key naming a **constant** output is dropped by the caller, and
+            // rewriting it to that name here would bring it back as a real key
+            // (`ORDER BY b` where `b` is `1`), which is a different query.
+            if let Some((_, value)) = st.items.iter().find(|(n, _)| n == name) {
+                // The stored item may be a qualified column (`t2.name`). Replacing
+                // it with the bare output name is right for the alias case this
+                // rule is about and wrong for a join, where `name` alone is
+                // ambiguous — so a qualified item is left as it is.
+                if !is_literal(value) && !has_qualified_column(value) {
+                    return Ok(col(None, name));
+                }
+            }
         }
+        // A computed key whose expression *is* one of this stage's items is written
+        // as that item's name too — but only when doing so cannot lose a table
+        // qualifier. `t2.name` and `name` are the same column in a single-table
+        // stage and different ones in a join, so a qualified column keeps its
+        // qualification and the expression is left alone.
+        if !is_literal(&expr) && !has_qualified_column(&expr) {
+            if let Some(name) = st.sort_output_name(&expr) {
+                return Ok(col(None, name));
+            }
+        }
+        Ok(expr)
     }
 
     fn lower_limit(&mut self, r: &Rel, n: &i64) -> Result<Stage, String> {
@@ -1452,6 +1487,22 @@ fn null_propagating(e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Does `e` name a column through a table alias?
+///
+/// A qualified column is only equal to its unqualified spelling in a stage with one
+/// input, so a rewrite that drops the qualifier is wrong as soon as a join is
+/// involved.
+fn has_qualified_column(e: &Expr) -> bool {
+    let found = std::cell::Cell::new(false);
+    let _ = e.clone().transform(&|x| {
+        if matches!(&x, Expr::Column { table: Some(_), .. }) {
+            found.set(true);
+        }
+        x
+    });
+    found.get()
 }
 
 fn is_literal(e: &Expr) -> bool {

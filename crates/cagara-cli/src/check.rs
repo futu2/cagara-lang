@@ -10,7 +10,7 @@ use crate::{display, done, out, usage, USAGE};
 use cagara_hir::{check, compile_checked, Workspace};
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 struct Found {
@@ -170,151 +170,19 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
     // diagnostic, because two *different* problems can share a position (a
     // `select` field with two bad columns reports one error per column, and the
     // record spans both).
+    // Checking one file is independent of every other: a workspace is opened per
+    // file and owns its own salsa database. That makes the tree a map, and the
+    // report a fold over it — the fold has to stay in file order and keep the
+    // dedupe, so it runs after the map, on the results.
+    //
+    // Measured on the icmidle port (733 files, 16.5 MB of imports each): 48.2 s
+    // serial, 6.5 s across 16 threads. The work per file is dominated by parsing
+    // its import closure, so the threads are almost entirely CPU-bound.
+    let reports: Vec<Vec<Found>> = check_all(&files, json);
+
     let mut seen: HashSet<String> = HashSet::new();
     let mut failed = false;
-    for file in &files {
-        let ws = Workspace::open(file);
-        let root_path = ws.modules[ws.root].path.display().to_string();
-        let mut found: Vec<Found> = Vec::new();
-        for d in &ws.diags {
-            found.push(Found {
-                severity: d.severity.as_str(),
-                path: d.path.clone(),
-                line: d.line,
-                col: d.col,
-                message: d.message.clone(),
-                suggestions: fixes(&ws, d),
-            });
-        }
-        if ws.diags.is_empty() {
-            let tc = check(&ws);
-            for e in tc.errors() {
-                found.push(Found {
-                    severity: e.diag.severity.as_str(),
-                    path: e.diag.path.clone(),
-                    line: e.diag.line,
-                    col: e.diag.col,
-                    message: e.diag.message.clone(),
-                    suggestions: fixes(&ws, &e.diag),
-                });
-            }
-            for w in tc.warnings() {
-                found.push(Found {
-                    severity: w.diag.severity.as_str(),
-                    path: w.diag.path.clone(),
-                    line: w.diag.line,
-                    col: w.diag.col,
-                    message: w.diag.message.clone(),
-                    suggestions: fixes(&ws, &w.diag),
-                });
-            }
-            // And the *compiler's* verdict, not only the checker's.
-            //
-            // The two are not the same thing: a set operation whose sides have the
-            // same columns in different orders type-checks (row unification matches
-            // by name) and cannot be lowered (a set operation is positional in SQL).
-            // `check` reported nothing and `cagara --only` refused to compile the same
-            // file — a pre-commit hook passing on something the compiler rejects, which
-            // is the one thing a checker must not do.
-            //
-            // This does not make `check` compile a program to SQL for its own sake:
-            // it asks the compiler for its diagnostics, which it already produces
-            // when it builds a file, and a file without a `main` is compiled as a
-            // library, so the "a directory of table declarations is reportable"
-            // property holds.
-            // Every root definition the compiler could not build, including the
-            // ones that are not the entry point. `Compilation::diagnostics` is not
-            // enough: it carries the checker's and the workspace's, while a
-            // *definition's* failure is on its `result` — that is where the SQL mode
-            // reads it from, and reading a different list here is how a file that
-            // `cagara --only q` refuses came to pass `cagara check`.
-            let compiled = compile_checked(&ws, &tc);
-            for d in compiled.diagnostics.iter().filter(|d| d.path == root_path) {
-                found.push(Found {
-                    severity: d.severity.as_str(),
-                    path: d.path.clone(),
-                    line: d.line,
-                    col: d.col,
-                    message: d.message.clone(),
-                    suggestions: fixes(&ws, d),
-                });
-            }
-            for query in &compiled.queries {
-                let Err(d) = &query.result else {
-                    continue;
-                };
-                if d.path != root_path {
-                    continue;
-                }
-                found.push(Found {
-                    severity: d.severity.as_str(),
-                    path: d.path.clone(),
-                    line: d.line,
-                    col: d.col,
-                    message: d.message.clone(),
-                    suggestions: fixes(&ws, d),
-                });
-            }
-            // And the *SQL* lowering, which is where the remaining errors are.
-            //
-            // `compile_checked` builds a `Rel` and validates its schema; turning that
-            // `Rel` into a statement is `cagara-sql`'s job and can still refuse — a
-            // `distinct` after an `order` on an expression the projection dropped is
-            // one, and it is a *program* error with a message telling the author what
-            // to write. `cagara --only q` reports it; `cagara check` did not, so a
-            // pre-commit hook passed on a file the compiler rejects.
-            //
-            // ANSI is the dialect to ask: these refusals are about the relation, not
-            // about a target's spelling, and the ones that *are* target-specific
-            // (`fullJoin` on MySQL) are a different question that `check` is not
-            // asked. A target refusal here would be a false positive on a file whose
-            // real target is another dialect.
-            for query in &compiled.queries {
-                let Ok(rel) = &query.result else {
-                    continue;
-                };
-                let Err((loc, message)) = cagara_sql::compile_located(
-                    rel,
-                    cagara_sql::Options {
-                        dialect: cagara_sql::Dialect::Ansi,
-                        pretty: false,
-                        optimize: false,
-                    },
-                ) else {
-                    continue;
-                };
-                // The lowering names the stage that refused, so this points at it.
-                // `diag_span` is the conversion every other diagnostic goes through,
-                // which keeps the line and column measured against the same text.
-                let d = match loc {
-                    Some(l) => ws.diag_span(
-                        l.module,
-                        l.span,
-                        format!("error in `{}`: {message}", query.name),
-                        cagara_hir::workspace::DiagKind::Lowering,
-                    ),
-                    None => cagara_hir::workspace::Diag {
-                        severity: cagara_hir::workspace::Severity::Error,
-                        kind: cagara_hir::workspace::DiagKind::Lowering,
-                        path: root_path.clone(),
-                        line: 0,
-                        col: 0,
-                        message: format!("error in `{}`: {message}", query.name),
-                        source: String::new(),
-                        width: 0,
-                        suggestions: Vec::new(),
-                    },
-                };
-                found.push(Found {
-                    severity: d.severity.as_str(),
-                    path: d.path.clone(),
-                    line: d.line,
-                    col: d.col,
-                    message: d.message.clone(),
-                    suggestions: Vec::new(),
-                });
-            }
-        }
+    for found in reports {
         for f in found {
             // A suggestion list is part of the diagnostic: the same message at the
             // same position with a different fix offered is a different report.
@@ -333,8 +201,197 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
     Ok(done(failed))
 }
 
+/// Every diagnostic of one file, in the order they were found.
+///
+/// A free function rather than a method so `check_all` can run it on any thread:
+/// it takes a path and returns owned values, and touches nothing shared.
+fn check_file(file: &Path) -> Vec<Found> {
+    let ws = Workspace::open(file);
+    let root_path = ws.modules[ws.root].path.display().to_string();
+    let mut found: Vec<Found> = Vec::new();
+    for d in &ws.diags {
+        found.push(Found {
+            severity: d.severity.as_str(),
+            path: d.path.clone(),
+            line: d.line,
+            col: d.col,
+            message: d.message.clone(),
+            suggestions: fixes(&ws, d),
+        });
+    }
+    if ws.diags.is_empty() {
+        let tc = check(&ws);
+        for e in tc.errors() {
+            found.push(Found {
+                severity: e.diag.severity.as_str(),
+                path: e.diag.path.clone(),
+                line: e.diag.line,
+                col: e.diag.col,
+                message: e.diag.message.clone(),
+                suggestions: fixes(&ws, &e.diag),
+            });
+        }
+        for w in tc.warnings() {
+            found.push(Found {
+                severity: w.diag.severity.as_str(),
+                path: w.diag.path.clone(),
+                line: w.diag.line,
+                col: w.diag.col,
+                message: w.diag.message.clone(),
+                suggestions: fixes(&ws, &w.diag),
+            });
+        }
+        // And the *compiler's* verdict, not only the checker's.
+        //
+        // The two are not the same thing: a set operation whose sides have the
+        // same columns in different orders type-checks (row unification matches
+        // by name) and cannot be lowered (a set operation is positional in SQL).
+        // `check` reported nothing and `cagara --only` refused to compile the same
+        // file — a pre-commit hook passing on something the compiler rejects, which
+        // is the one thing a checker must not do.
+        //
+        // This does not make `check` compile a program to SQL for its own sake:
+        // it asks the compiler for its diagnostics, which it already produces
+        // when it builds a file, and a file without a `main` is compiled as a
+        // library, so the "a directory of table declarations is reportable"
+        // property holds.
+        // Every root definition the compiler could not build, including the
+        // ones that are not the entry point. `Compilation::diagnostics` is not
+        // enough: it carries the checker's and the workspace's, while a
+        // *definition's* failure is on its `result` — that is where the SQL mode
+        // reads it from, and reading a different list here is how a file that
+        // `cagara --only q` refuses came to pass `cagara check`.
+        let compiled = compile_checked(&ws, &tc);
+        for d in compiled.diagnostics.iter().filter(|d| d.path == root_path) {
+            found.push(Found {
+                severity: d.severity.as_str(),
+                path: d.path.clone(),
+                line: d.line,
+                col: d.col,
+                message: d.message.clone(),
+                suggestions: fixes(&ws, d),
+            });
+        }
+        for query in &compiled.queries {
+            let Err(d) = &query.result else {
+                continue;
+            };
+            if d.path != root_path {
+                continue;
+            }
+            found.push(Found {
+                severity: d.severity.as_str(),
+                path: d.path.clone(),
+                line: d.line,
+                col: d.col,
+                message: d.message.clone(),
+                suggestions: fixes(&ws, d),
+            });
+        }
+        // And the *SQL* lowering, which is where the remaining errors are.
+        //
+        // `compile_checked` builds a `Rel` and validates its schema; turning that
+        // `Rel` into a statement is `cagara-sql`'s job and can still refuse — a
+        // `distinct` after an `order` on an expression the projection dropped is
+        // one, and it is a *program* error with a message telling the author what
+        // to write. `cagara --only q` reports it; `cagara check` did not, so a
+        // pre-commit hook passed on a file the compiler rejects.
+        //
+        // ANSI is the dialect to ask: these refusals are about the relation, not
+        // about a target's spelling, and the ones that *are* target-specific
+        // (`fullJoin` on MySQL) are a different question that `check` is not
+        // asked. A target refusal here would be a false positive on a file whose
+        // real target is another dialect.
+        for query in &compiled.queries {
+            let Ok(rel) = &query.result else {
+                continue;
+            };
+            let Err((loc, message)) = cagara_sql::compile_located(
+                rel,
+                cagara_sql::Options {
+                    dialect: cagara_sql::Dialect::Ansi,
+                    pretty: false,
+                    optimize: false,
+                },
+            ) else {
+                continue;
+            };
+            // The lowering names the stage that refused, so this points at it.
+            // `diag_span` is the conversion every other diagnostic goes through,
+            // which keeps the line and column measured against the same text.
+            let d = match loc {
+                Some(l) => ws.diag_span(
+                    l.module,
+                    l.span,
+                    format!("error in `{}`: {message}", query.name),
+                    cagara_hir::workspace::DiagKind::Lowering,
+                ),
+                None => cagara_hir::workspace::Diag {
+                    severity: cagara_hir::workspace::Severity::Error,
+                    kind: cagara_hir::workspace::DiagKind::Lowering,
+                    path: root_path.clone(),
+                    line: 0,
+                    col: 0,
+                    message: format!("error in `{}`: {message}", query.name),
+                    source: String::new(),
+                    width: 0,
+                    suggestions: Vec::new(),
+                },
+            };
+            found.push(Found {
+                severity: d.severity.as_str(),
+                path: d.path.clone(),
+                line: d.line,
+                col: d.col,
+                message: d.message.clone(),
+                suggestions: Vec::new(),
+            });
+        }
+    }
+    found
+}
+
+/// [`check_file`] over a list, in parallel, keeping the input order.
+///
+/// The parallelism is the command's, not the compiler's: two files may import the
+/// same library, and each still parses it. Sharing that work would mean a shared
+/// salsa database across threads, which the workspace does not offer — and the
+/// measured cost of not sharing it is small next to the cost of the parse, which
+/// is what the threads overlap.
+fn check_all(files: &[PathBuf], _json: bool) -> Vec<Vec<Found>> {
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(files.len().max(1));
+    if threads <= 1 || files.len() <= 1 {
+        return files.iter().map(|f| check_file(f)).collect();
+    }
+    // A cursor per thread, not a chunk per thread: files are wildly uneven (a
+    // 74-line module that imports a 9.6 MB library, next to a 10k-line leaf), so
+    // fixed chunks leave threads idle while one works through a stack of big ones.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<Vec<Found>>>> = (0..files.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(file) = files.get(i) else { break };
+                let found = check_file(file);
+                *slots[i].lock().expect("a slot is only written once") = Some(found);
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.into_inner().expect("not poisoned").unwrap_or_default())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::walk::sources_under;
     use std::path::{Path, PathBuf};
 
@@ -483,5 +540,68 @@ mod tests {
             Path::new("a.cagara"),
             "relative to the tree: {found:?}"
         );
+    }
+
+    /// The parallel path answers exactly what the serial one does, in the same order.
+    ///
+    /// `check_all` runs one file per thread and collects the results back into input
+    /// order. Two things must hold, and neither is visible from a timing run: the
+    /// *content* has to be the serial content (a thread must not see a workspace
+    /// another thread is using), and the *order* has to be the input order (a report
+    /// that reshuffles between runs cannot be diffed, and a build system reading it
+    /// would see noise). Both are asserted here on a tree with mixed outcomes —
+    /// clean, error, and a file whose error is in an import rather than itself.
+    #[test]
+    fn parallel_checking_matches_serial() {
+        let t = Tree::new("par");
+        std::fs::write(
+            t.0.join("lib.cagara"),
+            "shared : query { s = string } = table \"s\" \"t\"\n",
+        )
+        .expect("write");
+        for i in 0..24 {
+            // Every third file is clean, the rest fail two different ways.
+            let body = match i % 3 {
+                0 => "q = shared & select { .s }\n".to_string(),
+                1 => format!("q = shared & select {{ .missing{i} }}\n"),
+                _ => format!("q = undefined_{i}\n"),
+            };
+            let src = if i == 0 {
+                body
+            } else {
+                format!("import \"./lib.cagara\"\n{body}")
+            };
+            std::fs::write(t.0.join(format!("f{i:02}.cagara")), src).expect("write");
+        }
+        let files = {
+            let mut v = sources_under(&t.0).expect("walk");
+            v.sort();
+            v
+        };
+        let serial: Vec<Vec<String>> = files
+            .iter()
+            .map(|f| check_file(f).iter().map(|d| d.text()).collect())
+            .collect();
+        let parallel: Vec<Vec<String>> = check_all(&files, false)
+            .into_iter()
+            .map(|found| found.iter().map(|d| d.text()).collect())
+            .collect();
+        assert_eq!(
+            serial, parallel,
+            "the parallel report must be the serial report, in file order"
+        );
+        // And the fixture really does mix outcomes: a run where everything is clean
+        // would pass the comparison above without testing anything.
+        assert!(
+            serial.iter().filter(|v| !v.is_empty()).count() >= 8,
+            "the fixture has failing files: {serial:?}"
+        );
+        assert!(
+            serial.iter().any(|v| v.is_empty()),
+            "the fixture has clean files: {serial:?}"
+        );
+        // The order is by path, and `check_all`'s slots are indexed by the input, so
+        // the first report belongs to the first file.
+        assert!(!parallel.is_empty());
     }
 }

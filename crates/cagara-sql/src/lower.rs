@@ -403,7 +403,10 @@ impl Lowerer {
         // `where` and `update` constantly, and every `update` used to end a run
         // and cost a level of `MAX_LOWER_DEPTH`. One real query reached 17 for
         // no reason but that.
-        if matches!(rel, Rel::Where(..) | Rel::Update(..) | Rel::At(_, _)) {
+        if matches!(
+            rel,
+            Rel::Where(..) | Rel::Update(..) | Rel::Select(..) | Rel::Omit(..) | Rel::At(_, _)
+        ) {
             // The stages below the root, outermost first.
             let mut stages: Vec<&Rel> = Vec::new();
             let mut base = rel;
@@ -419,7 +422,10 @@ impl Lowerer {
                         outer_loc = outer_loc.or(Some(*loc));
                         base = inner;
                     }
-                    Rel::Where(inner, _) | Rel::Update(inner, _) => {
+                    Rel::Where(inner, _)
+                    | Rel::Update(inner, _)
+                    | Rel::Select(inner, _)
+                    | Rel::Omit(inner, _) => {
                         stages.push(base);
                         base = inner;
                     }
@@ -458,6 +464,8 @@ impl Lowerer {
                 let built = match stage {
                     Rel::Where(_, p) => self.place_filter(st, p)?,
                     Rel::Update(_, fs) => self.update_clause(st, fs)?,
+                    Rel::Select(_, fs) => self.select_clause(st, fs)?,
+                    Rel::Omit(_, key) => self.omit_clause(st, key)?,
                     _ => unreachable!("only the peeled kinds are pushed"),
                 };
                 st = self.finish(built, stage)?;
@@ -675,7 +683,15 @@ impl Lowerer {
     }
 
     fn lower_select(&mut self, r: &Rel, fs: &[(String, IrExpr)]) -> Result<Stage, String> {
-        let mut st = self.rel(r)?;
+        let st = self.rel(r)?;
+        self.select_clause(st, fs)
+    }
+
+    /// One `select` applied to a stage that is already lowered.
+    ///
+    /// Split out of `lower_select` for the peel in `rel_peeled`, which re-applies a
+    /// run of clauses without going back through `rel` for each.
+    fn select_clause(&mut self, mut st: Stage, fs: &[(String, IrExpr)]) -> Result<Stage, String> {
         let new_win = fs
             .iter()
             .any(|(_, e)| e.any(&|x| matches!(x, IrExpr::Win(..))));
@@ -811,7 +827,12 @@ impl Lowerer {
     }
 
     fn lower_omit(&mut self, r: &Rel, key: &str) -> Result<Stage, String> {
-        let mut st = self.rel(r)?;
+        let st = self.rel(r)?;
+        self.omit_clause(st, key)
+    }
+
+    /// One `omit` applied to a stage that is already lowered.
+    fn omit_clause(&mut self, mut st: Stage, key: &str) -> Result<Stage, String> {
         if st.needs_barrier(Fuse::Omit, false) {
             st = self.wrap(st);
         }

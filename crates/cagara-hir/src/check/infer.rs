@@ -274,29 +274,55 @@ impl<'w> Checker<'w> {
                 // instead of retaining a redundant wrapper around them.
                 let t = self.zonk(&t);
                 // Open overloads become holes, numbered in constraint order.
-                let mut cons = Vec::new();
-                let mut k = 0;
-                for (c, _) in &left {
-                    let mut c = c.map(&mut |t| self.zonk(t));
-                    if let Cons::Overload { origin, .. } = &mut c {
-                        if let Origin::Site(site) = *origin {
-                            let (use_site, hk) = decode(site);
-                            self.record(
-                                (m, i),
-                                use_site,
-                                hk,
-                                Choice::Hole(k),
-                                PendingInstance::default(),
-                            );
-                        }
-                        *origin = Origin::Hole(k);
-                        k += 1;
+                let mut cons: Vec<(Cons, Span)> = left
+                    .iter()
+                    .map(|(c, sp)| (c.map(&mut |t| self.zonk(t)), *sp))
+                    .collect();
+                // Open overloads become holes. Their **number** must be stable
+                // across an edit that leaves the set alone, because a caller
+                // records the number it filled: `Hole(0)` means "the first open
+                // overload of the definition I called", and a reordering inside
+                // that definition silently changes which one that is.
+                //
+                // Numbering by position in the constraint list is exactly that
+                // reordering hazard — the constraints come from a walk of the
+                // body, so inserting one anywhere renests every later hole. The
+                // fingerprint is content, not position: two definitions that
+                // leave the same overloads open give them the same numbers no
+                // matter where in the body they were written.
+                let mut keys: Vec<(String, usize)> = cons
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (c, _))| matches!(c, Cons::Overload { .. }))
+                    .map(|(at, (c, _))| (self.overload_key(c), at))
+                    .collect();
+                keys.sort();
+                for (k, (_, at)) in keys.iter().enumerate() {
+                    let at = *at;
+                    let Cons::Overload { origin, .. } = &mut cons[at].0 else {
+                        continue;
+                    };
+                    let here = match origin {
+                        Origin::Site(enc) => Some(*enc),
+                        Origin::Hole(_) => None,
+                    };
+                    if let Some(enc) = here {
+                        let (use_site, hk) = decode(enc);
+                        self.record(
+                            (m, i),
+                            use_site,
+                            hk,
+                            Choice::Hole(k),
+                            PendingInstance::default(),
+                        );
                     }
-                    cons.push(c);
+                    *origin = Origin::Hole(k);
                 }
+                let k = keys.len();
                 if k > 0 {
                     self.holes.insert((m, i), k);
                 }
+                let cons: Vec<Cons> = cons.into_iter().map(|(c, _)| c).collect();
                 let mut scheme = self.generalize_with(&t, cons, &mut gen_map);
                 scheme.stage = self.def_stage(i);
                 scheme.combine = self.def_combine(i);
@@ -662,6 +688,26 @@ impl<'w> Checker<'w> {
     /// With `raise` false a tie is left pending — it may still be broken by a
     /// literal's default or by a later constraint. With `raise` true the
     /// definition cannot wait any more, and a tie is the `ambiguous use` error.
+    /// A stable name for an open overload: what it is, not where it was written.
+    ///
+    /// Two constraints with the same name, candidate set and target describe the
+    /// same choice, so a caller that filled one of them means the same thing
+    /// afterwards. The printed type is the fingerprint: it is already canonical —
+    /// the same types print the same way — and it costs nothing next to checking.
+    fn overload_key(&mut self, c: &Cons) -> String {
+        let Cons::Overload {
+            name,
+            module,
+            cands,
+            target,
+            ..
+        } = c
+        else {
+            return String::new();
+        };
+        format!("{module}:{name}:{cands:?}:{}", self.show(target))
+    }
+
     fn arbitrate_pending(&mut self, raise: bool) -> Result<(), TyErr> {
         for (c, sp) in self.pending.clone() {
             let Cons::Overload {

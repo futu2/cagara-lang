@@ -3172,6 +3172,15 @@ impl<'w> Checker<'w> {
     /// nullable rewrite, which needs a field's own span to edit. This asks the same
     /// map the other question — which field is this use in — and the answer is the
     /// innermost containing one, because a nested record is a field of a field.
+    /// Where field `l` of the record literal whose stage is `stage` is written.
+    fn field_span(&self, stage: Span, l: &str) -> Option<Span> {
+        self.field_spans
+            .get(&(stage.start, stage.end))?
+            .iter()
+            .find(|(n, _)| n == l)
+            .map(|(_, sp)| *sp)
+    }
+
     fn field_label(&self, sp: Span) -> Option<String> {
         self.field_spans
             .values()
@@ -3636,8 +3645,12 @@ impl<'w> Checker<'w> {
                             continue;
                         }
                         self.pending = keep;
+                        // A constraint may know where the problem really is —
+                        // `Cons::Project` / `Cons::Update` locate the field's own
+                        // expression — and that beats the constraint's span, which
+                        // names the stage.
                         return Err(TyErr {
-                            span: sp,
+                            span: msg.at.unwrap_or(sp),
                             kind: msg.kind,
                             msg: msg.message,
                             suggestions: self.suggested.take().into_iter().collect(),
@@ -3836,7 +3849,7 @@ impl<'w> Checker<'w> {
         }
     }
 
-    fn step_project(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {
+    fn step_project(&mut self, c: &Cons, stage_span: Span) -> Result<bool, Fail> {
         let Cons::Project {
             fields,
             input,
@@ -3902,7 +3915,7 @@ impl<'w> Checker<'w> {
                         // that span meet.
                         if let Some(field) = self
                             .field_spans
-                            .get(&(_sp.start, _sp.end))
+                            .get(&(stage_span.start, stage_span.end))
                             .and_then(|fs| fs.iter().find(|(n, _)| *n == l))
                             .map(|(_, sp)| *sp)
                         {
@@ -3942,7 +3955,8 @@ impl<'w> Checker<'w> {
                         // between the two crates and not just a chain of labels.
                         // It does read as two problems, which is worth fixing — but
                         // only together with the LSP rule, not before it.
-                        return Err(m.prefixed(&format!("field `{l}`: ")));
+                        let located = self.field_span(stage_span, l.as_str());
+                        return Err(m.prefixed(&format!("field `{l}`: ")).located(located));
                     }
                     out.push((l, v));
                 }
@@ -4119,7 +4133,7 @@ impl<'w> Checker<'w> {
 
     /// The record of new values must be known, and so must the
     /// input's columns: the output depends on both.
-    fn step_update(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {
+    fn step_update(&mut self, c: &Cons, stage: Span) -> Result<bool, Fail> {
         let Cons::Update {
             fields,
             input,
@@ -4172,8 +4186,13 @@ impl<'w> Checker<'w> {
                     if self.row_open(input) {
                         return Ok(false);
                     }
+                    // The field's own span, not the `update`'s: the types are
+                    // decided here, long after the record literal is gone, and the
+                    // enclosing node's span names a place the reader did not get
+                    // wrong.
+                    let site = self.field_span(stage, l);
                     self.unify(input, &r)
-                        .map_err(|m| format!("field `{l}`: {m}"))?;
+                        .map_err(|m| Fail::from(format!("field `{l}`: {m}")).located(site))?;
                     values.push((l.clone(), Some(v.clone()), v));
                 }
                 o => {

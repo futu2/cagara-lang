@@ -1054,6 +1054,18 @@ pub(crate) fn names(fields: &[(String, Ty)]) -> String {
 pub(crate) struct Fail {
     pub(crate) kind: crate::workspace::DiagKind,
     pub(crate) message: String,
+    /// Where the failure really is, when the layer that produced it knows.
+    ///
+    /// A deferred constraint (`Cons::Update`, `Cons::Project`, …) is solved long
+    /// after the expression that queued it is gone, so a failure that happens
+    /// while solving it has no span of its own — and the enclosing `check` then
+    /// attaches *its* span, which is a node one or more levels out. That is how
+    /// `length .s` inside `substring 3 (length .s - 4) (.s ?? "")` came to be
+    /// reported against the third argument instead of the first.
+    ///
+    /// Carrying the span here lets the producer say where it is, and `at` prefer
+    /// that over the enclosing node.
+    pub(crate) at: Option<Span>,
 }
 
 impl Fail {
@@ -1062,6 +1074,7 @@ impl Fail {
         Fail {
             kind,
             message: message.into(),
+            at: None,
         }
     }
 
@@ -1070,6 +1083,14 @@ impl Fail {
     /// A wrapper that labels a message (`field `x` ` before a placement
     /// message) keeps the *kind*, which is the point: the label is wording, the
     /// kind is the identity.
+    /// The same failure, reported at `span` rather than at the enclosing node.
+    pub(crate) fn located(mut self, span: Option<Span>) -> Self {
+        if span.is_some() {
+            self.at = span;
+        }
+        self
+    }
+
     pub(crate) fn prefixed(mut self, prefix: &str) -> Self {
         self.message = format!("{prefix}{}", self.message);
         self
@@ -1081,6 +1102,7 @@ impl From<String> for Fail {
         Fail {
             kind: crate::workspace::DiagKind::Other,
             message,
+            at: None,
         }
     }
 }
@@ -1127,6 +1149,10 @@ pub(crate) fn placement(message: String) -> Fail {
 pub(crate) fn at<S: Into<Fail>>(span: Span) -> impl FnOnce(S) -> TyErr {
     move |fail| {
         let fail: Fail = fail.into();
+        // A failure that knows where it is keeps that span. The one passed in is
+        // the enclosing node's, which for a deferred constraint is one or more
+        // levels out — see `Fail::at`.
+        let span = fail.at.unwrap_or(span);
         TyErr {
             span,
             suggestions: nullable_fix(&fail.message, span),

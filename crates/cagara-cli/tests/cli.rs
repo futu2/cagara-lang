@@ -1117,7 +1117,9 @@ fn check_reports_a_whole_tree() {
     let out = cagara([std::ffi::OsString::from("check"), dir.0.path().into()]);
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
     let err = stderr(&out);
-    assert!(err.contains("bad.cagara:2:9: error:"), "{err}");
+    // The column is reported at the field that names it, not at the `select`
+    // keyword: the stage's span is a place the reader got right.
+    assert!(err.contains("bad.cagara:2:18: error:"), "{err}");
     assert!(err.contains("no column `nope`"), "{err}");
     assert!(
         !err.contains("ignored.cagara"),
@@ -1138,7 +1140,7 @@ fn check_reports_a_whole_tree() {
     assert!(line.starts_with('{') && line.ends_with('}'), "{line}");
     assert!(line.contains("\"severity\":\"error\""), "{line}");
     assert!(
-        line.contains("\"line\":2") && line.contains("\"column\":9"),
+        line.contains("\"line\":2") && line.contains("\"column\":18"),
         "{line}"
     );
     assert!(line.contains("no column `nope`"), "{line}");

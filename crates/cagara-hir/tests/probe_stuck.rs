@@ -97,3 +97,35 @@ fn a_root_that_does_not_read_the_module_is_left_alone() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A failure found while solving a deferred constraint is reported at the
+/// constraint's **field**, not at the stage keyword.
+///
+/// A projection's types are decided when its `Cons::Project` runs, long after the
+/// record literal is gone, so the failure had no span of its own and the enclosing
+/// `check` attached its own — the `select` keyword. That names a place the reader
+/// got right, and it is one or more levels out from the value that is wrong.
+///
+/// `Fail` now carries a span, `step_project` sets it from `field_spans`, and `solve`
+/// prefers it over the constraint's. The field expression is the right granularity:
+/// it is the whole thing that has to change.
+#[test]
+fn a_field_failure_is_reported_at_the_field() {
+    let src = "t : query { s = maybe string } = table \"s\" \"t\"\n\
+               q = t & select { n = length .s }\n";
+    let diags = cagara_hir::Workspace::from_source(src).diags.clone();
+    assert!(diags.is_empty(), "the source parses: {diags:?}");
+
+    let ws = cagara_hir::Workspace::from_source(src);
+    let tc = cagara_hir::check(&ws);
+    let err = tc.errors().first().expect("`length` of a `maybe` fails");
+    // Line 2, and the column of `length` — not of `select`.
+    let line = &src.lines().nth(err.diag.line as usize - 1).expect("a line");
+    let offset = err.diag.col as usize - 1;
+    assert!(
+        line[offset..].starts_with("length"),
+        "reported at {:?}, which is not the field expression: {}",
+        &line[offset..],
+        err.diag.message
+    );
+}

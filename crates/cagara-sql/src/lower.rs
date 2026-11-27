@@ -29,7 +29,7 @@ fn grouped(st: &Stage) -> bool {
 /// Deepest `Rel` nesting the lowerer will recurse through for stage kinds that
 /// cannot be peeled iteratively. Plain filter chains are handled without this
 /// recursion; the bound protects nested relational trees.
-const MAX_LOWER_DEPTH: usize = 16;
+pub(crate) const MAX_LOWER_DEPTH: usize = 16;
 
 pub struct Lowerer {
     next: usize,
@@ -306,7 +306,17 @@ impl Lowerer {
     }
 
     fn rel(&mut self, rel: &Rel) -> Result<Stage, String> {
-        let mut stage = self.query(rel)?;
+        let stage = self.query(rel)?;
+        self.finish(stage, rel)
+    }
+
+    /// The post-passes every lowered stage gets, whether it came from the
+    /// recursion (`rel`) or from the peel in `rel_peeled`.
+    ///
+    /// They live in one function so the two paths cannot disagree: the peel
+    /// exists to spend one stack frame on a run of stages instead of one per
+    /// stage, not to skip what the recursion did.
+    fn finish(&mut self, mut stage: Stage, rel: &Rel) -> Result<Stage, String> {
         if projects_random(rel) {
             if self.volatile_offset {
                 stage.offset.get_or_insert(0);
@@ -386,8 +396,16 @@ impl Lowerer {
         //
         // `where` and the transparent `at` are peeled here; the remaining kinds
         // still recurse and are bounded by `MAX_LOWER_DEPTH`.
-        if matches!(rel, Rel::Where(..) | Rel::At(_, _)) {
-            let mut stages: Vec<&IrExpr> = Vec::new();
+        // `where` and `update` are both *peelable*: each is a clause over its
+        // input that needs no recursion of its own, so a run of them can be
+        // collected and re-applied without a stack frame per stage. `update` is
+        // the one that matters most in a report — a pipeline alternates
+        // `where` and `update` constantly, and every `update` used to end a run
+        // and cost a level of `MAX_LOWER_DEPTH`. One real query reached 17 for
+        // no reason but that.
+        if matches!(rel, Rel::Where(..) | Rel::Update(..) | Rel::At(_, _)) {
+            // The stages below the root, outermost first.
+            let mut stages: Vec<&Rel> = Vec::new();
             let mut base = rel;
             // The outermost `At` seen on the way down, which is the location of the
             // stage this run of `where`s belongs to. The peel is what makes a long
@@ -401,8 +419,8 @@ impl Lowerer {
                         outer_loc = outer_loc.or(Some(*loc));
                         base = inner;
                     }
-                    Rel::Where(inner, p) => {
-                        stages.push(p);
+                    Rel::Where(inner, _) | Rel::Update(inner, _) => {
+                        stages.push(base);
                         base = inner;
                     }
                     _ => break,
@@ -430,8 +448,19 @@ impl Lowerer {
             // It is not only one derived table saved: `HAVING` is where a
             // grouped filter belongs, so the SQL now says what the pipeline
             // means instead of nesting it.
-            for p in stages.into_iter().rev() {
-                st = self.place_filter(st, p)?;
+            for stage in stages.into_iter().rev() {
+                // Every peeled stage skips the two post-passes `rel` performs, so
+                // they are applied here in the same place the recursion applied
+                // them: a projection of `CAGARA_RANDOM()` still needs its dedup
+                // derived table, and a stage that qualifies as a CTE body still
+                // has to be one. Missing the first is what made a projected random
+                // sample change per row.
+                let built = match stage {
+                    Rel::Where(_, p) => self.place_filter(st, p)?,
+                    Rel::Update(_, fs) => self.update_clause(st, fs)?,
+                    _ => unreachable!("only the peeled kinds are pushed"),
+                };
+                st = self.finish(built, stage)?;
             }
             return Ok(st);
         }
@@ -745,7 +774,16 @@ impl Lowerer {
     }
 
     fn lower_update(&mut self, r: &Rel, fs: &[(String, IrExpr)]) -> Result<Stage, String> {
-        let mut st = self.rel(r)?;
+        let st = self.rel(r)?;
+        self.update_clause(st, fs)
+    }
+
+    /// One `update` applied to a stage that is already lowered.
+    ///
+    /// Split out of `lower_update` so the peel in `rel_peeled` can re-apply a run
+    /// of them without going back through `rel` for each — which is what made
+    /// every `update` cost a stack frame and a level of `MAX_LOWER_DEPTH`.
+    fn update_clause(&mut self, mut st: Stage, fs: &[(String, IrExpr)]) -> Result<Stage, String> {
         // Like `select`, but the input's columns are kept in place:
         // each updated name takes the new expression, and a name the
         // input does not have is appended. An unlisted column is

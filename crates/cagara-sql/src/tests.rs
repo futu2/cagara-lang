@@ -3041,11 +3041,29 @@ fn a_stage_costs_one_level_of_the_depth_budget() {
         let bad: Vec<_> = out.iter().filter(|(_, r)| r.is_err()).collect();
         assert!(bad.is_empty(), "{n} stages must lower: {bad:?}");
     }
-    // The bound still exists; at sixteen the diagnostic is unchanged.
-    let err = run(&updates(16))
+    // A long run of peelable stages no longer spends the budget at all: `update`
+    // joins `where` in the iterative peel, because a report alternates them and
+    // every `update` used to end a run. This is the shape that blocked the port.
+    let out = run(&updates(crate::lower::MAX_LOWER_DEPTH + 8));
+    let bad: Vec<_> = out.iter().filter(|(_, r)| r.is_err()).collect();
+    assert!(
+        bad.is_empty(),
+        "a run of `update`s is peeled, so it cannot exhaust the depth: {bad:?}"
+    );
+
+    // The bound still exists, and it still bounds what recurses. `agg` is not
+    // peelable, so a chain of them is a real spine.
+    let aggs = |n: usize| {
+        let mut src = "t : query { a = int, b = int } = table \"s\" \"t\"\nbig = t".to_string();
+        for i in 0..n {
+            src.push_str(&format!(" & agg {{ a = group .a, n{i} = count }}"));
+        }
+        src
+    };
+    let err = run(&aggs(crate::lower::MAX_LOWER_DEPTH + 4))
         .into_iter()
         .find_map(|(_, r)| r.err())
-        .expect("expected a depth diagnostic at 16");
+        .expect("expected a depth diagnostic past the bound");
     assert!(err.contains("folds more than"), "{err}");
 }
 

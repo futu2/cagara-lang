@@ -38,6 +38,18 @@ impl<'w> Checker<'w> {
         let (trail, nvars) = (self.trail.len(), self.vars.len());
         let t = self.inst(&s.ty, &mut HashMap::new(), &s.gens);
         let ok = self.unify(&t, target).is_ok();
+        self.rollback(trail, nvars);
+        ok
+    }
+
+    /// Undo everything a trial touched.
+    ///
+    /// The promise is exact — the checker must come out of a trial byte for byte
+    /// as it went in, or an overload that merely *considered* a candidate would
+    /// leave part of it behind. The assertions are the enforcement: they fire the
+    /// moment a trial stops being reversible, which is how a leak shows up as a
+    /// crash in the trial rather than as a wrong answer three functions later.
+    pub(crate) fn rollback(&mut self, trail: usize, nvars: usize) {
         while self.trail.len() > trail {
             let (v, old) = self.trail.pop().expect("trail entry");
             if (v as usize) < nvars {
@@ -45,7 +57,8 @@ impl<'w> Checker<'w> {
             }
         }
         self.vars.truncate(nvars);
-        ok
+        debug_assert_eq!(self.trail.len(), trail, "a trial left trail entries");
+        debug_assert_eq!(self.vars.len(), nvars, "a trial left variables behind");
     }
 
     /// Where a candidate disagrees with the use, in words.
@@ -65,13 +78,7 @@ impl<'w> Checker<'w> {
         // Unify as far as it goes; the parts that did not unify are what we read.
         let _ = self.unify(&t, target);
         let found = differ(self, &t, target, 0);
-        while self.trail.len() > trail {
-            let (v, old) = self.trail.pop().expect("trail entry");
-            if (v as usize) < nvars {
-                self.vars[v as usize] = old;
-            }
-        }
-        self.vars.truncate(nvars);
+        self.rollback(trail, nvars);
         found
     }
 
@@ -127,13 +134,7 @@ impl<'w> Checker<'w> {
             let (trail, nvars) = (self.trail.len(), self.vars.len());
             let t = self.inst(&s.ty, &mut HashMap::new(), &s.gens);
             let score = self.match_score(&t, target);
-            while self.trail.len() > trail {
-                let (v, old) = self.trail.pop().expect("trail entry");
-                if (v as usize) < nvars {
-                    self.vars[v as usize] = old;
-                }
-            }
-            self.vars.truncate(nvars);
+            self.rollback(trail, nvars);
             scored.push((score, i));
         }
         let best = scored.iter().map(|(s, _)| *s).max().unwrap_or(0);
@@ -175,13 +176,7 @@ impl<'w> Checker<'w> {
         let (trail, nvars) = (self.trail.len(), self.vars.len());
         let t = self.inst(&s.ty, &mut HashMap::new(), &s.gens);
         let resolved = self.any_resolved_argument(&t, target);
-        while self.trail.len() > trail {
-            let (v, old) = self.trail.pop().expect("trail entry");
-            if (v as usize) < nvars {
-                self.vars[v as usize] = old;
-            }
-        }
-        self.vars.truncate(nvars);
+        self.rollback(trail, nvars);
         resolved
     }
 

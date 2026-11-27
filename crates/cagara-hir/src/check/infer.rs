@@ -1943,6 +1943,11 @@ impl<'w> Checker<'w> {
         } else {
             row(vec![(n.clone(), a.clone())], tail)
         };
+        // A field's value and its type in the row are one variable; record the
+        // pair so `coerce` can tell whether a binding would redeclare the column.
+        if n != PROBE_FIELD {
+            self.field_values.push((a.clone(), r.clone()));
+        }
         let input = match side {
             Side::Single => r,
             Side::Left => Ty::Con("join", vec![r, self.fresh_row()]),
@@ -2805,8 +2810,59 @@ impl<'w> Checker<'w> {
                 let (x, y) = (x[0].clone(), y[0].clone());
                 self.coerce(&x, &y)
             }
-            _ => self.unify(&a, &e),
+            _ => {
+                // A column reference's value type is the type it has *in its row*.
+                // Binding that variable from the outside — `length .s` wants a
+                // non-null `string` — would redeclare a `maybe string` column
+                // instead of disagreeing with it, and the disagreement then surfaced
+                // somewhere else entirely: at whichever argument of the enclosing
+                // call was checked last. Consulting the row first turns that into an
+                // error at the reference, which is the place to change.
+                if let Some(m) = self.field_nullability_clash(&a, &e) {
+                    return Err(Fail::from(m).located(Some(self.span)));
+                }
+                self.unify(&a, &e)
+            }
         }
+    }
+
+    /// Would binding the field's value to `e` contradict the row it came from?
+    ///
+    /// The value type and the row's field type are one variable, so a `coerce` that
+    /// binds it never reaches the row constraint: it *replaces* the column's type
+    /// with the one the caller wanted. A `maybe string` column used where a
+    /// non-null `string` is expected is a real error, and this is where it is
+    /// caught.
+    fn field_nullability_clash(&mut self, a: &Ty, e: &Ty) -> Option<String> {
+        let v = match self.resolve(a) {
+            Ty::Var(v) => v,
+            _ => return None,
+        };
+        let wants_non_null = !matches!(self.resolve(e), Ty::Con("maybe", _));
+        if !wants_non_null {
+            return None;
+        }
+        // The row each reference read, and the field type recorded there.
+        for (value, row) in self.field_values.clone() {
+            if !matches!(self.resolve(&value), Ty::Var(u) if u == v) {
+                continue;
+            }
+            let (fields, _) = self.flatten(&row);
+            for (name, ty) in fields {
+                if let Ty::Con("maybe", inner) = self.resolve(&ty) {
+                    let inner = inner[0].clone();
+                    // Only when it is the same variable chain: the recorded field
+                    // may already have been resolved apart by an earlier binding.
+                    if matches!(self.resolve(&inner), Ty::Var(w) if w == v) {
+                        return Some(format!(
+                            "`{name}` is a `maybe {}` column, so it cannot be used where a                              non-null value is wanted; use `.{name} ?? default` to give it one",
+                            self.show(&inner)
+                        ));
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub(crate) fn lift(&mut self, s: &'static str, target: &Ty) -> U {

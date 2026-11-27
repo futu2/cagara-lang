@@ -864,6 +864,7 @@ impl<'w> Checker<'w> {
             warnings: Vec::new(),
             join_args: HashMap::new(),
             field_spans: HashMap::new(),
+            field_values: Vec::new(),
             field_uses: Vec::new(),
             unnest_args: Vec::new(),
             suggested: None,
@@ -953,6 +954,14 @@ pub(crate) struct Checker<'w> {
     /// rewrites one field needs the field's own span — the same reason
     /// `join_args` keeps a join's parts.
     pub(crate) field_spans: HashMap<(u32, u32), Vec<(String, Span)>>,
+    /// Every column reference's value type, paired with the row it reads.
+    ///
+    /// A field's value type and its type *in that row* are the same variable, so a
+    /// caller can pin the column's type from the outside: `length .s` wants a
+    /// non-null `string`, and binding that variable to `string` silently redeclares
+    /// a `maybe string` column. The row is what the column really is, so each
+    /// reference records the pair and `coerce` consults it before binding.
+    pub(crate) field_values: Vec<(Ty, Ty)>,
     /// Where each column access of a given name is written, in order. A
     /// projection's refusal names the field (`field \`s\``) but the value to
     /// rewrite is the column inside it, and the field's own span covers both.

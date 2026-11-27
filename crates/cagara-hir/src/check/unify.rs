@@ -713,7 +713,20 @@ impl<'w> Checker<'w> {
         let (fe, te) = self.flatten(expected);
         for (l, t) in &fa {
             if let Some((_, u)) = fe.iter().find(|(k, _)| k == l) {
-                self.unify(t, u).map_err(|m| format!("field `{l}`: {m}"))?;
+                self.unify(t, u).map_err(|m| {
+                    // A row equation about one column is *about that column's
+                    // reference*. The row can be built far from where the column was
+                    // written — `substring 3 (length .s - 4) (.s ?? "")` compares a
+                    // row against one assembled arguments later — so the span here
+                    // is the enclosing expression's. The reference is the place to
+                    // change, and it was recorded when the field was read.
+                    let at = self
+                        .field_uses
+                        .iter()
+                        .find(|(n, _)| n == l)
+                        .map(|(_, sp)| *sp);
+                    Fail::from(format!("field `{l}`: {m}")).located(at)
+                })?;
             }
         }
         let only_a: Vec<(String, Ty)> = fa

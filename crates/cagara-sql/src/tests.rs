@@ -8,6 +8,14 @@ const USERS: &str = "users : query { id = int, name = string, age = int, active 
 orders : query { id = int, user_id = int, amount = float, status = string, created_at = date } = table \"public\" \"orders\"\n";
 
 fn run(src: &str) -> Vec<(String, Result<String, String>)> {
+    run_in(src, Dialect::Ansi)
+}
+
+/// `run` for a named target.
+///
+/// ANSI returns early from the expression transform — the dialect has nothing to
+/// translate — so a performance case that lives there has to name a target.
+fn run_in(src: &str, dialect: Dialect) -> Vec<(String, Result<String, String>)> {
     let full = format!("{USERS}{src}");
     let ws = Workspace::from_source(&full);
     assert!(ws.diags.is_empty(), "load diagnostics: {:?}", ws.diags);
@@ -16,8 +24,15 @@ fn run(src: &str) -> Vec<(String, Result<String, String>)> {
         .map(|(n, r)| {
             (
                 n,
-                r.map_err(|d| d.message)
-                    .and_then(|rel| compile(&rel, Options::default())),
+                r.map_err(|d| d.message).and_then(|rel| {
+                    compile(
+                        &rel,
+                        Options {
+                            dialect,
+                            ..Options::default()
+                        },
+                    )
+                }),
             )
         })
         .collect()
@@ -4261,4 +4276,55 @@ fn a_sort_key_uses_the_output_name() {
         "q",
     );
     assert!(s.contains("ORDER BY t2.name"), "{s}");
+}
+
+/// A chain of `sql "REPLACE(…)"` calls compiles in time proportional to its length.
+///
+/// `sql` templates are parsed, so `REPLACE(a, b, c)` becomes sqlglot's
+/// `TypedFunction::Replace`. Its quote transform descends a typed function twice —
+/// through `transform_children` and again through the closure passed to it — so the
+/// cost doubles per level: 16 nested calls took 13 ms, 22 took 800 ms, and the
+/// fifty-two that `util.normalize_name` chains took minutes. The same call as a plain
+/// `Expr::Function` is constant (24 levels: 21 µs), so `expr` lowers a typed call to
+/// the plain call it prints as before running the transform.
+///
+/// Fifty-two is the real chain length in `normalize_name`. The bound is loose (two
+/// seconds, against 20 ms fixed and over four minutes broken) so it measures the
+/// exponential rather than the machine.
+#[test]
+fn a_long_chain_of_sql_replacements_compiles_quickly() {
+    let mut expr = ".s".to_string();
+    for i in 0..52 {
+        expr = format!("r \"x{i}\" \"y{i}\" ({expr})");
+    }
+    let src = format!(
+        "r : expr ?r string -> expr ?r string -> expr ?r string -> expr ?r string =\n  \
+         sql \"REPLACE($3, $1, $2)\"\n\
+         t : query {{ s = string }} = table \"s\" \"t\"\n\
+         q = t & select {{ x = {expr} }}\n"
+    );
+    // The default test stack is small; the compiler runs on one an editor gives it.
+    let (results, elapsed) = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            // Trino, not the default ANSI: ANSI returns before the transform that
+            // regressed, so an ANSI test would pass either way.
+            let out = run_in(&src, crate::Dialect::Trino);
+            (out, start.elapsed())
+        })
+        .expect("spawn")
+        .join()
+        .expect("the chain must compile");
+    assert!(
+        results.iter().any(|(n, _)| n == "q"),
+        "the fixture has a query: {:?}",
+        results.iter().map(|(n, _)| n).collect::<Vec<_>>()
+    );
+    let bad: Vec<_> = results.iter().filter(|(_, r)| r.is_err()).collect();
+    assert!(bad.is_empty(), "the chain must lower: {bad:?}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "52 nested sql REPLACEs must compile in well under a second; took {elapsed:?}"
+    );
 }

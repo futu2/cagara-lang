@@ -33,9 +33,11 @@ Use these helpers to handle nullable values:
 - `isTrue value` treats a nullable boolean `NULL` as false.
 - `eqMaybe left right` compares nullable values and treats two `NULL`s as equal.
 
-Operators require non-null expressions. A `where` takes a `maybe bool`
-directly — its `NULL` condition drops the row — and a nullable value elsewhere
-is handled with `coalesce` when a missing value should have a default. After a
+Operators require non-null expressions, and so does `where`: a `maybe bool`
+condition has to say what `NULL` means before it is one — `whereTrue` drops such
+rows, and `where (.flag ?? false)` is the same choice written out. A nullable
+value elsewhere is handled with `coalesce` when a missing value should have a
+default. After a
 left join, for example, `sum .amount` keeps SQL's `SUM(amount)` meaning, while
 `sum (coalesce 0.0 .amount)` treats a missing amount as zero:
 

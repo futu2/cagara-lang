@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **`roundTo` and `logBase` on a `float` are `numeric` on PostgreSQL and Redshift.**
+  PostgreSQL has no `round(double precision, integer)` and no `log(numeric, double
+  precision)`, so both were SQL the server rejects with `function … does not exist` —
+  `showPercent` in the loan report, which is `roundTo 2 (x * 100)`, was among them.
+  Both now go through a `CAGARA_*` intrinsic that casts where it must. Found by running
+  every prelude math function against a real PostgreSQL 16.4; the existing engine case
+  for `logBase` used two literals, which PostgreSQL reads as `numeric`, and so passed.
+- **A `sql` template that spells `TRY_CAST` is refused on SQLite.** SQLite has no such
+  function, so the template reached it intact and the server rejected the statement —
+  one where the prelude's own `tryInt` was emulated correctly, because it does not go
+  through the text. PostgreSQL was already refused; SQLite now is too, and the message
+  names `tryInt`/`tryFloat`/`tryDate`.
+- **`sqlglot-rust` 0.11.4, and the workaround it made unnecessary is gone.** A
+  `TypedFunction` used to be lowered to the plain call it prints as before every
+  dialect transform, because `transform_quotes` descended one twice and the cost
+  doubled per level of nesting: a 52-level `replaceAll` chain — `normalize_name` —
+  never finished. Upstream now visits a nested operand once per pass, so `expr` no
+  longer rewrites the tree first. Generating SQL for that report went from not
+  finishing in five minutes to 2.06 s, with byte-identical output.
+
 - `coalesce fallback value` and `value ?? fallback` now both accept a nullable fallback
   and give a nullable result in that case. `coalesce 0` still works as a reusable default.
   Applying `just` to an already nullable value leaves it unchanged.

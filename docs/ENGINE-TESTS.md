@@ -14,6 +14,21 @@ them.
 | MySQL family | `tests/mysql.sh` → a MariaDB on `$MYSQL_SOCKET` | no — see below |
 | T-SQL, BigQuery, Snowflake, ANSI | `tests/emulate.py` → DuckDB, via Python sqlglot | `uv pip install sqlglot` |
 
+PGlite is Postgres compiled to WebAssembly, and it is what the suite runs by default
+because it needs no server. A **real** PostgreSQL is worth reaching for when a
+difference is suspected: some type rules are looser in the WASM build than in the
+server. `roundTo` and `logBase` on a `float` were both found that way — PGlite and
+PostgreSQL 16.4 disagreed about `round(double precision, integer)`, and only the real
+one refused it. To use one, download a relocatable build (the `postgresql` and `libpq`
+packages from conda-forge unpack and run in place — `bin/postgres -V` confirms it),
+`initdb -D data`, and start it with a socket directory of your own:
+
+```
+./bin/initdb -D data -U postgres --no-locale -E UTF8
+./bin/pg_ctl -D data -o "-k $PWD -p 55432 -c listen_addresses=''" -l log start
+./bin/psql -h $PWD -p 55432 -U postgres -tA -f query.sql
+```
+
 Every test skips when its engine is missing, unless `CAGARA_REQUIRE_ENGINES` is set,
 in which case a missing engine fails the run. `CAGARA_ENGINES` narrows the run to a
 comma-separated allow-list. The tokens are engine *names*, not shells:

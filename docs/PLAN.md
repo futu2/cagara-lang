@@ -505,10 +505,18 @@ which the language does not offer and does not need to.
   accepted unit lower to the quarter formula.
 - `exp`, `ln`, `log10`, `log2`, `logBase`, `cbrt`, `degrees`, `radians` — and deliberately
   no `log`, which means base 10 on DuckDB and SQLite, base `e` on MariaDB, and is refused
-  by Trino. `cbrt` is `exp(ln|x|/3)` and `logBase` is `ln x / ln base`, both because
-  measurement showed the obvious spelling wrong: `power(abs(x), 1.0/3)` is
-  `1.9999999986` on MariaDB, and `sqlglot`'s generator swaps the arguments of
-  two-argument `LOG`.
+  by Trino. `cbrt` is `exp(ln|x|/3)` because measurement showed the obvious spelling
+  wrong: `power(abs(x), 1.0/3)` is `1.9999999986` on MariaDB.
+
+  `logBase` is `LOG(base, x)` again, having been `ln x / ln base` for a while: sqlglot
+  0.11.2's generator swapped the two arguments (measured: `logBase 2.0 8.0` answered
+  `0.333`), and 0.11.3 fixed it. It is a `CAGARA_LOGBASE` intrinsic rather than a plain
+  template because PostgreSQL's two-argument `LOG` is `numeric`-only — `log(numeric,
+  double precision)` does not exist — so both sides are cast there. `roundTo` on a
+  `float` is a `CAGARA_ROUND` intrinsic for the same reason: PostgreSQL has no
+  `round(double precision, integer)`. Both were found by running every prelude math
+  function against a real PostgreSQL 16.4, which is stricter about `float` than the
+  other targets.
 - `workspace/symbol` in the language server: a definition in any open file.
 - `cagara fmt` walks a directory with the same walk `cagara check` uses.
 

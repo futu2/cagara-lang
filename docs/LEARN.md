@@ -482,9 +482,10 @@ NULL has to be handled somewhere:
 q = t & select { n = coalesce 0 (tryInt .code) }
 ```
 
-This is not available on SQLite, which has no `TRY_CAST` and casts
-unparseable text to `0` rather than failing; see
-[SQL dialect support](SQL-DIALECTS.md).
+Every target is covered: where `TRY_CAST` exists it is used directly, and on
+SQLite and PostgreSQL — which have no such function — the prelude emulates it,
+so an unparseable value gives `nothing` rather than SQLite's `0` for `'abc'` or
+PostgreSQL's raised error. See [SQL dialect support](SQL-DIALECTS.md).
 
 ### Identifiers are quoted when needed
 
@@ -1022,9 +1023,10 @@ matches =
 ```
 
 The nullable overloads of `sum`/`avg`/`min`/`max` similarly preserve SQL's
-null-skipping semantics instead of treating a missing value as zero, and a
-`where` takes a `maybe bool` directly — `where .flag` drops the rows whose
-condition is `NULL`.
+null-skipping semantics instead of treating a missing value as zero. A `where`
+takes a non-null `bool`; to filter on a column that may be `NULL`, decide what
+`NULL` means for that predicate — `where (.flag ?? false)` drops such rows,
+`whereTrue .flag` is the same choice made for you.
 
 For a full treatment, see the [nullability reference](NULLABILITY.md).
 
@@ -1712,12 +1714,14 @@ mean the month's *name* — a format the language does not define is a compile
 error rather than a different meaning on another target.
 
 `parseDate` raises on a value that is not a date, exactly as the target's own
-parser does. For input that may not be a date, `tryDate` needs `TRY_CAST`, which
-DuckDB, Trino, Snowflake, Spark and BigQuery have and **PostgreSQL and SQLite do
-not**: a `try*` cast is a compile error for PostgreSQL (the server would reject
-the SQL rather than yield NULL), so there the choice is a `to*` cast on
-known-good input or your own `CASE WHEN pg_input_is_valid(x, 'date') THEN …`
-(PostgreSQL 16+).
+parser does. For input that may not be a date, use `tryDate`, which yields
+`nothing` instead. It is `TRY_CAST` on the targets that have it — DuckDB, Trino,
+Snowflake, Spark and BigQuery — and emulated on the two that do not:
+**PostgreSQL** with `pg_input_is_valid` (16+), **SQLite** by validating the text
+before casting it, since SQLite's `CAST` answers `0` for `'abc'` rather than
+failing. Both emulations are in the prelude, so `tryDate` works everywhere; it is
+the *template* form `sql "TRY_CAST(...)"` that is refused on those two, with a
+message pointing here.
 
 #### `lift`: one way to feed a `maybe` to a function
 

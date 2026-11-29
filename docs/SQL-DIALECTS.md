@@ -223,25 +223,29 @@ unsafe:
   `DATE_ADD(x, INTERVAL INTERVAL 3 DAY DAY)` for BigQuery, and
   `TIMESTAMPADD(DAY, 3, x)` becomes `DATE_ADD(DAY, 3)`. SQLGlot has no raw
   expression node that would let such text through untouched.
-- **Parsing can also *drop* meaning, silently.** sqlglot reads
-  `TRY_CAST(x AS INT)` as a plain `Cast`, so a template spelling of a try-cast
-  becomes a hard cast that fails on the first unparseable value instead of
-  yielding NULL. The prelude's `try*` functions therefore call a `CAGARA_*`
-  intrinsic, which builds `Expr::TryCast` directly.
+- **A template can only spell one piece of text.** The prelude's `try*`
+  functions call a `CAGARA_*` intrinsic rather than writing
+  `sql "TRY_CAST($1 AS BIGINT)"`, because the two targets without `TRY_CAST`
+  need *different* emulations and a template cannot branch. (It is not a parser
+  limitation: sqlglot reads `TRY_CAST(x AS INT)` as `Expr::TryCast` correctly,
+  on 0.11.2 through 0.11.4 alike.)
 
-  Two targets do not have the clause at all, and both are known gaps rather than
-  emulated ones:
+  Two targets do not have the clause at all:
 
   - **SQLite** has no `TRY_CAST`, and `CAST('abc' AS INT)` there is `0` rather
     than an error, so no guard can turn a failed cast into NULL without also
-    turning every other unparseable value into a silent `0`. Emitting the node
-    as-is lets the engine reject it loudly, which is the honest outcome.
+    turning every other unparseable value into a silent `0`. The intrinsic
+    emulates it by *validating* first — `TRIM(x, '0123456789')` is empty exactly
+    when `x` is all digits — so `CAST` only runs on input that would succeed.
   - **PostgreSQL** has no `TRY_CAST` either — `TRY_CAST(x AS DATE)` is a syntax
-    error there, measured on PGlite, not a NULL — so a `try*` cast on
-    `--dialect postgres` is a **compile error** that names the two ways out:
-    `CASE WHEN pg_input_is_valid(x, 'date') THEN CAST(x AS DATE) END`
-    (PostgreSQL 16+), or a `to*` cast when the input is known to be shaped. The
-    generic `ansi` target keeps `TRY_CAST` as the loose spelling.
+    error there, measured on PGlite and on 16.4, not a NULL — and there the
+    intrinsic emulates it with `pg_input_is_valid` (PostgreSQL 16+). The generic
+    `ansi` target keeps `TRY_CAST` as the loose spelling.
+
+  A template that spells `TRY_CAST` itself is refused at compile time on both
+  targets, with a message saying which of the two to use instead. Letting it
+  through would emit SQL the server rejects — measured: `sqlite> SELECT
+  TRY_CAST('abc' AS INTEGER);` is `Parse error: near "AS": syntax error`.
 
 So the prelude names a `CAGARA_*` function and
 [`crates/cagara-sql/src/intrinsics.rs`](../crates/cagara-sql/src/intrinsics.rs)

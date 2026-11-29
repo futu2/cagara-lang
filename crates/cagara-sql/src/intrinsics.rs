@@ -802,6 +802,26 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         ("CAGARA_TRUNC_INT", 1) => trunc_int(a[0].clone(), f),
         // `LOG10` is the spelling on DuckDB, SQLite, MariaDB, Trino and Snowflake;
         // these targets name it otherwise, and one has no base-10 logarithm at all.
+        // `LOG(base, x)` is `numeric`-only on PostgreSQL: `log(numeric, double
+        // precision)` and `log(double precision, double precision)` both do not exist,
+        // so a `float` argument is a runtime error rather than a coercion. Both sides
+        // are cast there; the other targets take the float form.
+        ("CAGARA_LOGBASE", 2) => {
+            let numeric = |e: Expr| {
+                cast(
+                    e,
+                    DataType::Decimal {
+                        precision: None,
+                        scale: None,
+                    },
+                )
+            };
+            if matches!(to, Dialect::Postgres | Dialect::Redshift) {
+                func("LOG", vec![numeric(a[0].clone()), numeric(a[1].clone())])
+            } else {
+                func("LOG", vec![a[0].clone(), a[1].clone()])
+            }
+        }
         ("CAGARA_LOG10", 1) => log10(a[0].clone(), f)?,
         ("CAGARA_LOG2", 1) => log2(a[0].clone(), f)?,
         ("CAGARA_RANDOM", 0) => random(f)?,

@@ -766,6 +766,16 @@ const CASES: &[(&str, &[&str])] = &[
         "round_to = nums & select { id = .id, a = roundTo 2 (toFloat .a / 3.0), b = roundTo 0 (toFloat .a / 3.0) } & order [asc .id] & limit 1",
         &["1|2.33|2.0"],
     ),
+    // `logBase` with a **column** on the right. `LOG(2.0, 8.0)` is two literals and
+    // PostgreSQL reads both as `numeric`, so the case above passed while the real form
+    // did not: `log(numeric, double precision)` does not exist, and a `float` column is
+    // exactly that. This is the shape a report has — a constant base, a measured value.
+    // The value is a power of the base so the result is an integer: the engines agree on
+    // that exactly, where they differ in the last float digit of anything else.
+    (
+        "log_base_col = nums & select { id = .id, b = roundTo 0 (logBase 2.0 (abs (toFloat .a))) } & order [asc .id] & limit 1",
+        &["1|3.0"],
+    ),
     (
         "math_cbrt_negative = nums & select { id = .id, c = cbrt (0.0 - 8.0) } & order [asc .id] & limit 1",
         &["1|-2.0"],

@@ -285,7 +285,7 @@ log2 : expr ?r float -> expr ?r float = sql "CAGARA_LOG2($1)"
 --- logarithms and a division at run time, and `ln 0` is an error on some engines
 --- where `LOG(b, 0)` is one everywhere rather than a domain error the engines disagree
 --- about.
-logBase : expr ?r float -> expr ?r float -> expr ?r float = sql "LOG($1, $2)"
+logBase : expr ?r float -> expr ?r float -> expr ?r float = sql "CAGARA_LOGBASE($1, $2)"
 
 --- Cube root. `CBRT` exists on DuckDB, Trino and MariaDB but not on SQLite, so this
 --- is `exp(ln|x| / 3)` with the sign put back, which is what

@@ -226,7 +226,7 @@ round : expr ?r (decimal ?p ?s) -> expr ?r (decimal ?p ?s) = sql "ROUND($1)"
 
 --- `roundTo 2 .amount`: round to `digits` decimal places. Digits first, subject
 --- last, so `roundTo 2` is a reusable transformation.
-roundTo : expr ?r int -> expr ?r float -> expr ?r float = sql "ROUND($2, $1)"
+roundTo : expr ?r int -> expr ?r float -> expr ?r float = sql "CAGARA_ROUND($2, $1)"
 roundTo : expr ?r int -> expr ?r (decimal ?p ?s) -> expr ?r (decimal ?p ?s) = sql "ROUND($2, $1)"
 
 --- Round down to the nearest integer, as a `float`.

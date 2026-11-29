@@ -842,6 +842,30 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         ("CAGARA_REPEAT", 2) => repeat(a[0].clone(), a[1].clone(), f)?,
         ("CAGARA_REVERSE", 1) => reverse(a[0].clone(), f)?,
         ("CAGARA_TO_FLOAT", 1) => cast(a[0].clone(), float_type(f)),
+        // `ROUND(x, d)` is a `numeric` function on PostgreSQL: there is no
+        // `round(double precision, integer)`, so a `float` argument is a runtime error
+        // (`function round(double precision, integer) does not exist`) rather than
+        // something the server coerces. Every other target takes the float form, and
+        // rounding through `numeric` is what the others compute anyway.
+        ("CAGARA_ROUND", 2) => {
+            if matches!(to, Dialect::Postgres | Dialect::Redshift) {
+                func(
+                    "ROUND",
+                    vec![
+                        cast(
+                            a[0].clone(),
+                            DataType::Decimal {
+                                precision: None,
+                                scale: None,
+                            },
+                        ),
+                        a[1].clone(),
+                    ],
+                )
+            } else {
+                func("ROUND", vec![a[0].clone(), a[1].clone()])
+            }
+        }
         // A template cannot be used for these: it would spell `TRY_CAST` on every
         // target, and the two that have no such function use `CAST` semantics that
         // differ from each other (SQLite answers `0` for `'abc'`, PostgreSQL raises).

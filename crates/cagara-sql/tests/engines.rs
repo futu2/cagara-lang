@@ -752,6 +752,20 @@ const CASES: &[(&str, &[&str])] = &[
         "math_fns = nums & select { id = .id, e = exp 0.0, t = log10 100.0, w = log2 8.0, b = logBase 2.0 8.0, c = cbrt 8.0, d = degrees 0.0, r = radians 0.0 } & order [asc .id] & limit 1",
         &["1|1.0|2.0|3.0|3.0|2.0|0.0|0.0"],
     ),
+    // `roundTo` on a `float`. PostgreSQL has no `round(double precision, integer)` —
+    // only the `numeric` one — so `ROUND(x::float8, 2)` is
+    //
+    //     ERROR: function round(double precision, integer) does not exist
+    //
+    // and the server is the first to find out. That is what `toFloat` produces, so the
+    // prelude's `roundTo` had to cast on the targets whose `ROUND` is numeric-only.
+    // `1 / 3` is chosen because no engine stores it exactly: rounding it to 2 places is
+    // `0.33` everywhere only if the cast and the digit count are both right, and a
+    // missing cast fails outright on PostgreSQL instead of differing.
+    (
+        "round_to = nums & select { id = .id, a = roundTo 2 (toFloat .a / 3.0), b = roundTo 0 (toFloat .a / 3.0) } & order [asc .id] & limit 1",
+        &["1|2.33|2.0"],
+    ),
     (
         "math_cbrt_negative = nums & select { id = .id, c = cbrt (0.0 - 8.0) } & order [asc .id] & limit 1",
         &["1|-2.0"],

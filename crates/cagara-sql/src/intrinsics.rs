@@ -842,11 +842,10 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         ("CAGARA_REPEAT", 2) => repeat(a[0].clone(), a[1].clone(), f)?,
         ("CAGARA_REVERSE", 1) => reverse(a[0].clone(), f)?,
         ("CAGARA_TO_FLOAT", 1) => cast(a[0].clone(), float_type(f)),
-        // `TRY_CAST` cannot be spelled as a template: sqlglot's parser reads
-        // `TRY_CAST(x AS INT)` as `Cast`, dropping the "try" before the
-        // backend ever sees it, so a template would silently become a hard
-        // cast that fails on the first unparseable row. The node has to be
-        // built here instead. SQLite has no equivalent; see `try_cast`.
+        // A template cannot be used for these: it would spell `TRY_CAST` on every
+        // target, and the two that have no such function use `CAST` semantics that
+        // differ from each other (SQLite answers `0` for `'abc'`, PostgreSQL raises).
+        // Building the node here is what lets `try_cast_for` decide per target.
         ("CAGARA_TRY_INT", 1) => try_cast_for(a[0].clone(), DataType::BigInt, f),
         ("CAGARA_TRY_FLOAT", 1) => try_cast_for(a[0].clone(), float_type(f), f),
         ("CAGARA_TRY_DATE", 1) => try_cast_for(a[0].clone(), DataType::Date, f),
@@ -1838,14 +1837,13 @@ fn pg_try_cast(e: Expr, data_type: DataType) -> Expr {
 
 /// `TRY_CAST`, which yields NULL instead of failing.
 ///
-/// This cannot come from a `sql` template: sqlglot's parser reads
-/// `TRY_CAST(x AS INT)` as a plain `Cast`, so the "try" is gone before the
-/// backend sees the text and the cast fails on the first bad row. Building the
-/// node here is the only way to keep the semantics.
+/// Built here rather than written as a `sql` template, because the targets that lack
+/// `TRY_CAST` need two different emulations and a template can only spell one piece of
+/// text. SQLite's `CAST` answers `0` for `'abc'` and PostgreSQL's raises; both are
+/// handled per target in [`try_cast_for`].
 ///
-/// SQLite and PostgreSQL have no `TRY_CAST`, and both are emulated rather than refused:
-/// a failed parse there is fixed per target in [`try_cast_for`], because the two fail
-/// in opposite ways — SQLite's `CAST` answers `0` for `'abc'`, and PostgreSQL's raises.
+/// A template that spells `TRY_CAST` itself is a program error on those targets, and
+/// `dialect::expr` refuses it there rather than letting the server discover it.
 fn try_cast(e: Expr, data_type: DataType) -> Expr {
     Expr::TryCast {
         expr: Box::new(atomic(e)),

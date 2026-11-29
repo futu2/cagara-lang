@@ -867,28 +867,46 @@ fn expr(e: Expr, to: Dialect) -> Result<Expr, String> {
     } else {
         e
     };
-    // PostgreSQL has no `TRY_CAST`: `TRY_CAST(x AS DATE)` is a syntax error
-    // there, not a NULL, and the server only finds out. The generic `ansi`
-    // target keeps the spelling (it is the loose one); a named target that
-    // rejects it says so at compile time.
-    if to == Dialect::Postgres {
+    // PostgreSQL and SQLite have no `TRY_CAST`: it is a syntax error there, not a
+    // NULL, and the server only finds out. The generic `ansi` target keeps the
+    // spelling (it is the loose one); a named target that rejects it says so at
+    // compile time.
+    //
+    // A `TRY_CAST` reaching here can only be a `sql` template's own text: the
+    // prelude's `try*` casts go through `CAGARA_TRY_*`, which emulates the target
+    // rather than emitting the keyword, so they never leave a `TryCast` node.
+    let mut e = e;
+    if matches!(to, Dialect::Postgres | Dialect::Sqlite) {
         let found = std::cell::Cell::new(false);
-        let e = transform_deep(e, &|e| {
+        let checked = transform_deep(e, &|e| {
             if matches!(e, Expr::TryCast { .. }) {
                 found.set(true);
             }
             e
         });
         if found.get() {
-            return Err(
-                "PostgreSQL has no `TRY_CAST`, so a `try*` cast cannot be spelled there — the \
-                 server would reject the SQL rather than yield NULL. Write the guard yourself \
-                 (`CASE WHEN pg_input_is_valid(x, 'date') THEN CAST(x AS DATE) END`, PostgreSQL \
-                 16+), or use a `to*` cast when the input is known to be shaped"
-                    .to_string(),
-            );
+            return Err(match to {
+                Dialect::Sqlite => {
+                    "SQLite has no `TRY_CAST`, so a `sql` template cannot spell one there — the \
+                     server would reject the SQL rather than yield NULL. Use the prelude's `try*` \
+                     casts (`tryInt`, `tryFloat`, `tryDate`), which emulate it per target"
+                        .to_string()
+                }
+                _ => {
+                    "PostgreSQL has no `TRY_CAST`, so a `try*` cast cannot be spelled there — the \
+                     server would reject the SQL rather than yield NULL. Write the guard yourself \
+                     (`CASE WHEN pg_input_is_valid(x, 'date') THEN CAST(x AS DATE) END`, PostgreSQL \
+                     16+), or use a `to*` cast when the input is known to be shaped"
+                        .to_string()
+                }
+            });
         }
-        return Ok(e);
+        // PostgreSQL needs nothing further here. SQLite does — the `NULLS LAST` and
+        // literal rewrites below — so it falls through rather than returning.
+        if to == Dialect::Postgres {
+            return Ok(checked);
+        }
+        e = checked;
     }
     // `TO_CHAR`/`TO_TIMESTAMP` are what sqlglot emits for a format conversion,
     // but only PostgreSQL has them spelled that way among the targets here.

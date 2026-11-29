@@ -768,56 +768,6 @@ fn format_call(e: Expr, f: Fam) -> Expr {
     }
 }
 
-/// A `TypedFunction` as the plain call it prints as.
-///
-/// sqlglot's typed functions are a *parser* side table: `REPLACE(a, b, c)` becomes
-/// `TypedFunction::Replace` so that its dialect rules can see the operation, and
-/// the generator prints it back the same way. Only the quote-carrying transform
-/// reads them, and it reads them quadratically (see `expr`), so anything that has
-/// an equivalent plain spelling is lowered to one first.
-///
-/// The names are sqlglot's own generator's, so the output does not change; what a
-/// *target* calls the operation is still decided by `transform_expr`, which maps a
-/// plain call's name.
-fn untyped(e: Expr, to: Dialect) -> Expr {
-    let Expr::TypedFunction { func, filter, over } = e else {
-        return e;
-    };
-    let _ = to;
-    let mut filter = filter;
-    let mut over = over;
-    let mut call = |name: &str, args: Vec<Expr>| Expr::Function {
-        name: name.to_string(),
-        args,
-        distinct: false,
-        filter: filter.take(),
-        over: over.take(),
-        order_by: Vec::new(),
-        within_group: false,
-    };
-    match func {
-        TypedFunction::Replace { expr, from, to: b } => call("REPLACE", vec![*expr, *from, *b]),
-        TypedFunction::Reverse { expr } => call("REVERSE", vec![*expr]),
-        TypedFunction::Left { expr, n } => call("LEFT", vec![*expr, *n]),
-        TypedFunction::Right { expr, n } => call("RIGHT", vec![*expr, *n]),
-        TypedFunction::Lpad { expr, length, pad } => {
-            let mut args = vec![*expr, *length];
-            args.extend(pad.map(|p| *p));
-            call("LPAD", args)
-        }
-        TypedFunction::Rpad { expr, length, pad } => {
-            let mut args = vec![*expr, *length];
-            args.extend(pad.map(|p| *p));
-            call("RPAD", args)
-        }
-        other => Expr::TypedFunction {
-            func: other,
-            filter,
-            over,
-        },
-    }
-}
-
 /// Rewrite `FILTER (WHERE p)` into the portable `CASE` spelling.
 ///
 /// A filtered aggregate keeps the rows the predicate keeps. Written as `CASE`
@@ -984,17 +934,6 @@ fn expr(e: Expr, to: Dialect) -> Result<Expr, String> {
         }
         other => other,
     });
-    // `sqlglot`'s `transform_quotes` descends a `TypedFunction` twice, once
-    // through `transform_children` and again through the closure it passes in, so
-    // its cost doubles per level: 16 nested `REPLACE`s take 13 ms, 22 take 800 ms,
-    // and a real report — `normalize_name`, which is 52 `replaceAll`s — never
-    // finishes. The *same* call as a plain `Expr::Function` is constant: 24 nested
-    // `REPLACE`s take 21 µs. `TypedFunction` carries no information the generator
-    // does not already spell the same way (`Replace { .. }` prints `REPLACE(a, b,
-    // c)`), so it is lowered to a plain call before the transform runs. That is
-    // this file's own spelling of the operation, not sqlglot's, so the target's
-    // function mapping still applies to it.
-    let e = crate::stage::transform_deep(e, &|e| untyped(e, to));
     let mut sel = empty();
     sel.columns = vec![SelectItem::Expr {
         expr: e.clone(),

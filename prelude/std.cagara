@@ -274,13 +274,18 @@ log2 : expr ?r float -> expr ?r float = sql "CAGARA_LOG2($1)"
 
 --- `logBase base x`: the logarithm of `x` to `base`.
 ---
---- Written as `ln x / ln base` rather than as the two-argument `LOG(base, x)`, which
---- every engine *runs* the same way — measured on DuckDB, SQLite, MariaDB and Trino —
---- but which `sqlglot-rust` does not *generate* the same way: a template
---- `LOG($1, $2)` comes back out as `LOG(x, base)`, so `logBase 2.0 8.0` lowered to
---- `LOG(8.0, 2.0)` and answered `0.333` instead of `3`. The division has no such
---- ambiguity and is exact on all four.
-logBase : expr ?r float -> expr ?r float -> expr ?r float = base => x => ln x / ln base
+--- The two-argument `LOG`, which every target here has: measured on SQLite 3.54,
+--- DuckDB, MariaDB and Trino, and written by `sqlglot-rust` 0.11.3 with the arguments
+--- in the order each target reads them — `LOG(base, x)` on those four, and
+--- `LOG(x, base)` on T-SQL and BigQuery, whose two-argument form is value-first.
+---
+--- It used to be `ln x / ln base`, because the generator used to swap the arguments
+--- and `logBase 2.0 8.0` answered `0.333` instead of `3`. That is fixed upstream, and
+--- the division is worth dropping: it makes a query with a constant base do two
+--- logarithms and a division at run time, and `ln 0` is an error on some engines
+--- where `LOG(b, 0)` is one everywhere rather than a domain error the engines disagree
+--- about.
+logBase : expr ?r float -> expr ?r float -> expr ?r float = sql "LOG($1, $2)"
 
 --- Cube root. `CBRT` exists on DuckDB, Trino and MariaDB but not on SQLite, so this
 --- is `exp(ln|x| / 3)` with the sign put back, which is what

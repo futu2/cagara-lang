@@ -110,7 +110,7 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
         return parse_or_format(&upper, &args, f).map(atomic);
     }
     let lowered = if over.is_none() {
-        intrinsic(&upper, &args, f)
+        intrinsic(&upper, &args, f, to)
     } else {
         // An intrinsic is a scalar date/string function; a windowed call is a
         // different mistake from an unknown name or a wrong arity, so it gets
@@ -733,7 +733,7 @@ fn glob(subject: Expr, pattern: Expr) -> Expr {
     func("GLOB", vec![pat, subject])
 }
 
-fn intrinsic(name: &str, a: &[Expr], f: Fam) -> Option<Expr> {
+fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
     let lit = |i: usize| match a.get(i) {
         Some(Expr::StringLiteral(s)) => Some(s.to_ascii_uppercase()),
         _ => None,
@@ -1022,17 +1022,29 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam) -> Option<Expr> {
             // the only list a query can subscript is usually an aggregate's result,
             // emitting the unwrapped form would be SQL that runs nowhere.
             Fam::Duck => func("list_extract", vec![a[0].clone(), a[1].clone()]),
-            // PostgreSQL *does* have the subscript and `list` here is a real array
-            // type; the only obstacle was codegen. `sqlglot-rust` writes `expr[i]`
-            // directly, and `ARRAY_AGG(id)[2]` is a syntax error there — the aggregate
-            // has to be parenthesised first, `(ARRAY_AGG(id))[2]`. `Expr::Nested` is
-            // that parenthesis, so the subscript is built around it. Measured on
-            // PGlite: the wrapped form answers `20`, and the unwrapped one does not
-            // parse.
-            Fam::Ansi => Expr::ArrayIndex {
-                expr: Box::new(Expr::Nested(Box::new(atomic(a[0].clone())))),
-                index: Box::new(atomic(a[1].clone())),
-            },
+            // The standard says `array_agg(id)[2]` — a subscript applies to the whole
+            // expression — and most targets read it that way. PostgreSQL and Redshift
+            // do not: there `ARRAY_AGG(id)[2]` is `syntax error at or near "["`, and
+            // the aggregate has to be parenthesised first, `(ARRAY_AGG(id))[2]`.
+            // `Expr::Nested` is that parenthesis. Measured on PGlite: the wrapped form
+            // answers `20`, and the unwrapped one does not parse.
+            //
+            // The wrap is per *dialect*, not per family: `fam` folds ANSI, PostgreSQL,
+            // Oracle, Redshift and Snowflake into `Fam::Ansi`, and only two of those
+            // need a parenthesis the other three do not. Writing one everywhere is
+            // harmless but redundant SQL, so the two that need it are named.
+            Fam::Ansi => {
+                let needs_parens = matches!(to, Dialect::Postgres | Dialect::Redshift);
+                let subject = atomic(a[0].clone());
+                Expr::ArrayIndex {
+                    expr: Box::new(if needs_parens {
+                        Expr::Nested(Box::new(subject))
+                    } else {
+                        subject
+                    }),
+                    index: Box::new(atomic(a[1].clone())),
+                }
+            }
             // A target with no array type never reaches here: `list_refusal` refuses
             // the whole query first, with a message naming what needs an array. Listed
             // so the match is exhaustive rather than falling into a catch-all that

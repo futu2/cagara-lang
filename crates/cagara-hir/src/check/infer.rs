@@ -1029,7 +1029,7 @@ impl<'w> Checker<'w> {
                     "merge" => {
                         let l = self.conv_with_kind(&args[0], phase, names, Kind::Row)?;
                         let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
-                        Ok(Ty::Merge(Box::new(l), Box::new(r)))
+                        Ok(merge_rows(l, r))
                     }
                     // `removeKey ?k ?r` — drop the column named by the label `k`
                     // from row `r`. The label is a type (a `symbol ?k` variable
@@ -3397,13 +3397,7 @@ impl<'w> Checker<'w> {
                 let (r, a) = (self.fresh_row(), self.fresh());
                 let xs = expr(con("row"), r.clone(), list(a.clone()));
                 let extra = row(vec![("value".to_string(), a)], Ty::Empty);
-                fun(
-                    xs,
-                    fun(
-                        query(r.clone()),
-                        query(Ty::Merge(Box::new(r), Box::new(extra))),
-                    ),
-                )
+                fun(xs, fun(query(r.clone()), query(merge_rows(r, extra))))
             }
             Lift => {
                 // `(expr ?r a -> expr ?r b) -> expr ?r (maybe a) -> expr ?r (maybe b)`

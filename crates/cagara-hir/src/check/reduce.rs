@@ -87,15 +87,22 @@ pub(crate) fn reduce_merge(left: &Ty, right: &Ty) -> Option<Ty> {
         _ => return None,
     };
 
-    // Both tails must be Empty for a closed merge
-    if !matches!(left_tail, Ty::Empty) || !matches!(right_tail, Ty::Empty) {
-        return None;
-    }
+    // The fields overlay; the tails merge. `merge {a:int | r} {b:string | s}`
+    // is `{a:int, b:string | merge r s}` — computing the known part is what
+    // makes this a function on maps rather than a type former that waits for
+    // every operand to close.
+    //
+    // A tail that is `Empty` on both sides is the closed case and stays as it
+    // was. Otherwise the tails are merged, which recurses until one of them is a
+    // variable; that variable is what the result is left open by.
+    let tail = match (&left_tail, &right_tail) {
+        (Ty::Empty, Ty::Empty) => Ty::Empty,
+        (Ty::Empty, r) => r.clone(),
+        (l, Ty::Empty) => l.clone(),
+        (l, r) => reduce_merge(l, r)?,
+    };
 
-    Some(Ty::Row(
-        overlay(left_fields, right_fields),
-        Box::new(Ty::Empty),
-    ))
+    Some(Ty::Row(overlay(left_fields, right_fields), Box::new(tail)))
 }
 
 /// Overlay `right` on `left`: the left keeps its positions, a collision takes

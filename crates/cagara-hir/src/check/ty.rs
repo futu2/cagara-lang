@@ -321,6 +321,24 @@ pub(crate) fn strip_expr(t: &Ty) -> Option<Ty> {
     }
 }
 
+/// `merge l r` — the union of two rows, reduced when it can be.
+///
+/// A row is a map: `merge` is its union, with the right row winning on a name
+/// collision. Written as a **smart constructor** so a merge of two known rows is
+/// the row itself rather than a `Merge` node waiting to be reduced — the row
+/// operations are functions on maps, not type formers that happen to be lazy.
+///
+/// It stays a `Merge` node in exactly one case: an operand is still open (`?r`
+/// from a signature, or a rigid variable). There is no row to compute then, and
+/// the node records what to compute once the operand closes. `step_merge` is what
+/// completes it, and it calls this same function.
+pub(crate) fn merge_rows(l: Ty, r: Ty) -> Ty {
+    match crate::check::reduce::reduce_merge(&l, &r) {
+        Some(merged) => merged,
+        None => Ty::Merge(Box::new(l), Box::new(r)),
+    }
+}
+
 /// The type of a projection/update record argument.
 ///
 /// Surface signatures spell this as `expr ?r (row ?s)` (or

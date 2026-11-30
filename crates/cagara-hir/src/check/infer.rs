@@ -1597,6 +1597,9 @@ impl<'w> Checker<'w> {
                 Box::new(self.inst(&km, map, gens)),
                 Box::new(self.inst(&row, map, gens)),
             ),
+            Ty::Stuck(op, args) => {
+                Ty::Stuck(op, args.iter().map(|a| self.inst(a, map, gens)).collect())
+            }
             Ty::Merge(left, right) => Ty::Merge(
                 Box::new(self.inst(&left, map, gens)),
                 Box::new(self.inst(&right, map, gens)),
@@ -1699,6 +1702,9 @@ impl<'w> Checker<'w> {
                 Box::new(self.gen(&km, map, gens)),
                 Box::new(self.gen(&row, map, gens)),
             ),
+            Ty::Stuck(op, args) => {
+                Ty::Stuck(op, args.iter().map(|a| self.gen(a, map, gens)).collect())
+            }
             Ty::Merge(left, right) => Ty::Merge(
                 Box::new(self.gen(&left, map, gens)),
                 Box::new(self.gen(&right, map, gens)),
@@ -4520,8 +4526,21 @@ impl<'w> Checker<'w> {
         // type. Bind those row operands from the actual inputs before
         // comparing the computed output, so fields discovered by the
         // predicate (`.<id`) cannot leave the public merge open.
-        let public_merge = matches!(self.resolve(out), Ty::Merge(..));
-        if let Ty::Merge(al, ar) = self.resolve(out) {
+        // The operands have to be read from either spelling: `Merge` is the
+        // term the reducer has not applied, and `Stuck(Merge, ..)` is the same
+        // thing once `merge_rows` records it as neutral. Both mean "a merge of
+        // these two rows", so both bind the same way.
+        let merge_parts = |t: &Ty| -> Option<(Ty, Ty)> {
+            match t {
+                Ty::Merge(a, b) => Some(((**a).clone(), (**b).clone())),
+                Ty::Stuck(crate::check::ty::RowOp::Merge, args) if args.len() == 2 => {
+                    Some((args[0].clone(), args[1].clone()))
+                }
+                _ => None,
+            }
+        };
+        let public_merge = merge_parts(&self.resolve(out)).is_some();
+        if let Some((al, ar)) = merge_parts(&self.resolve(out)) {
             let bind_input = |this: &mut Self, input: &Ty, schema: &Ty| {
                 match this.resolve(schema) {
                     // Outer-join signatures wrap the missing side in
@@ -4540,7 +4559,7 @@ impl<'w> Checker<'w> {
             // projections from seeing an open `merge` term. The
             // public type is right-biased; the SQL join retains
             // its established left-column collision behavior.
-            let Ty::Merge(al, ar) = self.resolve(out) else {
+            let Some((al, ar)) = merge_parts(&self.resolve(out)) else {
                 unreachable!("join output changed while resolving its merge");
             };
             let (alf, alt) = self.flatten(&al);

@@ -73,6 +73,15 @@ impl Row {
             Ty::Merge(left, right) => {
                 Row::Merge(Box::new(Row::of_ty(left)), Box::new(Row::of_ty(right)))
             }
+            // A stuck operation is read through its operands, exactly like the
+            // unreduced form it replaced: `merge` overlays, `mapValue` wraps, and
+            // `removeKey` drops. Leaving any of them as `Row::Tail` would read a
+            // row that is only waiting as one that is unknown, which is how a
+            // column that the operation will produce goes missing.
+            Ty::Stuck(crate::check::ty::RowOp::Merge, args) if args.len() == 2 => Row::Merge(
+                Box::new(Row::of_ty(&args[0])),
+                Box::new(Row::of_ty(&args[1])),
+            ),
             Ty::MapValue(label, row) => {
                 Row::MapValues((**label).clone(), Box::new(Row::of_ty(row)))
             }

@@ -136,6 +136,19 @@ impl Printer {
                 let s = format!("{} -> {}", self.ty(a, 1), self.ty(b, 0));
                 paren(s, prec >= 1)
             }
+            // A stuck row operation prints as the function applied to its
+            // operands, so a type the compiler shows names the operation the
+            // reader wrote rather than a state they cannot see.
+            Ty::Stuck(op, args) => {
+                let mut s = match op {
+                    crate::check::ty::RowOp::Merge => "merge".to_string(),
+                };
+                for a in args {
+                    s.push(' ');
+                    s.push_str(&self.ty(a, 2));
+                }
+                paren(s, prec >= 2)
+            }
             Ty::Con("expr", a) => {
                 let inner = format!("expr {} {}", self.ty(&a[1], 2), self.ty(&a[2], 2));
                 match &a[0] {

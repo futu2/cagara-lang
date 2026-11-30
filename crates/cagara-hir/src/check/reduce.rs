@@ -72,6 +72,17 @@ pub(crate) fn reduce_mapkey(km: &Ty, row: &Ty) -> Option<Ty> {
 /// Implements the rule: merge old new = old fields with collisions replaced by
 /// new, plus new fields not in old (appended at end).
 pub(crate) fn reduce_merge(left: &Ty, right: &Ty) -> Option<Ty> {
+    // A nested neutral term has to be reduced first, or `merge (merge a b) c`
+    // is treated as an unknown operand even when `a` and `b` are known rows.
+    // The recursion is on subterms strictly smaller than the input, so it
+    // terminates; a term that stays stuck returns `None` as before.
+    if let Some(reduced) = reduce_inner(left) {
+        return reduce_merge(&reduced, right);
+    }
+    if let Some(reduced) = reduce_inner(right) {
+        return reduce_merge(left, &reduced);
+    }
+
     // Extract fields from both sides
     let (left_fields, left_tail) = match left {
         Ty::Empty => (vec![], Ty::Empty),
@@ -103,6 +114,20 @@ pub(crate) fn reduce_merge(left: &Ty, right: &Ty) -> Option<Ty> {
     };
 
     Some(Ty::Row(overlay(left_fields, right_fields), Box::new(tail)))
+}
+
+/// Reduce a stuck row operation at the top of `t`, if its operands allow it.
+///
+/// Only `merge` has a reducer that is a function of the operands alone; the
+/// others are reduced by the constraints that own their wrapper values.
+fn reduce_inner(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::Stuck(crate::check::ty::RowOp::Merge, args) if args.len() == 2 => {
+            reduce_merge(&args[0], &args[1])
+        }
+        Ty::Merge(a, b) => reduce_merge(a, b),
+        _ => None,
+    }
 }
 
 /// Overlay `right` on `left`: the left keeps its positions, a collision takes
@@ -214,6 +239,10 @@ pub(crate) fn kind_of(t: &Ty, vars: &[VarInfo]) -> Kind {
         Ty::Fun(_, _) => Kind::Type,
         Ty::Row(_, _) => Kind::Row,
         Ty::Empty => Kind::Row,
+        // A stuck row operation is a row: `merge`/`mapValue`/`removeKey` all
+        // produce rows, and a term waiting to reduce does not change its result's
+        // kind.
+        Ty::Stuck(..) => Kind::Row,
         Ty::MapKey(_, _) => Kind::Row,
         Ty::Merge(_, _) => Kind::Row,
         Ty::MapValue(_, _) => Kind::Row,

@@ -55,6 +55,17 @@ pub(crate) enum Ty {
     /// The affix of a prefix/suffix mapper: a `Con` head plus the literal
     /// string, since `Con` names are static and an affix is not.
     KeyAffix(&'static str, String),
+    /// A type-level row operation that is **stuck** on an open operand.
+    ///
+    /// `merge ?r ?s` cannot compute while both sides are variables, so the term
+    /// waits; it reduces once an operand has fields. That is what a normalizer
+    /// calls a neutral term, and it is one variant rather than one per operation
+    /// because `merge`, `mapValue` and `removeKey` all wait for the same reason.
+    ///
+    /// The functions are closed and first-order: there is no `type` declaration
+    /// and `CONS` is a static table, so a user cannot introduce one that this
+    /// would have to interpret.
+    Stuck(RowOp, Vec<Ty>),
     /// Merge two rows: right-wins on collision, keeps old field positions,
     /// appends labels that occur only in the right row.
     Merge(Box<Ty>, Box<Ty>),
@@ -73,6 +84,34 @@ pub(crate) enum Ty {
     /// unifies only with the identical literal, so `symbol ?k` is an ordinary
     /// `Type` variable that the call site binds to `Sym("k")`.
     Sym(String),
+}
+
+/// The type-level functions whose result is a row, and which can therefore get
+/// stuck on an operand that is still a variable.
+///
+/// One tag per function rather than one `Ty` variant per function. The rows these
+/// operate on are maps, so each is a function on a map; a function applied to an
+/// unknown is a *neutral term*, and a neutral term is one shape whatever the
+/// function was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RowOp {
+    /// `merge a b` — union of two rows, right wins on a name collision.
+    ///
+    /// The only operation carried so far. `mapValue` and `removeKey` are the
+    /// other two that wait on an open operand, and they reduce through the
+    /// constraints that own their wrapper values (`step_map_value`) rather than
+    /// here; when one of them needs a neutral term it is a variant of this enum
+    /// and nothing else about the shape changes.
+    Merge,
+}
+
+/// A type-level row operation that could not be reduced because an operand is
+/// still a variable — a neutral term.
+///
+/// `args` are the operands in source order. The function `op` names is applied by
+/// `Checker::whnf`, which reduces the term once enough of `args` is known.
+pub(crate) fn stuck(op: RowOp, args: Vec<Ty>) -> Ty {
+    Ty::Stuck(op, args)
 }
 
 /// Key mapping witnesses: closed, first-order transformations on field names.
@@ -335,7 +374,9 @@ pub(crate) fn strip_expr(t: &Ty) -> Option<Ty> {
 pub(crate) fn merge_rows(l: Ty, r: Ty) -> Ty {
     match crate::check::reduce::reduce_merge(&l, &r) {
         Some(merged) => merged,
-        None => Ty::Merge(Box::new(l), Box::new(r)),
+        // Stuck: one operand is still a variable. The neutral term records the
+        // function and its operands; `whnf` applies it once they are known.
+        None => stuck(RowOp::Merge, vec![l, r]),
     }
 }
 
@@ -521,9 +562,13 @@ pub(crate) fn ty_to_scalar(t: &Ty) -> ScalarType {
     match t {
         // A variable that reaches here was never solved. "Unknown" is the
         // honest answer: the rest of the definition is already reported.
-        Ty::Var(_) | Ty::Rigid(..) | Ty::Gen(_) | Ty::Sym(_) | Ty::Nat(_) | Ty::Poly(..) => {
-            ScalarType::Unknown
-        }
+        Ty::Var(_)
+        | Ty::Rigid(..)
+        | Ty::Gen(_)
+        | Ty::Sym(_)
+        | Ty::Nat(_)
+        | Ty::Poly(..)
+        | Ty::Stuck(..) => ScalarType::Unknown,
         Ty::Con(name, args) => match (*name, args.len()) {
             ("int", 0) => ScalarType::Int,
             ("float", 0) => ScalarType::Float,
@@ -564,8 +609,13 @@ pub(crate) fn ty_fields(t: &Ty) -> Vec<(String, ScalarType)> {
             .map(|(n, t)| (n.clone(), ty_to_scalar(t)))
             .collect(),
         Ty::Con("query", args) if args.len() == 1 => ty_fields(&args[0]),
-        // The merge rule is the reducer's, at the closed level.
+        // The merge rule is the reducer's, at the closed level. A stuck merge has
+        // the same answer: the columns it will produce are the overlay of its
+        // operands' columns whether or not the operation has been applied yet.
         Ty::Merge(a, b) => overlay(ty_fields(a), ty_fields(b)),
+        Ty::Stuck(RowOp::Merge, args) if args.len() == 2 => {
+            overlay(ty_fields(&args[0]), ty_fields(&args[1]))
+        }
         // A wrapper is a label: a `Sym` names one, and an open label is not
         // known yet, so the columns are the input's until it is. The wrapping
         // itself is the mapper's own rule, at the closed level.
@@ -616,6 +666,9 @@ pub enum SchemeView {
 /// Classify a scheme's type. See [`SchemeView`].
 pub(crate) fn scheme_view(t: &Ty) -> SchemeView {
     match t {
+        // A stuck row operation has no shape until it reduces, and it is not a
+        // committed type yet either: `Open` is what says "not known here".
+        Ty::Stuck(..) => SchemeView::Open,
         Ty::Con("query", args) if args.len() == 1 => SchemeView::Query {
             fields: closed_fields(&args[0]),
         },

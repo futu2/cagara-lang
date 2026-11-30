@@ -286,6 +286,19 @@ impl<'w> Checker<'w> {
 
     pub(crate) fn fingerprint_into(&self, t: &Ty, out: &mut String) {
         match self.resolve(t) {
+            // A stuck operation fingerprints as its function plus its operands,
+            // so two terms that wait on different operations are not conflated by
+            // the cache.
+            Ty::Stuck(op, args) => {
+                out.push_str(match op {
+                    crate::check::ty::RowOp::Merge => "stuck(merge",
+                });
+                for a in args {
+                    out.push(' ');
+                    self.fingerprint_into(&a, out);
+                }
+                out.push(')');
+            }
             Ty::Sym(s) => {
                 out.push_str("sym(");
                 out.push_str(&format!("{s:?}"));

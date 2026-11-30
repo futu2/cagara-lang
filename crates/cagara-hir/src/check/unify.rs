@@ -72,9 +72,17 @@ impl<'w> Checker<'w> {
                 Some(reduced) => self.whnf(&reduced),
                 None => t.clone(),
             },
-            // `mapValue` needs the wrapper's `ValueMap`, not a `Ty`, so it
-            // reduces at the constraint that owns it (`step_map_value`) rather
-            // than here; `removeKey` has no reducer yet. Both stay neutral.
+            // A neutral term: try the function it names. `mapValue` needs the
+            // wrapper's `ValueMap` rather than a `Ty`, so it reduces at the
+            // constraint that owns it (`step_map_value`); `removeKey` has no
+            // reducer yet. Both come back unchanged.
+            Ty::Stuck(RowOp::Merge, args) if args.len() == 2 => {
+                match crate::check::reduce::reduce_merge(&args[0], &args[1]) {
+                    Some(reduced) => self.whnf(&reduced),
+                    None => t.clone(),
+                }
+            }
+            Ty::Stuck(..) => t.clone(),
             _ => t.clone(),
         }
     }
@@ -205,6 +213,20 @@ impl<'w> Checker<'w> {
                     Some(reduced) => self.zonk(&reduced),
                     None => Ty::MapKey(Box::new(km), Box::new(row)),
                 }
+            }
+            // A neutral term: zonk its operands and reduce if they are now
+            // known. Two neutral terms unify when they are the same function
+            // applied to unifiable operands — that is the ordinary structural
+            // rule, and it is what makes `merge ?r ?s` in a signature match the
+            // `merge ?a ?b` a use site produces.
+            Ty::Stuck(op, args) => {
+                let args: Vec<Ty> = args.iter().map(|a| self.zonk(a)).collect();
+                if op == RowOp::Merge && args.len() == 2 {
+                    if let Some(reduced) = reduce_merge(&args[0], &args[1]) {
+                        return self.zonk(&reduced);
+                    }
+                }
+                Ty::Stuck(op, args)
             }
             Ty::Merge(left, right) => {
                 let left = self.zonk(&left);
@@ -621,6 +643,7 @@ impl<'w> Checker<'w> {
             // recurse until the depth bound. It is also the honest reading —
             // `removeKey ?k ?r` is equal to `removeKey ?k' r'` exactly when the
             // labels and the rows are.
+            // The stuck spellings, structurally identical to the formers above.
             (Ty::RemoveKey(ka, ra), Ty::RemoveKey(kb, rb)) => {
                 let (ka, ra, kb, rb) = (ka.clone(), ra.clone(), kb.clone(), rb.clone());
                 self.unify(&ka, &kb)?;
@@ -630,14 +653,42 @@ impl<'w> Checker<'w> {
             // an unreduced term is compared through its flattened row, so it
             // waits until its inner row is known instead of being read as final.
             (Ty::RemoveKey(..), _) | (_, Ty::RemoveKey(..)) => self.unify_rows(&a, &e),
+            // A row compared with any row former — including a stuck one — goes
+            // through the flattening rule: an unreduced term is read through its
+            // fields, so it waits until its operands are known instead of being
+            // treated as a distinct type. `Stuck(..)` has to be here explicitly:
+            // without it a stuck merge and the row it should equal print the same
+            // and fail to unify.
             (
                 Ty::Row(..),
-                Ty::Row(..) | Ty::Empty | Ty::Rigid(..) | Ty::Merge(..) | Ty::MapValue(..),
+                Ty::Row(..)
+                | Ty::Empty
+                | Ty::Rigid(..)
+                | Ty::Merge(..)
+                | Ty::MapValue(..)
+                | Ty::Stuck(..),
             )
-            | (Ty::Empty | Ty::Rigid(..) | Ty::Merge(..) | Ty::MapValue(..), Ty::Row(..))
-            | (Ty::Merge(..), Ty::Empty | Ty::Rigid(..) | Ty::MapValue(..))
-            | (Ty::MapValue(..), Ty::Merge(..) | Ty::Empty | Ty::Rigid(..)) => {
+            | (
+                Ty::Empty | Ty::Rigid(..) | Ty::Merge(..) | Ty::MapValue(..) | Ty::Stuck(..),
+                Ty::Row(..),
+            )
+            | (Ty::Merge(..), Ty::Empty | Ty::Rigid(..) | Ty::MapValue(..) | Ty::Stuck(..))
+            | (Ty::MapValue(..), Ty::Merge(..) | Ty::Empty | Ty::Rigid(..) | Ty::Stuck(..))
+            | (Ty::Stuck(..), Ty::Empty | Ty::Rigid(..) | Ty::Merge(..) | Ty::MapValue(..))
+            | (Ty::Empty | Ty::Rigid(..), Ty::Stuck(..) | Ty::Merge(..) | Ty::MapValue(..)) => {
                 self.unify_rows(&a, &e)
+            }
+            // Two neutral terms unify when they name the same function and their
+            // operands unify. This is the structural rule, and without it
+            // `merge ?r ?s` in a signature never matches the `merge ?a ?b` a use
+            // site builds — the two print identically and fail to unify, which is
+            // the worst kind of error message.
+            (Ty::Stuck(o1, a1), Ty::Stuck(o2, a2)) if o1 == o2 && a1.len() == a2.len() => {
+                let (a1, a2) = (a1.clone(), a2.clone());
+                for (p, q) in a1.iter().zip(a2.iter()) {
+                    self.unify(p, q)?;
+                }
+                Ok(())
             }
             (Ty::Con(x, xs), Ty::Con(y, ys)) if x == y && xs.len() == ys.len() => {
                 for (p, q) in xs.clone().iter().zip(ys.clone().iter()) {

@@ -2961,13 +2961,18 @@ impl<'w> Checker<'w> {
                 Ok(())
             }
             // Integer literals widen to the wider numeric types, and string
-            // literals to the two temporal ones. `decimal` belongs with `float`:
-            // an int is *exactly* representable as a decimal, so accepting
-            // `2` where `decimal 18 2` is expected is the same concession as
-            // accepting it where `float` is, and leaving it out made the two
-            // numeric types disagree for no reason a reader could see —
-            // `.a > 2` worked on a `float` column and was rejected one line later
-            // on a `decimal` one.
+            // literals to the two temporal ones. An integer is *exactly*
+            // representable as a `float` and as a `decimal`, so accepting `2`
+            // where either is expected is the same concession — leaving
+            // `decimal` out made the two numeric types disagree for no reason a
+            // reader could see (`.a > 2` worked on a `float` column and was
+            // rejected one line later on a `decimal` one).
+            //
+            // `float` does **not** widen to `decimal`, and that is deliberate: a
+            // binary float is not exactly representable in a base-10 type with a
+            // fixed scale, so the conversion is `toDecimal`, where the author
+            // states the precision and scale. This function lifts *literals*; it
+            // is not a general type conversion.
             Ty::Con(t, args)
                 if args.is_empty()
                     && matches!((s, t), ("int", "float") | ("string", "date" | "timestamp")) =>

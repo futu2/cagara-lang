@@ -206,8 +206,12 @@ s ∈ {int,float,string,bool,date,timestamp}
 Γ ⊢ e : s    ⟹    Γ ⊢ e : expr g r s
 ```
 
-注意**没有反向规则**（`expr` 不能降为标量），也**没有 `decimal` 的规则** ——
-`decimal p s` 不在 `SCALARS` 里。
+注意**没有反向规则**（`expr` 不能降为标量）——除了 V2 §15 的规则 6，它适用于
+**行自由**的表达式。
+
+`decimal p s` 不在 `SCALARS` 里。第 9 轮查证：这是**设计一致**而非缺口 —
+`lift` 只提升**字面量**，而 `float → decimal` 可能丢精度，所以要求显式
+`toDecimal 18 2 x`。真正不对的只是 `lift` 的注释措辞，已改。见 V2 §15.7-15.8。
 
 ---
 

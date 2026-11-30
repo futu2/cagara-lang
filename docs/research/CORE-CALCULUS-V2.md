@@ -1057,21 +1057,52 @@ matches!((s, t), ("int", "float" | "decimal") | ("string", "date" | "timestamp")
 
 **这是审计清单里第一个既真实又局部的不一致。**
 
-### 15.7 为什么本文件不修它
+### 15.7 这是**设计一致**，只是注释措辞不准
 
-补 `float → decimal` 会**放宽类型**，改变程序的接受范围：
+进一步检查后，这个缺口不是缺陷：
 
-- 现在被拒绝的程序会通过
-- 依赖该拒绝的测试会失败
-- 更重要的是：`float` 的精度与 `decimal 18 2` 的精度不同，
-  隐式转换可能掩盖精度损失
+**`toDecimal` 明确支持 `float`**（`std.cagara:366`）：
 
-**论文应先决定语义**：`float → decimal` 是精确转换还是可能丢失精度的转换？
-若是后者，`lift` 就不该做，而应要求显式 `toDecimal`。这与 `int → decimal`
-不同（整数精确可表示）。
+```cagara-fragment
+toDecimal : expr ?r int -> expr ?r int -> expr ?r float -> expr ?r (decimal ?p ?s)
+```
 
-**所以这一条的正确产出是「提出问题并说明取舍」，不是「改代码」。**
-下一轮若要动，应当：先写 `float → decimal` 的精度语义，再决定是否加。
+实测：
+
+```cagara-fragment
+q : expr ?r (decimal 18 2) = 1.5                    -- 失败
+q : expr ?r (decimal 18 2) = toDecimal 18 2 1.5     -- 通过
+```
+
+所以 `float → decimal` 是**允许的，但必须显式**。这是正确的设计：
+
+| 转换 | 隐式 (`lift`) | 显式 (`toDecimal`) | 理由 |
+|---|---|---|---|
+| `int → decimal` | ✅ | ✅ | 整数**精确**可表示为小数 |
+| `float → decimal` | ❌ | ✅ | 浮点转小数**可能丢精度** |
+
+`lift` 是**字面量**的隐式提升（`infer.rs:2812`，三个调用点都只处理字面量），
+它只容忍精确的转换。要求 `float` 写 `toDecimal` 强迫作者面对精度。
+
+### 15.8 唯一要改的是注释
+
+`lift` 的注释说：
+
+> `decimal` belongs with `float`: an int is *exactly* representable as a decimal,
+> so accepting `2` where `decimal 18 2` is expected is the same concession as
+> accepting it where `float` is
+
+**这句话本身没说完**：它解释了为什么 `int → decimal` 可以，但没有说明
+`float → decimal` 为什么不可以。读代码的人会以为漏了。
+
+**正确表述**：
+
+> `int` widens to `float` and to `decimal` because an integer is exactly
+> representable in both. `float` does **not** widen to `decimal`: a binary float
+> is not exactly representable in a base-10 type with fixed scale, so that
+> conversion is `toDecimal`, where the author states the precision and scale.
+
+这是本轮唯一值得动的实现改动——**改注释，不改行为**。
 
 ---
 

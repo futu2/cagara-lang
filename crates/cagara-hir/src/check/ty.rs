@@ -288,6 +288,39 @@ pub(crate) fn expr(p: Ty, r: Ty, a: Ty) -> Ty {
     Ty::Con("expr", vec![p, r, a])
 }
 
+/// Strip the `expr` wrapper from one field's type, which is what a projection's
+/// output row holds for that field.
+///
+/// `fields` and `output` are the same information: `output` is `fields` with
+/// `expr g r _` removed from every field, so
+///
+/// ```text
+/// fields = { a = expr {x, y} int, b = expr {x, y} float }
+/// output = { a = int,              b = float }
+/// ```
+///
+/// A field is `expr` when it reads a column, and a plain scalar when it is a
+/// literal (`select { n = 1 }`) or a list literal — those carry no row, so
+/// stripping is the identity. Anything else is not a valid projection field and
+/// `step_project` reports it; this returns `None` so the caller keeps the
+/// message rather than inventing a type here.
+///
+/// **Test-only.** `step_project` performs the same step inline, inside the
+/// loop where it also builds the error messages and suggestions, so it cannot
+/// call this without losing them. The function exists to state the invariant in
+/// one place and to check it, not to be the implementation.
+#[cfg(test)]
+pub(crate) fn strip_expr(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::Con("expr", a) if a.len() == 3 => Some(a[2].clone()),
+        Ty::Con("list", _) => Some(t.clone()),
+        Ty::Con(s, args) if args.is_empty() && crate::check::reduce::SCALARS.contains(s) => {
+            Some(t.clone())
+        }
+        _ => None,
+    }
+}
+
 /// The type of a projection/update record argument.
 ///
 /// Surface signatures spell this as `expr ?r (row ?s)` (or
@@ -1280,5 +1313,33 @@ pub(crate) fn decode(origin: u32) -> (u32, usize) {
         ((origin & !(1 << 31)) >> 8, (origin & 0xff) as usize)
     } else {
         (origin, 0)
+    }
+}
+
+#[cfg(test)]
+mod strip_expr_tests {
+    use super::*;
+
+    #[test]
+    fn stripping_removes_the_expr_wrapper_and_nothing_else() {
+        // `select { a = .x }`: the field is an expression over a row, and the
+        // output row holds its value type.
+        assert_eq!(
+            strip_expr(&expr(
+                con("row"),
+                row(vec![("x".into(), con("int"))], Ty::Empty),
+                con("int")
+            )),
+            Some(con("int"))
+        );
+        // `select { n = 1 }`: a literal field carries no row, so stripping is
+        // the identity. The projection keeps it as a scalar.
+        assert_eq!(strip_expr(&con("int")), Some(con("int")));
+        // `select { xs = [1, 2] }` likewise.
+        assert_eq!(strip_expr(&list(con("int"))), Some(list(con("int"))));
+        // Anything else is not a projection field; `step_project` reports it and
+        // this returns `None` so no type is invented here.
+        assert_eq!(strip_expr(&con("query")), None);
+        assert_eq!(strip_expr(&Ty::Empty), None);
     }
 }

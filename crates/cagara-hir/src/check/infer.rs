@@ -3631,7 +3631,17 @@ impl<'w> Checker<'w> {
                 // type of an aggregate whose argument is one row expression —
                 // every aggregate here is one.
                 let (r, a) = (self.fresh_row(), self.fresh());
-                let agg = Ty::Con("agg", vec![expr(con("row"), r.clone(), a.clone())]);
+                // One representation for an aggregate expression: the phase is
+                // `expr`'s first slot, never an outer head. `conv` already builds
+                // it that way for a signature written `agg (expr ?r ?a)`, so
+                // building `Ty::Con("agg", [..])` here made one thing two types
+                // depending on whether a user or this function wrote it, and
+                // every reader downstream had to handle both.
+                //
+                // `con("agg")` — zero arguments — is a different thing and stays:
+                // that is the *phase value* itself, the first slot of an `expr`,
+                // not an expression wrapped in an aggregate.
+                let agg = expr(con("agg"), r.clone(), a.clone());
                 match p {
                     Filtered => fun(expr(con("row"), r, con("bool")), fun(agg.clone(), agg)),
                     DistinctAgg => fun(agg.clone(), agg),
@@ -3639,7 +3649,7 @@ impl<'w> Checker<'w> {
                         let w = self.fresh();
                         fun(
                             Ty::Con("winspec", vec![w.clone()]),
-                            fun(agg, Ty::Con("win", vec![expr(con("win"), w, a)])),
+                            fun(agg, expr(con("win"), w, a)),
                         )
                     }
                     _ => unreachable!("dispatched on the three aggregate modifiers"),

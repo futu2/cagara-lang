@@ -600,10 +600,15 @@ pub(crate) fn scheme_view(t: &Ty) -> SchemeView {
 /// template.
 ///
 /// The phase is the **first argument of the `expr` constructor**, not an outer
-/// head: the checker writes `expr(con("agg"), r, a)` (`infer.rs:1658`), which
-/// prints as `agg (expr ?r a)`. Reading it as `Ty::Con("agg", ..)` finds nothing
-/// and silently reports every aggregate as row-phase, which is what an earlier
-/// version of this function did.
+/// head: the checker writes `expr(con("agg"), r, a)`, which prints as
+/// `agg (expr ?r a)`. The match on `args[0]` below is therefore against
+/// `Con("agg", [])` — the *phase value*, zero arguments — and not against an
+/// expression wrapped in an aggregate, which is the form that no longer exists
+/// (see `docs/research/TYPE-SYSTEM-SPEC.md` §2.2).
+///
+/// Both spellings are `Ty::Con("agg", _)`, so a match cannot tell them apart.
+/// That is why this arm stays after the old form was removed: it is what makes
+/// the phase slot readable at all, not a leftover.
 ///
 /// Returns `(phase, value)`. `None` when the result is not an expression at all
 /// (a query, a function returning a function).

@@ -116,6 +116,17 @@ pub(crate) fn reduce_merge(left: &Ty, right: &Ty) -> Option<Ty> {
     Some(Ty::Row(overlay(left_fields, right_fields), Box::new(tail)))
 }
 
+/// `joinOverlay l r` reduced, or `None` when either side is open.
+///
+/// Delegates to the smart constructor, which is the same rule: the row a join
+/// produces and the row `joinOverlay` reduces to must not be two spellings.
+pub(crate) fn reduce_join_overlay(l: &Ty, r: &Ty) -> Option<Ty> {
+    match crate::check::ty::join_overlay(l.clone(), r.clone()) {
+        Ty::Stuck(..) => None,
+        other => Some(other),
+    }
+}
+
 /// Reduce a stuck row operation at the top of `t`, if its operands allow it.
 ///
 /// Only `merge` has a reducer that is a function of the operands alone; the
@@ -294,8 +305,12 @@ pub(crate) const CONS: &[(&str, usize)] = &[
     // `valueLabel ?w` — the witness `mapValue` takes, carried as a label so the
     // operation travels in the type.
     ("valueLabel", 1),
-    // `merge ?r ?s` — the row former for a join's output row.
+    // `merge ?r ?s` — right-biased union, the row former `update` produces.
     ("merge", 2),
+    // `joinOverlay ?l ?r` — the row a join produces: a name both sides have is
+    // renamed in the right operand rather than shadowed. Its own constructor
+    // because which names collide depends on the left, so it is not `merge`.
+    ("joinOverlay", 2),
     // `mapValue ?w r` — the row term for a uniform type wrapper. `w` is the
     // wrapper marker, read at the application like a key.
     ("mapValue", 2),

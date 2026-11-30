@@ -427,7 +427,7 @@ cube : expr ?r (maybe ?a) -> agg (expr ?r (maybe ?a)) = primitive "__cube"
 --- compiler warns, because the right column cannot be read afterwards
 --- (`.<x`/`.>x` name the inputs only inside the predicate): rename it on the
 --- operand (`orders & select { user_id, order_id = .id }`) if you need it.
-innerJoin : query ?s -> expr (join ?r ?s) bool -> query ?r -> query (merge ?r ?s) =
+innerJoin : query ?s -> expr (join ?r ?s) bool -> query ?r -> query (joinOverlay ?r ?s) =
   primitive "__innerJoin"
 
 --- `join` is `innerJoin` under the name SQL uses: `JOIN` and `INNER JOIN` are the
@@ -452,20 +452,21 @@ crossJoin : query ?s -> query ?r -> query (merge ?r ?s) = s => innerJoin s true
 leftJoin : query ?s
     -> expr (join ?r ?s) bool
     -> query ?r
-    -> query (merge ?r (mapValue (AsNullable) ?s)) = primitive "__leftJoin"
+    -> query (joinOverlay ?r (mapValue (AsNullable) ?s)) = primitive "__leftJoin"
 
 --- Right outer join: the mirror of `leftJoin`, with the left side's columns
 --- nullable instead.
 rightJoin : query ?s
     -> expr (join ?r ?s) bool
     -> query ?r
-    -> query (merge (mapValue (AsNullable) ?r) ?s) = primitive "__rightJoin"
+    -> query (joinOverlay (mapValue (AsNullable) ?r) ?s) = primitive "__rightJoin"
 
 --- Full outer join: both sides survive, so both sides' columns become `maybe`.
 fullJoin : query ?s
     -> expr (join ?r ?s) bool
     -> query ?r
-    -> query (merge (mapValue (AsNullable) ?r) (mapValue (AsNullable) ?s)) = primitive "__fullJoin"
+    -> query (joinOverlay (mapValue (AsNullable) ?r) (mapValue (AsNullable) ?s)) =
+  primitive "__fullJoin"
 
 --- Semi join: the left rows that have a match on the right, with the left row
 --- unchanged. `EXISTS` rather than a join, so a right row can never duplicate a

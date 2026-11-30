@@ -96,13 +96,19 @@ pub(crate) enum Ty {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RowOp {
     /// `merge a b` — union of two rows, right wins on a name collision.
-    ///
-    /// The only operation carried so far. `mapValue` and `removeKey` are the
-    /// other two that wait on an open operand, and they reduce through the
-    /// constraints that own their wrapper values (`step_map_value`) rather than
-    /// here; when one of them needs a neutral term it is a variant of this enum
-    /// and nothing else about the shape changes.
     Merge,
+    /// `joinOverlay l r` — union where a name **both** rows have is renamed
+    /// `right_<name>` in the right operand instead of shadowed.
+    ///
+    /// A join keeps both sides reachable, so a shared column cannot be dropped
+    /// and cannot shadow: the left keeps its name and the right is renamed. That
+    /// is a different function from `merge`, not a variant of it — `merge` is the
+    /// right-biased union `update` needs, and a query that used it for a join
+    /// would silently lose a column.
+    ///
+    /// The left operand comes first because the rename *depends on it*: which
+    /// names collide is decided by the left row, so this is not commutative.
+    JoinOverlay,
 }
 
 /// A type-level row operation that could not be reduced because an operand is
@@ -378,6 +384,35 @@ pub(crate) fn merge_rows(l: Ty, r: Ty) -> Ty {
         // function and its operands; `whnf` applies it once they are known.
         None => stuck(RowOp::Merge, vec![l, r]),
     }
+}
+
+/// `joinOverlay l r` — the row a join produces, reduced when both sides are known.
+///
+/// The left keeps its fields under their names, in its own order. A right field
+/// whose name the left already has is renamed `right_<name>` (and again, with
+/// another `right_` prefix, if that is taken too — see `rules::renamed`), then
+/// appended in the right's order.
+///
+/// Stuck when either side is open, for the same reason `merge_rows` is: there is
+/// no row to compute from a variable. The name-collision set depends on the left,
+/// so this is not `merge` and cannot be built from it.
+pub(crate) fn join_overlay(l: Ty, r: Ty) -> Ty {
+    let (lf, lt) = match &l {
+        Ty::Row(fs, t) => (fs.clone(), (**t).clone()),
+        Ty::Empty => (vec![], Ty::Empty),
+        _ => return stuck(RowOp::JoinOverlay, vec![l, r]),
+    };
+    let (rf, rt) = match &r {
+        Ty::Row(fs, t) => (fs.clone(), (**t).clone()),
+        Ty::Empty => (vec![], Ty::Empty),
+        _ => return stuck(RowOp::JoinOverlay, vec![l, r]),
+    };
+    // Both tails have to be closed for the collision set to be final.
+    if !matches!(lt, Ty::Empty) || !matches!(rt, Ty::Empty) {
+        return stuck(RowOp::JoinOverlay, vec![l, r]);
+    }
+    let tail = Ty::Empty;
+    Ty::Row(crate::rules::join_columns(&lf, &rf), Box::new(tail))
 }
 
 /// The type of a projection/update record argument.

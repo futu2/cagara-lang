@@ -82,6 +82,12 @@ impl<'w> Checker<'w> {
                     None => t.clone(),
                 }
             }
+            Ty::Stuck(RowOp::JoinOverlay, args) if args.len() == 2 => {
+                match crate::check::reduce::reduce_join_overlay(&args[0], &args[1]) {
+                    Some(reduced) => self.whnf(&reduced),
+                    None => t.clone(),
+                }
+            }
             Ty::Stuck(..) => t.clone(),
             _ => t.clone(),
         }

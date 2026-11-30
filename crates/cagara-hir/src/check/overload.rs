@@ -292,6 +292,7 @@ impl<'w> Checker<'w> {
             Ty::Stuck(op, args) => {
                 out.push_str(match op {
                     crate::check::ty::RowOp::Merge => "stuck(merge",
+                    crate::check::ty::RowOp::JoinOverlay => "stuck(joinOverlay",
                 });
                 for a in args {
                     out.push(' ');

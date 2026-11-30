@@ -1031,6 +1031,15 @@ impl<'w> Checker<'w> {
                         let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
                         Ok(merge_rows(l, r))
                     }
+                    // `joinOverlay ?l ?r` — the row a join produces: the left
+                    // keeps its names, a right column whose name the left has is
+                    // renamed. A different function from `merge`, which is why it
+                    // has its own name rather than a flag.
+                    "joinOverlay" => {
+                        let l = self.conv_with_kind(&args[0], phase, names, Kind::Row)?;
+                        let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
+                        Ok(join_overlay(l, r))
+                    }
                     // `removeKey ?k ?r` — drop the column named by the label `k`
                     // from row `r`. The label is a type (a `symbol ?k` variable
                     // or a `Sym` literal), so the signature links `k` to the

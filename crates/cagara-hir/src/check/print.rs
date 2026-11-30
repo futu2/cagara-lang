@@ -142,6 +142,7 @@ impl Printer {
             Ty::Stuck(op, args) => {
                 let mut s = match op {
                     crate::check::ty::RowOp::Merge => "merge".to_string(),
+                    crate::check::ty::RowOp::JoinOverlay => "joinOverlay".to_string(),
                 };
                 for a in args {
                     s.push(' ');

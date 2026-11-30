@@ -194,6 +194,10 @@ pub(crate) fn kind_of(t: &Ty, vars: &[VarInfo]) -> Kind {
         Ty::Sym(_) => Kind::Type,
         // A type-level number is not a type of anything; it is a parameter.
         Ty::Nat(_) => Kind::Type,
+        // The four phases. `const` is one of them — it is the unit of `mix`, not
+        // the absence of a phase — and all four occupy `expr`'s first slot.
+        Ty::Con("const" | "row" | "agg" | "win", args) if args.is_empty() => Kind::Phase,
+        Ty::Con("expr", args) if args.len() == 3 => Kind::Type,
         Ty::Con(
             "KeyMapId" | "KeyMapCompose" | "KeyMapRename" | "labelPrefix" | "labelSuffix"
             | "labelRename",

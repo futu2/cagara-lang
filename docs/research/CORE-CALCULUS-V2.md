@@ -465,3 +465,59 @@ constants are allowed at every place."*
 4. 跑全量测试，确认无行为变化
 
 第 4 步是关键——如果测试全绿，说明这只是表示变更，不是语义变更。
+
+---
+
+## 10. 尝试与回退：`expr` 的 kind 强制
+
+### 尝试
+
+给 `expr` 的两个可见参数加 kind 检查：
+
+```rust
+let r = self.conv_with_kind(&args[0], phase, names, Kind::Row)?;
+let a = self.conv_with_kind(&args[1], phase, names, Kind::Type)?;
+```
+
+期望：`expr ?r (list int)` 这类「值位置放了 row」的写法被拒绝。
+
+### 结果：**回归，已回退**
+
+两个失败，都说明 `conv_with_kind` 不是 `conv` 的严格版本：
+
+1. **`??r` 丢失了 poly 语义。** `conv_with_kind` 没有处理 `TypeExpr::App { poly }`
+   的分支（只有 `conv` 有），所以 `??r` 走 `rigid_with_kind`，从
+   `Ty::Poly` 降级成普通 rigid row。测试
+   `a_polymorphic_row_parameter_is_fresh_at_each_use` 抓到了。
+
+2. **裸类型变量重新被接受。** `rigid_with_kind` 接受任意名字，因此
+   `expr r int`（旧式，没有 `?` sigil）从**拒绝**变成**通过**。
+   `docs/research/DESIGN-REVIEW.md:5` 那个「旧签名」示例突然能编译，
+   `docs_are_true` 测试抓到了。
+
+### 结论
+
+`conv_with_kind` 只有在 `Kind::KeyMap` 时才等价于 `conv`；对其余 kind 它是
+**更宽松**的路径，因为它绕过了 `conv` 的 `?` sigil 检查与 `poly` 处理。
+
+**要加 kind 强制，必须先让 `conv_with_kind` 完整处理 `poly` 与 sigil 规则**，
+否则：
+- poly 静默降级（soundness 退化）
+- 旧式裸变量复活（语言规则放松）
+
+### 保留的部分
+
+- `Kind::Phase` 变体（`ty.rs`）
+- `kind_of` 对四个 phase 常量的分类（`reduce.rs`）
+- FRAGMENTS 两处修正（原本就写错了，与本次无关）
+
+这些是纯加法，854 测试通过。
+
+### 下一步（正确的顺序）
+
+1. 让 `conv_with_kind` 与 `conv` 共用 poly/sigil 逻辑（消除两套规则）
+2. **然后**才能加 kind 强制
+3. 最后处理 `expr` 的 phase 显式化
+
+**教训**：`conv` 与 `conv_with_kind` 是两套并行实现，第二套只覆盖了 `KeyMap`
+一种 kind。任何「在第二套上加检查」的改动，都会因为它的缺口而放松别处。

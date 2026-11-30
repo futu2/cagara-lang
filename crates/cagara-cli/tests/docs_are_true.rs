@@ -155,7 +155,7 @@ const FRAGMENTS: &[(&str, &str)] = &[
     ),
     (
         "research/DESIGN-REVIEW.md:4",
-        "a fragment of the query above",
+        "a program with a `#` comment, which this language writes `--`",
     ),
     (
         "research/DESIGN-REVIEW.md:5",
@@ -164,7 +164,8 @@ const FRAGMENTS: &[(&str, &str)] = &[
     ),
     (
         "research/DESIGN-REVIEW.md:6",
-        "proposed syntax (`rename`, `extend`) that the language does not have",
+        "proposed syntax (`rename`, `extend`) that the language does not have, and the \
+         pipeline it would apply to, which introduces `q` in prose",
     ),
     // `EXPRESSING-SQL.md` shows a helper, then the pipeline that uses it: the
     // fragment refers to the helper's own parameter.

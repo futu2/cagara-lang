@@ -321,6 +321,13 @@ pub(crate) fn row(fs: Vec<(String, Ty)>, tail: Ty) -> Ty {
 pub(crate) enum Kind {
     Type,
     Row,
+    /// The four phases, `const` / `row` / `agg` / `win`.
+    ///
+    /// A kind of its own rather than a family of `Type` constructors: `expr`
+    /// takes a phase in its first slot, and `expr int r a` must be rejected as
+    /// ill-kinded rather than accepted and then found meaningless. See
+    /// `docs/research/CORE-CALCULUS-V2.md` §1.2.
+    Phase,
     KeyMap,
     ValueMap,
 }

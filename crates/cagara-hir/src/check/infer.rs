@@ -2034,8 +2034,8 @@ impl<'w> Checker<'w> {
         }
         let input = match side {
             Side::Single => r,
-            Side::Left => Ty::Con("join", vec![r, self.fresh_row()]),
-            Side::Right => Ty::Con("join", vec![self.fresh_row(), r]),
+            Side::Left => join(r, self.fresh_row()),
+            Side::Right => join(self.fresh_row(), r),
         };
         // Hover shows the column's value type, not the whole row.
         self.uses.push((e.id, sp, a.clone(), None));
@@ -4161,7 +4161,7 @@ impl<'w> Checker<'w> {
                 self.unify(right, &sr)
                     .map_err(|m| format!("right join input: {m}"))?;
             }
-            Ty::Var(_) => self.unify(&r, &Ty::Con("join", vec![left.clone(), right.clone()]))?,
+            Ty::Var(_) => self.unify(&r, &join(left.clone(), right.clone()))?,
             o => {
                 let (fs, _) = self.flatten(&o);
                 let n = fs.first().map_or("x", |(k, _)| k.as_str());

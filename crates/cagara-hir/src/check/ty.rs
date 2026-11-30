@@ -316,6 +316,15 @@ pub(crate) fn sortkey(r: Ty) -> Ty {
     Ty::Con("sortkey", vec![r])
 }
 
+/// `join l r` — the row a join predicate sees: both sides, kept apart.
+///
+/// Only a join predicate's row is this shape, which is what makes "`bool` here
+/// accepts `maybe bool`" decidable from the row alone (see the coercion rules
+/// in `docs/research/TYPE-SYSTEM-SPEC.md` §5.2).
+pub(crate) fn join(l: Ty, r: Ty) -> Ty {
+    Ty::Con("join", vec![l, r])
+}
+
 pub(crate) fn row(fs: Vec<(String, Ty)>, tail: Ty) -> Ty {
     Ty::Row(fs, Box::new(tail))
 }

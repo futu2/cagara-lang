@@ -531,3 +531,257 @@ closed"，因为曾经的"单小写字母即变量"规则让 `amount = decimal` 
 **教训**：`conv` 与 `conv_with_kind` 是两套并行实现，第二套只覆盖了 `KeyMap`
 一种 kind。任何「在第二套上加检查」的改动，都会因为它的缺口而放松别处——
 所以补缺口必须**先于**加检查。
+
+---
+
+## 11. 更正：`expr` 的 phase **已经是**方案 C
+
+审计 §2 说「`expr ?r a` 在内部变成 `expr g ?r a`，`g` 由上下文继承」。
+这一轮的实测表明这个说法**错了一半**。
+
+### 实际规则（`infer.rs:820-843`，实测确认）
+
+phase 不是由调用点决定的，而是**由签名自身的形状决定**：
+
+```rust
+let phase = match res {
+    // 返回类型是 `agg (...)` 或 `win (...)` → 内部的 expr 是 row phase
+    TypeExpr::App { head, .. } if head == "agg" || head == "win" => con("row"),
+    _ => match wrapped.as_slice() {
+        []          => self.fresh(),          // ← 裸 `expr` → 多态变量
+        ["agg"]     => con("agg"),            // ← 参数里有 `agg (...)` 
+        ["win"]     => con("win"),
+        _ => return Err(clash(Agg, Win)),
+    },
+};
+```
+
+`wrapped` 是扫描签名参数收集到的 `agg`/`win` 包裹。
+
+### 三条实测
+
+| 签名 | phase | 行为 |
+|---|---|---|
+| `expr ?r int -> expr ?r int` | **fresh 变量** | row 与 agg 位置**都能用** |
+| `agg (expr ?r int) -> ...` | `agg` | 只能 agg；用在 row 报「aggregates cannot mix」 |
+| 同时有 `agg` 和 `win` 参数 | — | 报错（`mix` 的 `Agg ⊔ Win` 无定义） |
+
+### 为什么这是方案 C
+
+`expr ?r int` 里的 phase 是 fresh 变量，然后 `generalize_with`（`infer.rs:1623`）
+把它**量化进 scheme**，每个使用点实例化成新变量，由使用位置统一。
+
+这正是 `∀ (g : Phase). expr g ?r int` 的 HM 实现形式——**多态变量的标准处理**。
+`scheme_result_expr`（`ty.rs:610`）的注释也证实：
+
+> A variable phase in a polymorphic signature: the call site's own phase is what
+> matters and it is not knowable here
+
+### 结论：不需要改语法
+
+- 方案 A（surface 写全 `expr row ?r`）没必要：phase 变量已经能表达多态
+- 方案 B（外层构造子）已经在用：`agg (expr ?r ...)` 就是这个形状，且它**决定**了 phase
+- 方案 C **已经是现状**
+
+**所以审计 §7 第 2 条「实现缺陷」的判断是错的**，应降级为「文档缺失」：
+用户看不出 `agg (expr ...)` 这个形状会锁定 phase，但这只是缺少说明，
+不是类型系统不自洽。
+
+### 真正剩下的问题
+
+1. `scheme_result_expr` 对「变量 phase」一律报 `Phase::Row`（`ty.rs:620`），
+   注释说「report row phase, which is the one every context accepts」。
+   这是一个**近似**：调用者若需要 agg 就无法从 scheme 读出来。
+2. 用户无法**显式**要求某个 phase（如「这个 helper 只接受 agg 参数」），
+   只能通过 `agg (expr ...)` 这个间接形状。
+3. `expr agg ?r` 在语法上不存在（`expr` 只收 2 个类型参数），
+   所以 §8.1 的三种方案里，A 和 C 的**语法形式**都不存在。
+
+**若论文要写显式 phase，需要新增语法**；但那不是修 bug，是加特性。
+
+---
+
+## 12. 约束求解的形式结构（对应 `solve`/`step`）
+
+审计 §5 说这是「最可发表的部分」。这一节把实现的循环写成可论证的形式。
+
+### 12.1 求解循环（`infer.rs:3768`）
+
+```rust
+loop {
+    let mut progress = false;
+    let mut keep = Vec::new();
+    for (c, sp) in take(&mut self.pending) {
+        match self.step(&c, sp) {
+            Ok(true)  => progress = true,      // 已解决，丢弃
+            Ok(false) => keep.push((c, sp)),   // 未就绪，保留
+            Err(msg)  => return Err(...),      // 失败
+        }
+    }
+    keep.append(&mut self.pending);   // step 可能产生新约束
+    self.pending = keep;
+    if !progress { return Ok(()) }    // 不动点
+}
+```
+
+形式化：
+
+```
+C₀ = 初始约束集
+C_{n+1} = { c ∈ C_n | step(c) = Wait } ∪ { 新约束 | step(c) = Solved }
+终止条件：C_{n+1} = C_n
+```
+
+**关键性质**：`progress = false` 意味着本轮没有任何约束被解决。若此时 `C ≠ ∅`，
+求解**成功返回**（留下未解的约束给后续阶段），而不是报错——这是延迟约束
+的核心：`Cons::Overload` 可能需要更多信息，等不到就留给调用者。
+
+### 12.2 `step` 的三值结果
+
+| 结果 | 含义 | 对约束集 |
+|---|---|---|
+| `Ok(true)` | 解决 | 移除 |
+| `Ok(false)` | 未就绪 | 保留 |
+| `Err` | 失败 | 整体失败 |
+
+13 个 `step_*`（`infer.rs:3813-3826`）实现这三值之一。
+
+### 12.3 终止性论证的条件
+
+**命题**：若每个 `step` 满足以下两条，则求解终止。
+
+1. **有限性**：`step` 产生的约束不超过签名中可出现的行/字段数的某个函数。
+2. **单调性**：`step` 只作用在已经「更确定」的项上——即它不会把一个约束
+   变成结构更大的同类约束。
+
+**这两条不能由代码直接读出来**，需要逐个 `step_*` 验证。这是论文必须做的工作，
+也是我不知道它是否成立的地方——**若某条不成立，求解可能不终止**。
+
+审计未测此点。这是下一轮应当测量的：
+
+> 构造一个能触发「约束反复生成同类约束」的程序，看求解是否循环。
+
+已知的可疑点：`step_overload` 解决一个 overload 时会 push 候选的约束
+（`solve` 的注释说 "Resolving an overload may have added the candidate's
+constraints"）。若候选的约束又产生 overload，理论上可能循环——实际
+是否被签名大小或候选有限性挡住，需要测量。
+
+### 12.4 论文可以主张什么
+
+**现在能主张的**：
+
+- 求解是**不动点迭代**，且每次迭代要么解决至少一个约束，要么终止。
+- 该结构是**标准的**：它等价于 constraint handling rules 的一个实例。
+
+**尚不能主张的**：
+
+- 终止性（需要 §12.3 的两条）
+- 完备性（是否存在该解而求不出的约束）
+- 与 HM 主类型的关系（延迟约束破坏了「最一般类型」的唯一性吗）
+
+这三条是论文的**开放问题**，应如实列出而不是回避。
+
+### 12.5 终止性：实测证据（本轮）
+
+构造 `n` 层嵌套的 `+`（每层产生一个 `Cons::Overload`），测求解耗时：
+
+| 层数 | 耗时 |
+|---|---|
+| 10 | 21 ms |
+| 20 | 31 ms |
+| 40 | 69 ms |
+| 60 | 132 ms |
+
+**线性增长**：6 倍输入 → 6.3 倍时间。没有出现约束反复生成的迹象。
+
+100 层无法测试，但不是求解器的问题——解析器先拒绝：
+`this operator chain is more than 128 links long`。
+
+**结论**：在可测范围（≤60 个 overload，受解析器 128 链长限制）内，
+求解耗时对约束数线性，这**支持** §12.3 的有限性假设，但**不构成证明**：
+
+- 只测了 `Cons::Overload` 一种约束
+- 只测了链状结构，未测 `Merge`/`MapValue` 的嵌套
+- 线性 ≠ 终止（虽然线性增长强烈暗示有测度）
+
+**论文应写**：给出测度（候选集大小之和 + 待解约束数），并证明每个
+`step_*` 使测度严格下降或保持不变且不生成同类约束。实测数据作为佐证。
+
+---
+
+## 13. `??r` 的形式语义（分歧清单第 5 条）
+
+### 13.1 它解决的问题
+
+一个 helper 的参数若是 `expr ?r string`，那 `?r` 是**一个**行：它的所有使用
+共享同一行。当这个参数被喂进 join 两侧时，两侧的行不同，统一就失败。
+
+`??r` 说「每次使用实例化自己的行」，于是同一个参数可以在不同的行上使用。
+
+**实测**（`crates/cagara-hir/src/check/tests.rs:4712` 的形状）：
+
+```cagara-fragment
+q = (p : expr ??r string) =>
+  (x & where (.pt_dt == p))
+  & leftJoin (y & where (.pt_dt == p)) (.<id == .>id)
+```
+
+| 标注 | 结果 |
+|---|---|
+| `??r` | 通过：`p` 在 `x` 的行和 `y` 的行上各读一次 |
+| `?r` | 失败：一个行不能同时是 `x` 的行和 `y` 的行 |
+
+### 13.2 实现方式（`ty.rs:15-27`、`infer.rs:1492`）
+
+```rust
+Ty::Poly(u32, String)   // ??r
+```
+
+- **永不统一**（`unify` 里没有它的规则）
+- 每个使用点由 `freshen_poly` 换成 `fresh_with(false, true, Kind::Row)` 的新变量
+- 同一注解里同名 = 同一变量（`names` 用 `"??r"` 前缀隔离命名空间）
+
+### 13.3 与标准 row-polymorphism 的对应
+
+标准做法是 ∀-elimination：
+
+```
+∀r. τ  ⟹  τ[r := ρ]  （ρ 是任意的，每次实例化独立）
+```
+
+`??r` 实现的是它的 HM 变体：
+
+```
+??r  ⟹  fresh 变量 ρ_i  （第 i 次使用）
+```
+
+**差别**：标准 ∀ 可以显式指定实例（`f @Row`）；`??r` 只能靠推断。
+
+### 13.4 一个必须记录的限制：`??r` 不能出现在结果位置
+
+实测：
+
+```cagara-fragment
+f : expr ??r int -> expr ?r int = x => x
+-- error: expected ?r, found ??r
+```
+
+因为返回的 `x` 携带的是参数的 `??r`，而结果位置要 `?r`——**两者永不统一**。
+
+**所以 `??r` 只用于参数**，而且返回类型不能再引用它。这是一条实现限制，
+论文里应写成：
+
+> `??r` 只在负位置（参数）有意义；若出现在正位置，它与任何类型都不统一。
+
+### 13.5 与 §2 的关系
+
+`??r`（行多态）和 `expr` 的 phase 多态（§11）是**两个独立的多态维度**：
+
+| | 机制 | 量化位置 |
+|---|---|---|
+| row | `Ty::Poly` + `freshen_poly` | 参数 |
+| phase | fresh 变量 + `generalize_with` | 任意 |
+
+phase 走标准 HM 量化（能被 `generalize_with` 收进 `gens`），
+而 `??r` 不走——它是「在 annotation 里写的、使用点刷新的标记」。
+**这是两套机制，论文需要分别描述。**

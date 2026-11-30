@@ -90,13 +90,38 @@ phase 从哪来（`infer.rs:836-843`）：
 **结论**：表面的 `expr ?r a` 实际含义是 `expr g ?r a`，其中 `g` 是**待统一
 的变量**。用户看不到它，但它参与统一，失败时的报错来自它。
 
-### 2.1 这为什么是问题
+### 2.1 更正（第 3 轮实测）
 
-一个类型系统里，若 `T` 在位置 P 展开为 `T'` 而 `T'` 含有用户未写的推断
-变量，那么「`T` 的含义」不是函数式的：它依赖 P。论文里无法写出一条
-`Γ ⊢ e : τ` 的规则来表达它，因为 τ 不是从源码确定的。
+**这一节的判断是错的。** phase 不是「由上下文继承」，而是**由签名自身形状
+决定**（`infer.rs:820-843`）：
 
-**可能的出路**（需拍板，见 §7）。
+| 签名形状 | phase |
+|---|---|
+| `expr ?r a` | **fresh 变量 → 被 `generalize_with` 量化** |
+| `agg (expr ?r a)` 作参数 | `agg` |
+| `win (expr ?r a)` 作参数 | `win` |
+| 同时有 agg 和 win 参数 | 报错 |
+
+也就是说 `expr ?r a` 是 `∀ (g : Phase). expr g ?r a` 的 HM 形式——
+**已经是显式量化，只是语法上不写出来**（HM 的标准做法）。
+
+实测：
+
+- `expr ?r int -> expr ?r int` 在 row 位置和 agg 位置**都能用**
+- `agg (expr ?r int) -> ...` **只能**用在 agg 位置
+
+`scheme_result_expr`（`ty.rs:610`）的注释也证实：「A variable phase in a
+polymorphic signature: the call site's own phase is what matters」。
+
+所以这不是实现缺陷，是**文档缺失**：用户看不出 `agg (expr ...)` 这个形状
+会锁定 phase。详见 `CORE-CALCULUS-V2.md` §11。
+
+真正的剩余问题：
+1. `scheme_result_expr` 对变量 phase 一律报 `Phase::Row`（近似，非精确）
+2. 用户无法**显式**要求某个 phase（只能通过 `agg (expr ...)` 间接表达）
+3. `expr agg ?r` 语法上不存在（`expr` 只收 2 个类型参数）
+
+**出路**（见 §7）只适用于「若要加显式语法」，不是修 bug。
 
 ---
 
@@ -216,7 +241,7 @@ s ∈ {int,float,string,bool,date,timestamp}
 | # | 草案 | 实现 | 性质 |
 |---|---|---|---|
 | 1 | `K ::= Type \| Row \| Phase \| ...` | `Kind` 只有 4 个，无 Phase | **需拍板**：phase 进 kind，还是用 `g` 位置参数 |
-| 2 | `Expr (g :: Phase) r a` 显式 | `expr ?r a` 隐式推断 `g` | **实现缺陷**：语法不可见 |
+| 2 | `Expr (g :: Phase) r a` 显式 | `expr ?r a` 的 phase 被量化 | **原判"缺陷"错误**（见 §2.1） |
 | 3 | `Query r s`（索引 monad） | `ty.rs` 里无 `Query`，用 `Con("query", [row])` | 需拍板：是否引入索引 |
 | 4 | 未提约束系统 | 13 种 `Cons` + `solve` | **草案缺**：应写进 §4 |
 | 5 | 未提 `??r` 语义 | `Poly` 永不统一 | **草案缺**：应写进 §2 |
@@ -346,7 +371,7 @@ int/string → Var       （记为 Cons::Lit 延迟解）
 | # | 草案 | 实现 | 性质 |
 |---|---|---|---|
 | 1 | `K ::= Type \| Row \| Phase \| ...` | `Kind` 只有 4 个，无 Phase | **需拍板** |
-| 2 | `Expr (g :: Phase) r a` 显式 | `expr ?r a` 隐式推断 `g` | **实现缺陷** |
+| 2 | `Expr (g :: Phase) r a` 显式 | `expr ?r a` 的 phase 被量化 | **原判"实现缺陷"错误**，是 HM 标准做法（§2.1） |
 | 3 | `Query r s`（索引 monad） | 无 `Query`，用 `Con("query", [row])` | 需拍板 |
 | 4 | 未提约束系统 | 13 种 `Cons` + `solve` | **草案缺** |
 | 5 | 未提 `??r` 语义 | `Poly` 永不统一 | **草案缺** |

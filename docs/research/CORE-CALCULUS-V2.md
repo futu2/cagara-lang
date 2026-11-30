@@ -1072,3 +1072,92 @@ matches!((s, t), ("int", "float" | "decimal") | ("string", "date" | "timestamp")
 
 **所以这一条的正确产出是「提出问题并说明取舍」，不是「改代码」。**
 下一轮若要动，应当：先写 `float → decimal` 的精度语义，再决定是否加。
+
+---
+
+## 16. 求解器终止性：完整证明
+
+§12.3 说终止性是开放问题。本轮读完全部 13 个 `step_*` 后，**它成立**。
+
+### 16.1 关键事实：`step_*` 不生成约束
+
+逐函数检查（脚本枚举全部 `step_*` 的函数体）：
+
+```
+没有任何 step_* 生成约束或递归调用 solve
+```
+
+13 个 `step_*` 里 **`pending.push` 出现 0 次，`self.solve()` 出现 0 次**。
+
+所有约束生成发生在**推断期**，不在求解期：
+
+| 生成点 | 位置 | 阶段 |
+|---|---|---|
+| `overload_type` | `overload.rs:395` | 推断 |
+| `prim_type` 及其内部 | `infer.rs:3385-3670` | 推断 |
+| `cons` 生成 | `infer.rs:1506/1728/1792/2954` | 推断 |
+
+### 16.2 证明
+
+**命题**：`solve()` 的 `loop` 每次迭代要么减少 `pending` 的大小，要么终止。
+
+**证明**：设第 n 轮开始时有 `k` 个约束。
+
+1. 每次 `step(c)` 的三种结果：
+   - `Ok(true)`：`c` 被丢弃 → `k` 减 1
+   - `Ok(false)`：`c` 被保留 → `k` 不变
+   - `Err`：直接返回，终止
+2. 由 §16.1，`step` **不生成新约束**，所以本轮结束时
+   `|pending| ≤ k`，且等于 `k` 当且仅当**每个**约束都返回 `Ok(false)`。
+3. `progress` 在任一 `Ok(true)` 时被置真。若 `progress == false`，则所有
+   约束都是 `Ok(false)`，循环在下一行 `return Ok(())` 终止。
+4. 若 `progress == true`，则至少一个约束被解决，`|pending|` 严格减 1。
+
+所以每轮迭代**要么严格减少 `|pending|`，要么终止**。由于 `|pending|` 是
+非负整数，循环最多迭代 `k₀ + 1` 次。∎
+
+**测度**：`|pending|` 本身。
+
+### 16.3 为什么这个证明比预期简单
+
+我在 §12.3 假设需要「每个 `step` 使测度严格下降或保持不变且不生成同类约束」
+这类复杂条件。实际上**只需要一条**：`step` 不生成约束。
+
+这条性质不是偶然的——它来自架构：约束由推断期的 `prim_type`/`overload_type`
+一次性生成完，求解器只做**消除**。求解器是纯粹的 *constraint solver*，
+不是 *constraint propagation*。
+
+**这是论文里值得强调的设计选择**：它让终止性成为一条引理而不是一个假设。
+
+### 16.3.1 实测确认
+
+在 `solve` 的 `keep.append(&mut self.pending)` 之前插桩，统计每轮推入的约束数，
+跑移植的 `corp_account.cagara`（含多个 overload）：
+
+```
+CAGARA_TRACE_SOLVE=1 cagara check src/corp_account.cagara | grep -c 'step pushed'
+0
+```
+
+**一次也没有**。求解期的 `pending` 始终为空。
+
+同时修正了 `solve` 上方那条误导性注释：
+
+> Resolving an overload may have added the candidate's constraints.
+
+这句话**不成立**——`step_overload` 只做 `unify` 与 `record`，不 push。
+注释已改为陈述真实的不变量，并说明 `append` 保留是为了在将来某个
+`step_*` 真的 push 时仍能排空，届时终止性论证必须重做。
+
+### 16.4 一个诚实的边界
+
+证明只覆盖 `solve()` 的循环。它**不**覆盖：
+
+- **`check_def` 的递归**（前向引用会内联检查，`active` 栈检测循环）。
+  那里的终止性来自「定义按顺序检查」+ 「循环被显式拒绝」。
+- **`unify` 的递归深度限制**（`MAX_UNIFY_DEPTH = 512`）。超出即报错，
+  所以也是终止的，但那是**拒绝**而不是收敛。
+- **`normalize` 的预算**（`MAX_DEPTH`/`MAX_WORK`），同理。
+
+这三处都是「显式限界 + 拒绝」，不是「证明了收敛」。论文应区分表述：
+求解器是**收敛的**，其余三处是**有界拒绝的**。

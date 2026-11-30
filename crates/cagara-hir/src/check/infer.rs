@@ -3799,7 +3799,13 @@ impl<'w> Checker<'w> {
                     }
                 }
             }
-            // Resolving an overload may have added the candidate's constraints.
+            // `self.pending` is empty at this point: no `step_*` generates a
+            // constraint (checked over all thirteen, and measured on the port),
+            // which is what makes this loop terminate — each pass either settles
+            // at least one constraint or returns. The append stays because it is
+            // the reason the invariant is *stated*: if a future `step_*` ever
+            // pushes, the loop still drains it, and the termination argument has
+            // to be revisited rather than silently broken.
             keep.append(&mut self.pending);
             self.pending = keep;
             if !progress {

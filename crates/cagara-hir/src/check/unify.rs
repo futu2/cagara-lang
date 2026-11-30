@@ -46,6 +46,39 @@ impl<'w> Checker<'w> {
         t
     }
 
+    /// Reduce a type one step: the weak head normal form of the type-level
+    /// language.
+    ///
+    /// A row is a map; `merge`, `mapValue` and `removeKey` are functions on it.
+    /// A function applied to a row that has fields computes; applied to a
+    /// variable it is stuck, and the term is returned unchanged — that is a
+    /// neutral term, and the `Ty::Merge`/`MapValue`/`RemoveKey` variants *are*
+    /// the neutral terms today.
+    ///
+    /// This is the single entry point those functions share. Without it each
+    /// caller decides for itself whether to try reducing, which is how the same
+    /// operation can compute in one place and wait in another.
+    ///
+    /// It does not loop: `reduce_merge` recurses only on a tail, and a tail that
+    /// is a variable stops it.
+    pub(crate) fn whnf(&mut self, t: &Ty) -> Ty {
+        let t = self.resolve(t);
+        match &t {
+            Ty::Merge(a, b) => match crate::check::reduce::reduce_merge(a, b) {
+                Some(reduced) => self.whnf(&reduced),
+                None => t.clone(),
+            },
+            Ty::MapKey(km, row) => match crate::check::reduce::reduce_mapkey(km, row) {
+                Some(reduced) => self.whnf(&reduced),
+                None => t.clone(),
+            },
+            // `mapValue` needs the wrapper's `ValueMap`, not a `Ty`, so it
+            // reduces at the constraint that owns it (`step_map_value`) rather
+            // than here; `removeKey` has no reducer yet. Both stay neutral.
+            _ => t.clone(),
+        }
+    }
+
     /// Resolve a variable chain and collapse it to the first non-variable.
     /// Changes are trailed because overload fitting temporarily rolls back
     /// unification, just like ordinary bindings.
@@ -394,10 +427,12 @@ impl<'w> Checker<'w> {
     }
 
     pub(crate) fn unify_inner(&mut self, actual: &Ty, expected: &Ty) -> U {
-        let (a, e) = (
-            self.resolve_compress(actual),
-            self.resolve_compress(expected),
-        );
+        // `whnf` compresses the variable chain *and* reduces the row operations
+        // in the head position. Unifying a `merge` that has fields to compute
+        // against the row it should equal has to see the row, not the term; a
+        // stuck operation is returned unchanged, so this costs nothing on the
+        // paths that had nothing to reduce.
+        let (a, e) = (self.whnf(actual), self.whnf(expected));
         // Kind check before unifying.
         //
         // A *variable* has not committed to a kind yet: `self.fresh()` creates

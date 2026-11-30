@@ -2791,7 +2791,13 @@ impl<'w> Checker<'w> {
     /// int → float and string → date / timestamp widening, expressions as sort keys, and
     /// records as window specs (also inside lists).
     pub(crate) fn coerce(&mut self, actual: &Ty, expected: &Ty) -> U {
-        let (a, e) = (self.resolve(actual), self.resolve(expected));
+        // `whnf` rather than `resolve`: a row operation that has fields to
+        // compute should be computed before the two sides are compared, or a
+        // `merge` that could reduce is compared as an opaque term and the
+        // coercion misses. `whnf` reduces what it can and returns a stuck term
+        // unchanged, so this is a refinement of `resolve`, not a replacement for
+        // it.
+        let (a, e) = (self.whnf(actual), self.whnf(expected));
         match (&a, &e) {
             // A record literal is the surface argument of
             // `expr ?r (row ?s)` / `agg (expr ?r (row ?s))`. Its field

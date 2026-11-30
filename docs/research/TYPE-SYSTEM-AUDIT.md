@@ -302,10 +302,25 @@ int/string → Var       （记为 Cons::Lit 延迟解）
 
 ---
 
-## 11. 递归定义与 `def_scheme`
+## 11. 递归、前向引用与检查顺序
 
-（待审计：`infer.rs` 的 `def_scheme` 对自身引用与前向引用的处理顺序。
-已知前向引用走内联检查，不走 salsa，以避免循环。）
+三条规则（`infer.rs:115-147`，`active` 栈在 `206`/`261`）：
+
+| 情况 | 处理 |
+|---|---|
+| 定义在**上方**且已检查 | 用其 memoized scheme（`self.schemes`） |
+| 定义在**下方**（前向引用），但不在栈上 | 用 `i < self.current` 判断：走缓存或内联检查 |
+| 定义**正在被检查**（在 `active` 上） | **报错**：`refers to itself; recursion is not supported`，然后给一个 fresh 类型继续 |
+
+关键的 soundness 修复（注释里记着）：早期"给 fresh 类型"会让
+`q = q` 通过检查、只在 normalizer 报错。现在在**循环闭合处**就报，
+错误信息明确说递归不支持。
+
+`freshen_poly`（`infer.rs:1492`）：把 `Ty::Poly` 换成 `fresh_with(false, true, Kind::Row)`
+的新变量，递归进入所有构造器。这实现了 §5 说的"每次使用各自实例化"。
+
+**论文需要写清**：这不是一般的递归类型，而是**显式拒绝递归**（无 `fix`、
+无 `letrec`）。这让类型检查保持 HM 的可判定性。
 
 ---
 

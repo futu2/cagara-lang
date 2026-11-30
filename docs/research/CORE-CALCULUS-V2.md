@@ -1,0 +1,400 @@
+# 核心演算 v2：从 kinds 出发
+
+> 本文件**替换** `CORE-CALCULUS.md` 的部分内容（不是全部覆盖：那份额外的
+> 设计原则、laws、扩展清单仍然有效）。差异在于：这一份**从实现的审计
+> （`TYPE-SYSTEM-AUDIT.md`）出发**，每一条规则都注明它对应实现里的哪个
+> 机制，或者是对实现的**修正**。
+>
+> 写法遵循 Haskell 传统：先 kinds，再 types，再 terms，再 typing，
+> 每步只引入必要的概念。
+
+---
+
+## 0. 为什么要重写
+
+现有草案的 typing 规则是理想化的：它写 `Γ ⊢ e : Expr g r a`，`g` 是显式
+的。但实现里 **`g` 是隐式的类型参数**（审计 §2）：`expr ?r a` 在内部变成
+`expr g ?r a`，`g` 由上下文推断。
+
+如果论文的规则与实现不同，那论文描述的不是这个语言。所以这份演算先解决
+一件事：**让 `g` 在语法上可见**。其余规则尽量与实现对齐。
+
+---
+
+## 1. Kinds
+
+```text
+K ::= Type
+    | Row
+    | Phase
+    | KeyMap
+    | ValueMap
+    | Nat
+```
+
+比实现多一个 `Phase`（实现里 `Kind` 只有 4 个，phase 被塞进 `Con("expr")`
+的第 0 个参数），多一个 `Nat`（实现的 `Ty::Nat` 没有 kind）。
+
+### 1.1 每个 kind 的居民
+
+| Kind | 居民 | 实现里的对应 |
+|---|---|---|
+| `Type` | `int` `float` `string` `bool` `date` `timestamp` `decimal p s` `maybe A` `list A` `expr g r a` `agg χ` `win χ` `query r` | `Con`，`Fun` |
+| `Row` | `{ l₁ : T₁, …, lₙ : Tₙ }`, 行变量 `r` | `Row`, `Empty`, `Var` with `Kind::Row` |
+| `Phase` | `const` `row` `agg` `win` | 实现的 `Ty::Con("const"/"row"/"agg"/"win", [])` |
+| `KeyMap` | `id` `prefix "s"` `suffix "s"` `compose f g` | `MapKey`, `KeyAffix` |
+| `ValueMap` | `nullable` `nonnull` | `MapValue`, `Ty::Sym` |
+| `Nat` | `0` `1` `2` … | `Ty::Nat` |
+
+**判据**：`expr` 的第一个参数必须是 `Phase` kind，第二个必须是 `Row` kind，
+第三个必须是 `Type` kind。这是实现里缺失的检查（审计 §1.1）。
+
+### 1.2 关键决定：`Phase` 是 kind，不是类型
+
+理由：phase 不是值的类型，它**索引**类型。`expr` 是三个参数的构造子，
+两个索引（phase、row）一个内容（值类型）。
+
+如果 phase 是 `Type` kind 的居民，那么 `expr row r int` 和 `expr int r int`
+都良构，但后者无意义。把它放在 `Phase` kind 里，kind 检查就排除它。
+
+**这直接对应审计 §8.1 的方案 C。**
+
+---
+
+## 2. Types
+
+```text
+A, B ::= int | float | string | bool | date | timestamp
+       | decimal p s              p, s ∈ Nat
+       | maybe A
+       | list A
+       | expr g r A               g : Phase, r : Row
+       | agg A                    A 必须是 expr 形
+       | win A                    A 必须是 expr 形
+       | query r                  r : Row
+       | A -> B
+```
+
+行：
+
+```text
+r, s ::= ⟨⟩                     空行
+       | ⟨l₁ : T₁, …, lₙ : Tₙ | r⟩   行扩展，r 是尾部（Empty 或变量）
+```
+
+### 2.1 `expr` 的 phase 是索引，不是参数
+
+三个位置的含义不同：
+
+- `g` —— 值在哪个阶段可用（`const`/`row`/`agg`/`win`）
+- `r` —— 读哪一行
+- `A` —— 求值得到的类型
+
+这与实现一致（`expr` 内部就是 `Con("expr", [g, r, a])`），差别只在**语法
+让 `g` 可见**。
+
+### 2.2 `agg`/`win` 作为独立构造子（修正）
+
+实现里 `agg`/`win` 是 `expr` 的 phase 取值，`Con("agg", [inner])` 也存在
+（`ty.rs:608`）。为保持实现兼容，本演算规定：
+
+```text
+agg ⟨ e : expr row r A ⟩  ⟹  expr agg r A      (合并)
+```
+
+即 `agg` 是 `expr agg` 的语法糖。**但 surface 上两者都可写**，因为
+`agg` 形式在 prelude 的构造器签名里被大量使用（`_&*_ : query ?r -> agg (expr ?r (row ?s)) -> query ?s`）。
+
+论文里应把它写成：`agg` 不是独立类型，是 `expr` 的一个 phase 的直观别名。
+这与审计 §7 第 7 条对齐。
+
+---
+
+## 3. Phase 代数
+
+把 `mix` 定义为**部分**函数（审计 §3.1，已实测）：
+
+```text
+mix : Phase × Phase ⇀ Phase
+
+mix const p = p
+mix p const = p
+mix row row = row
+mix agg agg = agg
+mix win win = win
+mix row win = win
+mix win row = win
+-- 其余无定义
+```
+
+### 3.1 结构定理
+
+**命题 1**：`(Phase, mix)` 是交换的、结合的（在定义处），`const` 是单位元。
+
+**命题 2**：定义部分的偏序
+
+```
+  const ≤ row ≤ win
+  const ≤ agg
+```
+
+`agg` 与 `row`、`win` **不可比较**，故 `row ⊔ agg` 与 `agg ⊔ win` **无定义**。
+
+**证明**：由 `mix` 的表格直接读出；交换/结合性是 16 格的有限枚举
+（审计 §3.1 实测：非对称 0，非结合 0）。
+
+### 3.2 无定义的语义解释
+
+`mix row agg` 无定义**不是**实现偷懒，而是一条语义事实：
+
+> 聚合消费一整个组，行表达式读单行。一个表达式不能同时读"这一行"和
+> "整组"——那需要先决定读哪个。
+
+所以 `mix` 的无定义点正是语言的**类型错误来源**。这解释了为什么
+`.amount + sum .amount` 报错，而且报告是 "aggregates cannot nest or mix
+with ungrouped columns"。
+
+**论文写法**：把这句语义事实作为公理，`mix` 是它的形式化。
+
+### 3.3 表格与实现一致（实测）
+
+四条代表性用例，全部在 `cagara 0.5.1` 上跑过：
+
+| 表达式 | `mix` | 实现 |
+|---|---|---|
+| `.a + sum .a`（row + agg） | 无定义 | `error: aggregates cannot mix with ungrouped columns` ✅ |
+| `coalesce 0 (sum .a) + rank {..}`（agg + win） | 无定义 | `error: mixes an aggregate with a window function` ✅ |
+| `coalesce 0 (sum .a) + 1`（agg + const） | `agg` | 生成 `COALESCE(SUM(a), 0) + 1` ✅ |
+| `ifThenElse true 1 2`（const + row） | `row` | 生成 ✅ |
+
+**注意第二行**：`agg + win` 的错误刻意和 `row + agg` 不同（"use `agg` first,
+then `select` the window" vs "wrap columns in `group`"）。这说明两处无定义
+有**不同的修复建议**，论文应把它们写成两个不同的错误类别，而不是笼统的
+"phase 冲突"。
+
+---
+
+## 4. Terms 与 Typing
+
+### 4.1 表达式
+
+```text
+Γ, (r.l : A) ⊢ e : expr g r A
+────────────────────────────── (Field)
+Γ ⊢ .l : expr g r A
+
+Γ ⊢ e₁ : expr g r A     Γ ⊢ e₂ : expr g r A     A has Num
+──────────────────────────────────────────────────────────── (Arith)
+Γ ⊢ e₁ + e₂ : expr g r A
+
+Γ ⊢ p : expr g r bool    Γ ⊢ a : expr g r A    Γ ⊢ b : expr g r A
+───────────────────────────────────────────────────────────────── (If)
+Γ ⊢ if p then a else b : expr g r A
+
+Γ ⊢ e : expr row r A
+───────────────────── (Agg)
+Γ ⊢ agg e : expr agg r A
+```
+
+**`(Agg)` 是新增的**：实现里由 `Cons` 在阶段边界处强制，演算里写成
+一条规则。
+
+### 4.2 隐式转换（subsumption）
+
+审计 §4 的四条 `coerce` 写成两种规则：
+
+```text
+s ∈ {int, float, string, bool, date, timestamp}
+────────────────────────────────────────────── (ScalarToExpr)
+Γ ⊢ e : s   ⟹   Γ ⊢ e : expr g r s
+
+Γ ⊢ e : expr row r A     g ≤ row
+──────────────────────────────────── (PhaseSub)
+Γ ⊢ e : expr g r A
+```
+
+第二条用 §3 的偏序：`const ≤ row ≤ win`，`const ≤ agg`。
+
+**注意 `const ≤ win` 是否成立**：由 `const ≤ row ≤ win` 的传递性，成立。
+实现里 `mix const win = win` 与之一致。
+
+### 4.3 字面量提升
+
+```text
+──────────────────────────── (LitInt)
+Γ ⊢ n : int        （n 是整数字面量）
+
+Γ ⊢ n : int  ⟹  Γ ⊢ n : float
+Γ ⊢ n : int  ⟹  Γ ⊢ n : decimal p s
+Γ ⊢ s : string ⟹ Γ ⊢ s : date        （s 是日期形状的字符串字面量）
+Γ ⊢ s : string ⟹ Γ ⊢ s : timestamp
+```
+
+**`bool` 无规则**（实测：`q : expr ?r int = true` 报 `expected int, found bool`）。
+
+`int`/`string` 到未知类型的提升在实现里是延迟约束（`Cons::Lit`），演算里
+写成一条待定规则：
+
+```text
+  Γ ⊢ n : int    τ 未知
+  ───────────────────────── (LitDefault)
+  n : τ  ⟹  解 τ = int   （若约束求解结束 τ 仍未知）
+```
+
+这是 HM 默认化的一个实例，论文可归入"字面量多态"一节。
+
+### 4.4 查询
+
+```text
+Γ ⊢ q : query r
+Γ ⊢ e : expr row r s
+──────────────────────── (Select)
+Γ ⊢ q & select e : query s
+
+Γ ⊢ q : query r
+Γ ⊢ p : expr row r bool
+────────────────────────── (Where)
+Γ ⊢ q & where p : query r
+
+Γ ⊢ q : query r     Γ ⊢ f : expr row r (row s)
+──────────────────────────────────────────────── (Update)
+Γ ⊢ q & update f : query (merge r s)
+```
+
+这三条对应 prelude 的 `_&=_`、`_&?_`、`_&+_`。
+
+---
+
+## 5. 约束系统（实现的 13 种 `Cons`）
+
+这是审计里认为**最可发表**的部分，也是现有草案完全缺失的。
+
+### 5.1 为什么需要约束
+
+`select` 的参数字型是 `expr ?r (row ?s)`：每个字段是表达式，输出行要由
+字段算出。HM 的类型箭头表达不了"字段名决定输出行的标签"。
+
+实现的解法是**延迟约束**：推断时只生成约束，最后统一求解。
+
+### 5.2 约束语言
+
+```text
+C ::= Overload(name, cands, target)
+    | Filter(pred, row)
+    | Project(fields, input, output)
+    | Update(fields, input, output)
+    | JoinOn(left, right, pred)
+    | Set(kind, left, right)
+    | Lit(literal, target)
+    | Ascribe(expr, type)
+    | Within(fields, row)
+    | Omit(row, key)
+    | Merge(left, right, output)
+    | MapValue(mapper, row, output)
+    | JoinOut(side)
+```
+
+### 5.3 生成与求解
+
+```text
+Γ ⊢ e : τ  ⇝  (τ', C)          推断产出类型与约束
+C 可满足  ⟹  Γ ⊢ e : τ'         求解成功即类型正确
+```
+
+求解是**分派**（`step_*`）：每个 `Cons` 有对应的消解规则，消解后可能产生
+新约束，直到不动点。**这保证了可判定性**（无递归展开、无自由生成）。
+
+### 5.4 论文可以主张的定理
+
+**定理（约束可判定性）**：约束求解在有限步内终止。
+
+**理由**（需要仔细证明）：每个 `step_*` 都消去一个约束或把它归约成
+更小的约束；`Overload` 的候选集有限；`Merge`/`MapValue` 作用在有限行上。
+
+**这是最需要严谨处理的地方**——实现的 `solve` 是循环，论文要给出测度
+（measure）证明终止。
+
+---
+
+## 6. 与实现的分歧与修正计划
+
+| # | 演算 | 实现 | 动作 |
+|---|---|---|---|
+| 1 | `Phase` 是 kind | 不是 kind | 加 kind 检查 |
+| 2 | `expr g r a` 显式 | `expr ?r a` 隐式推断 | **改语法**（见 §7） |
+| 3 | subsumption 规则 | `coerce` 4 条 | 对齐，补 `decimal` 缺的规则 |
+| 4 | 约束语言形式化 | 13 种 `Cons` | 为 `solve` 写终止测度 |
+| 5 | 重载为启发式（审计 §10） | 评分 | **需要决定性替换** |
+
+### 6.1 第 5 条的具体方案
+
+实现的评分无法形式化。演算里提出：
+
+```text
+prefer(p, q)  ⟺  p 比 q 更具体（偏序）
+
+具体性偏序：
+  expr ?r A  <:  expr ?r (maybe A)      （非 null 更具体）
+  A          <:  expr ?r A              （值比表达式更具体）
+  expr ?r A  <:  expr ?r B   若 A <: B
+```
+
+**定理（重载唯一性）**：若 `C` 中有一个候选严格最具体，选它；否则报歧义。
+
+这**改变了现有行为**（现在是打分取最高，分数相等时静默取某个）。论文要
+诚实说明这一点，并给出受影响的程序类别。
+
+---
+
+## 7. `expr` 的语法：三个选项
+
+（见审计 §8.1，此处给出完整形式。）
+
+### A. 显式 phase
+
+```cagara
+f : expr row ?r int
+g : expr agg ?r int
+```
+
+- 优点：语法即语义。
+- 缺点：prelude 全部要改；`_+_` 要写三组重载（现在是隐式推断的）。
+
+### B. 外层构造器
+
+```cagara
+f : expr ?r int
+g : agg (expr ?r int)
+```
+
+- 优点：`expr` 单义。
+- 缺点：`_+_` 要同时接受两种，需要子类型或重载。
+
+### C. 显式 kind 量化
+
+```cagara
+_+_ : ∀ (g : Phase). expr g ?r int -> expr g ?r int -> expr g ?r int
+```
+
+- 优点：**唯一能解释"`_+_` 对 row 和 agg 都成立"**，与实现行为一致。
+- 缺点：需要 kinds 与显式量化（工作量最大）。
+
+**选择 C。** 理由：它不需要改变任何用户写法（`expr ?r int` 仍可写，
+`g` 默认量化），只是让 `g` 成为真正的类型变量，而不是隐式的统一变量。
+
+**实现路径**：
+1. 加 `Kind::Phase` 与 kind 检查（低风险，只加检查）
+2. surface 的 `expr ?r a` 解释为 `expr ?g ?r a`，`?g` 是新 kinded 变量
+3. phase 变量参与统一，但**在签名里被量化**（不再由上下文决定）
+
+第 3 步是关键：现在 `conv` 的 `phase` 参数来自调用者，改成
+**每个 `expr` 注解自带一个绑定**。
+
+---
+
+## 8. 待办
+
+1. `solve` 的终止测度（§5.4）
+2. 重载偏序替换评分后，哪些程序行为改变（§6.1）
+3. 行多态 `??r` 与标准 row-polymorphism 的等价性证明（审计 §5）
+4. 把本文件与 `CORE-CALCULUS.md` 的 laws 章节对齐

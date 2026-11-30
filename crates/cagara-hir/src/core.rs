@@ -330,8 +330,8 @@ pub enum Fault {
     Compiler,
     /// The program is fine and this phase is not broken: it is simply past a
     /// documented limit of the implementation — a chain of definitions deeper than
-    /// [`crate::normalize::budget::MAX_DEPTH`], an expansion larger than
-    /// [`crate::normalize::budget::MAX_WORK`].
+    /// `MAX_DEPTH`, an expansion larger than `MAX_WORK` (both in
+    /// `normalize::budget`).
     ///
     /// A fourth case rather than folding these into [`Fault::Compiler`], because
     /// the two say opposite things to a reader. `Compiler` means "this is our

@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 — 2026-11-30
+
+- **The Rustdoc job was failing.** Three doc comments on public items linked to private
+  ones (`MAX_DEPTH`, `MAX_WORK`), and `RUSTDOCFLAGS="-D warnings"` turns that into an
+  error. They name the constants in backticks instead. The workflow has had this step
+  since it was written; it had not run against these files.
 
 - **`roundTo` and `logBase` on a `float` are `numeric` on PostgreSQL and Redshift.**
   PostgreSQL has no `round(double precision, integer)` and no `log(numeric, double

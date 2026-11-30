@@ -7,7 +7,7 @@ use rowan::{Checkpoint, GreenNode, GreenNodeBuilder, Language};
 /// What sort of failure a [`ParseError`] is.
 ///
 /// Almost every parse error is a mistake in the text. The exceptions are the
-/// refusals that come from [`MAX_DEPTH`] — nesting, operator-chain length and
+/// refusals that come from the nesting budget — nesting, operator-chain length and
 /// application length, which share one budget. Those are a **documented limit of
 /// the implementation**: the source is well formed and the parser declines to
 /// recurse further, so reporting them as syntax errors sends the reader looking for

@@ -182,6 +182,10 @@ fn nested(what, p): Const | Row => Ok, Agg => Err, Win => Err
 
 ## 4. 隐式转换（`coerce`，`infer.rs:2705`）
 
+**更正（第 7 轮）：实际是 11 条，不是 4 条。** 当时只 grep 了 `Ty::Con`
+开头的几条，漏了 `Row`/`Empty`/`list` 与末尾的兜底分支。完整列表见
+`CORE-CALCULUS-V2.md` §15。
+
 四处，全部围绕 `expr`：
 
 | 从 | 到 | 条件 |
@@ -245,7 +249,7 @@ s ∈ {int,float,string,bool,date,timestamp}
 | 3 | `Query r s`（索引 monad） | `ty.rs` 里无 `Query`，用 `Con("query", [row])` | 需拍板：是否引入索引 |
 | 4 | 未提约束系统 | 13 种 `Cons` + `solve` | **草案缺**：应写进 §4 |
 | 5 | 未提 `??r` 语义 | `Poly` 永不统一 | **草案缺**：应写进 §2 |
-| 6 | 未提隐式转换 | 4 条 `coerce` | **草案缺**：应写成 subsumption 规则 |
+| 6 | 未提隐式转换 | **11 条** `coerce`（原记 4 条） | **草案缺**：已写成 subsumption（V2 §15） |
 | 7 | `Maybe A` 是内建类型 | `Con("maybe", [a])` | 一致 |
 
 ---
@@ -386,7 +390,7 @@ int/string → Var       （记为 Cons::Lit 延迟解）
 | 3 | `Query r s`（索引 monad） | 无 `Query`，用 `Con("query", [row])` | 需拍板 |
 | 4 | 未提约束系统 | 13 种 `Cons` + `solve` | **草案缺** |
 | 5 | 未提 `??r` 语义 | `Poly` 永不统一 | **草案缺** |
-| 6 | 未提隐式转换 | 4 条 `coerce` | **草案缺** |
+| 6 | 未提隐式转换 | **11 条** `coerce` | **草案缺** | ✅ V2 §15 |
 | 7 | `Maybe A` 内建 | `Con("maybe", [a])` | 一致 |
 | 8 | 未提 phase 代数 | `mix` 是部分半格森林 | **草案缺，且是本轮实测结论** |
 | 9 | 未提字面量提升 | 5 条 + `Cons::Lit` | **草案缺** |

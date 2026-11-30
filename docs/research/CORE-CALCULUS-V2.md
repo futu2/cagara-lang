@@ -900,3 +900,175 @@ expr ?r T    ≺  expr ?r T'   若 T ≺ T'
 - 实测未发现因此产生的错误接受：`coalesce 0 .a`（值已解析）决定正确，
   嵌套 `coalesce 0 (coalesce 0 .a)` 的拒绝来自内层返回 `int` 而非
   `maybe`，是类型正确的行为，与该判据无关。
+
+---
+
+## 15. `coerce` 的完整规则（更正审计的「4 条」）
+
+审计 §4 说有四条隐式转换。**实际有 11 条**（`infer.rs:2705`，逐条读完）。
+低估的原因是我当时只 grep 了 `Ty::Con` 开头的那几条，漏了 `Row`/`Empty`/`list`
+与末尾的兜底分支。
+
+### 15.1 完整列表
+
+记号：`a` 是实参类型，`e` 是期望类型，都是 `resolve` 后的。
+
+| # | 规则 | 前提 | 作用 |
+|---|---|---|---|
+| 1 | `Row r ⟹ record_expr` | `record_expr` 有 4 槽 | 把 `a` 统一到字段槽 `ea[2]` |
+| 2 | `record_expr ⟹ expr` | 各 4/3 槽 | 相位、行、输出行分别统一 |
+| 3 | 标量 `s` ⟹ `expr` | `s ∈ SCALARS`，无参数 | `lift(s, ea[2])` |
+| 4 | 标量 `s` ⟹ 标量 `e` | `s ∈ SCALARS`，无参数 | `lift(s, e)` |
+| 5 | `list x` ⟹ `expr` | `ea.len()==3` | 统一 `ea[2]` 与 `list x` |
+| 6 | `expr` ⟹ 标量 | **行自由**且目标是标量 | 统一值槽与目标 |
+| 7 | `expr (maybe bool)` ⟹ `expr bool` | 期望侧行是 `join` | 只统一相位与行，**不改值** |
+| 8 | `expr` ⟹ `sortkey` | — | 报错：排序键必须说方向 |
+| 9 | `Row` ⟹ `winspec` | — | 转 `winspec` |
+| 10 | `list x` ⟹ `list y` | — | 递归 `coerce(x, y)` |
+| 11 | 兜底 | — | 先查 nullability 冲突，再 `unify` |
+
+### 15.2 每条写成 subsumption 规则
+
+```
+──────────────────────────────────── (1) RowToRecord
+Γ ⊢ r : Row     record_expr g r' fields out
+Γ ⊢ r : record_expr  ⟹  r' = r
+
+──────────────────────────────────── (2) RecordToExpr
+Γ ⊢ x : record_expr g r fields out
+Γ ⊢ x : expr g r out
+
+──────────────────────────────────── (3) ScalarToExpr
+s ∈ SCALARS
+Γ ⊢ v : s   ⟹   Γ ⊢ v : expr g r s
+
+──────────────────────────────────── (4) ScalarToScalar
+s ∈ SCALARS    Γ ⊢ v : s
+Γ ⊢ v : t   ⟹   s ≤ t（由 lift 定义）
+
+──────────────────────────────────── (5) ListToExpr
+Γ ⊢ xs : list a
+Γ ⊢ xs : expr g r (list a)
+
+──────────────────────────────────── (6) RowFreeExprToScalar
+Γ ⊢ e : expr g r a    r 是自由变量（不读行）
+Γ ⊢ e : a            （丢弃 expr 包装）
+
+──────────────────────────────────── (7) JoinPredicateNullable
+Γ ⊢ p : expr row r (maybe bool)     r = join r₁ r₂
+Γ ⊢ p : expr row r bool             （值不变，见 15.3）
+
+──────────────────────────────────── (10) ListMap
+Γ ⊢ xs : list a    a ⟹ b
+Γ ⊢ xs : list b
+```
+
+规则 8/9 是阶段约束的入口，不是通常意义上的 subsumption。
+
+### 15.3 唯一的「不 sound」嫌疑：规则 6
+
+规则 6 说：**行自由的 `expr` 可以当它内部的值用**。
+
+```
+Γ ⊢ e : expr g r a     r 自由
+────────────────────────────
+Γ ⊢ e : a
+```
+
+**这不是标准 subsumption** ——它丢弃了 `expr` 包装，也就是丢弃了"这是一个
+表达式"这个事实。为什么成立？因为 `r` 自由意味着这个表达式**不读任何行**，
+所以它退化成常量，`expr g r a` 与 `a` 在语义上等价。
+
+**实测**（`infer.rs:2755` 的注释也这么说）：
+
+```cagara-fragment
+-- `year currentDate` 的类型是 `expr ?r int`，r 未被约束
+n : expr ?r int = year currentDate
+```
+
+**论文必须论证**：`r` 自由的判定（`is_row_free`）是保守的——它只在 `r` 是
+未绑定变量时触发，所以不会把真正读行的表达式错判为常量。
+
+### 15.4 规则 7 是「有意的类型系统让步」
+
+```
+Γ ⊢ p : expr row (join r₁ r₂) (maybe bool)
+────────────────────────────────────────────
+Γ ⊢ p : expr row (join r₁ r₂) bool
+```
+
+**值不变，只放宽类型**。理由（代码注释）：SQL 的 join 语义已经说
+`NULL = anything` 永不为真，所以让 `maybe bool` 通过是**语义正确**的。
+若不放宽，三表 left join 的第二个 key 变 nullable 后就无法写。
+
+替代方案 `?? 0` 会生成 `COALESCE(key, 0)`，把 NULL 扩展行匹配到真 key=0 的行
+——**错误的语义**。所以规则 7 比 `coalesce` 更正确。
+
+**这是论文里值得单列的一节**：它不是 soundness 的漏洞，而是
+「SQL 的三值逻辑与类型系统的二值假设之间」的必要桥。
+
+### 15.5 `decimal` 不在 `SCALARS` 里 —— 真实缺口
+
+`SCALARS = ["int","float","string","bool","date","timestamp"]`
+（`reduce.rs:215`），**不含 `decimal`**。
+
+后果：`decimal p s` 不能通过规则 3/4 提升或转换，只能走兜底的 `unify`。
+而 `lift` 里又有 `("int","decimal") => Ok(())`（`infer.rs:2838`），
+说明整数字面量**可以**当 decimal 用。
+
+实测（`cagara 0.5.1`）：
+
+```cagara-fragment
+q  : expr ?r (decimal 18 2) = 1      -- 通过（走 lift 的 int→decimal）
+q2 : expr ?r (decimal 18 2) = 1.5    -- 失败
+q3 : expr ?r (decimal 18 2) = "1.5"  -- 失败
+```
+
+以及：
+
+```cagara-fragment
+t : query { f = float, d = decimal 18 2 } = table "s" "t"
+r : expr ?r (decimal 18 2) = f-column   -- 失败
+```
+
+### 15.6 这个缺口的准确形状
+
+`lift`（`infer.rs:2812`）的注释明确说：
+
+> `decimal` belongs with `float`: an int is *exactly* representable as a
+> decimal, so accepting `2` where `decimal 18 2` is expected is the same
+> concession as accepting it where `float` is
+
+但实现只有：
+
+```rust
+matches!((s, t), ("int", "float" | "decimal") | ("string", "date" | "timestamp"))
+```
+
+**`float → decimal` 缺失，`float` 字面量也到不了 `decimal`。**
+
+这不是「设计上不允许」，而是**注释描述的行为没有完整实现**。三条路径的现状：
+
+| 从 | 到 `decimal` | 到 `float` |
+|---|---|---|
+| `int` 字面量 | ✅ | ✅ |
+| `float` 字面量 | ❌ | ✅（自反） |
+| `float` 列 | ❌ | ✅ |
+
+**这是审计清单里第一个既真实又局部的不一致。**
+
+### 15.7 为什么本文件不修它
+
+补 `float → decimal` 会**放宽类型**，改变程序的接受范围：
+
+- 现在被拒绝的程序会通过
+- 依赖该拒绝的测试会失败
+- 更重要的是：`float` 的精度与 `decimal 18 2` 的精度不同，
+  隐式转换可能掩盖精度损失
+
+**论文应先决定语义**：`float → decimal` 是精确转换还是可能丢失精度的转换？
+若是后者，`lift` 就不该做，而应要求显式 `toDecimal`。这与 `int → decimal`
+不同（整数精确可表示）。
+
+**所以这一条的正确产出是「提出问题并说明取舍」，不是「改代码」。**
+下一轮若要动，应当：先写 `float → decimal` 的精度语义，再决定是否加。

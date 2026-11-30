@@ -352,7 +352,7 @@ prefer(p, q)  ⟺  p 比 q 更具体（偏序）
 
 ### A. 显式 phase
 
-```cagara
+```cagara-fragment
 f : expr row ?r int
 g : expr agg ?r int
 ```
@@ -362,7 +362,7 @@ g : expr agg ?r int
 
 ### B. 外层构造器
 
-```cagara
+```cagara-fragment
 f : expr ?r int
 g : agg (expr ?r int)
 ```
@@ -372,7 +372,7 @@ g : agg (expr ?r int)
 
 ### C. 显式 kind 量化
 
-```cagara
+```cagara-fragment
 _+_ : ∀ (g : Phase). expr g ?r int -> expr g ?r int -> expr g ?r int
 ```
 
@@ -398,3 +398,70 @@ _+_ : ∀ (g : Phase). expr g ?r int -> expr g ?r int -> expr g ?r int
 2. 重载偏序替换评分后，哪些程序行为改变（§6.1）
 3. 行多态 `??r` 与标准 row-polymorphism 的等价性证明（审计 §5）
 4. 把本文件与 `CORE-CALCULUS.md` 的 laws 章节对齐
+
+---
+
+## 9. 第一处实现修正：`const` 没有实体
+
+### 现状（实测）
+
+演算 §1.1 说 `const` 是 `Phase` kind 的居民，写作 `con("const")`。**实现里
+不是这样。**
+
+`grep '"const"' crates/cagara-hir/src/check/` 只有一处命中
+（`infer.rs:2958`），在 `is_row_free` 里：
+
+```rust
+matches!(self.resolve(&ea[0]),
+         Ty::Con("row", _) | Ty::Con("const", _) | Ty::Var(_))
+```
+
+而 `con("const")` **从未被构造过**。真正表示"常量"的是 `value_phase`
+（`infer.rs:2978`）返回的 **`None`**：
+
+```rust
+fn value_phase(&self, t: &Ty) -> Option<Ty> {
+    match self.resolve(t) {
+        Ty::Con("expr", ea) => Some(ea[0].clone()),   // 有 phase
+        Ty::Con("agg", _)   => Some(con("agg")),
+        Ty::Con("win", _)   => Some(con("win")),
+        _ => None,                                     // ← 常量走这里
+    }
+}
+```
+
+注释说得很清楚：*"A constant has none, which is why `None` here is fine:
+constants are allowed at every place."*
+
+### 两种表示的选择
+
+**表示 A（现在是实现的）**：`const` 用 `None` 表示"无 phase"。
+
+- 优点：`mix` 不必处理 `const`，因为 `pure` 值不参与 phase 检查。
+- 缺点：`Phase` 不是一个完备的 kind——它只有 3 个居民，第 4 个用 `Option` 的
+  `None` 表示。**演算 §1.1 的"6 个 kind"和 §3 的"`const` 是单位元"就都不成立**。
+
+**表示 B（演算主张的）**：`const` 是 `con("const")`，与其它三个并列。
+
+- 优点：`Phase` 是完备的 4 元 kind，`mix` 的代数性质（§3.1）真的成立。
+- 缺点：所有 `value_phase` 的 `None` 分支要改成 `Some(con("const"))`，
+  且 `place`/`nested`/`mix` 都要处理它。
+
+### 为什么这重要
+
+演算 §3.1 的命题（`const` 是单位元、`(Phase, mix)` 是交换半群）在表示 A 下
+**都没有对象**——`const` 不存在，所以谈不上是不是单位元。
+
+论文不能写一个不存在的居民的性质。所以：
+
+> **若要保留演算 §3 的定理，必须采用表示 B。**
+
+### 实施步骤（低风险）
+
+1. `value_phase` 的 `_ => None` 改成 `_ => Some(con("const"))`
+2. `mix` 已经有 `(Const, p) | (p, Const) => Ok(p)`（`rules.rs:98`），
+   所以代数部分不用改
+3. `place` 里凡是对 `None` 的特判，改成对 `con("const")` 的特判
+4. 跑全量测试，确认无行为变化
+
+第 4 步是关键——如果测试全绿，说明这只是表示变更，不是语义变更。

@@ -2304,9 +2304,8 @@ impl<'w> Checker<'w> {
                     // position — the alternative, checking in `coerce`, cannot
                     // tell a key from any other `expr` expectation.
                     if matches!(self.resolve(&r), Ty::Con("sortkey", _)) {
-                        if let Some(phase) = self.value_phase(&checked) {
-                            self.key_phase(&phase).map_err(at(arg.span))?;
-                        }
+                        let phase = self.value_phase(&checked);
+                        self.key_phase(&phase).map_err(at(arg.span))?;
                     }
                     *r
                 }
@@ -2971,14 +2970,16 @@ impl<'w> Checker<'w> {
     /// The phase a value's type carries, in the form the placement rules take.
     ///
     /// An `expr` names its phase in its first slot; an aggregate or a window is
-    /// its own phase. A constant has none, which is why `None` here is fine:
-    /// constants are allowed at every place.
-    fn value_phase(&self, t: &Ty) -> Option<Ty> {
+    /// its own phase; everything else is a constant. `const` is a phase like the
+    /// other three rather than the absence of one — `mix` has it as its unit and
+    /// `rules::place` accepts it everywhere, so the four together are a complete
+    /// kind (see `docs/research/CORE-CALCULUS-V2.md` §3, §9).
+    fn value_phase(&self, t: &Ty) -> Ty {
         match self.resolve(t) {
-            Ty::Con("expr", ea) => Some(ea[0].clone()),
-            Ty::Con("agg", _) => Some(con("agg")),
-            Ty::Con("win", _) => Some(con("win")),
-            _ => None,
+            Ty::Con("expr", ea) => ea[0].clone(),
+            Ty::Con("agg", _) => con("agg"),
+            Ty::Con("win", _) => con("win"),
+            _ => con("const"),
         }
     }
 

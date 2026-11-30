@@ -249,9 +249,9 @@ impl ValueMap {
             ValueMap::AsNullable => match ty {
                 // maybe (maybe t) = maybe t (idempotent)
                 Ty::Con("maybe", _) => ty,
-                _ => Ty::Con("maybe", vec![ty]),
+                _ => maybe(ty),
             },
-            ValueMap::AsList => Ty::Con("list", vec![ty]),
+            ValueMap::AsList => list(ty),
         }
     }
 
@@ -276,11 +276,6 @@ pub(crate) fn con(n: &'static str) -> Ty {
     Ty::Con(n, vec![])
 }
 
-/// A constructor applied to arguments: `maybe a`, `list a`, `decimal p s`.
-pub(crate) fn con_of(n: &'static str, args: Vec<Ty>) -> Ty {
-    Ty::Con(n, args)
-}
-
 pub(crate) fn fun(a: Ty, b: Ty) -> Ty {
     Ty::Fun(Box::new(a), Box::new(b))
 }
@@ -302,6 +297,15 @@ pub(crate) fn expr(p: Ty, r: Ty, a: Ty) -> Ty {
 /// the row of resulting column values exposed by the signature.
 pub(crate) fn record_expr(p: Ty, r: Ty, fields: Ty, output: Ty) -> Ty {
     Ty::Con("record_expr", vec![p, r, fields, output])
+}
+
+/// `maybe a` — a column or value that may be SQL NULL.
+///
+/// A constructor like `list`/`expr`/`query` rather than a bare
+/// `Ty::Con("maybe", vec![..])`, because `maybe` is written in six places and
+/// comparing its spelling across them is how a reader checks they agree.
+pub(crate) fn maybe(a: Ty) -> Ty {
+    Ty::Con("maybe", vec![a])
 }
 
 pub(crate) fn list(a: Ty) -> Ty {

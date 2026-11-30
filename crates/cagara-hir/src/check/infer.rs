@@ -3409,12 +3409,12 @@ impl<'w> Checker<'w> {
             Lift => {
                 // `(expr ?r a -> expr ?r b) -> expr ?r (maybe a) -> expr ?r (maybe b)`
                 let (a, b, r) = (self.fresh(), self.fresh(), self.fresh_row());
-                let x = expr(con("row"), r.clone(), Ty::Con("maybe", vec![a.clone()]));
+                let x = expr(con("row"), r.clone(), maybe(a.clone()));
                 let f = fun(
                     expr(con("row"), r.clone(), a),
                     expr(con("row"), r.clone(), b.clone()),
                 );
-                let out = expr(con("row"), r, Ty::Con("maybe", vec![b]));
+                let out = expr(con("row"), r, maybe(b));
                 fun(f, fun(x, out))
             }
             Where => {
@@ -3700,7 +3700,7 @@ impl<'w> Checker<'w> {
                 let (r, a) = (self.fresh(), self.fresh());
                 fun(
                     expr(con("row"), r.clone(), a.clone()),
-                    expr(con("agg"), r, con_of("maybe", vec![a])),
+                    expr(con("agg"), r, maybe(a)),
                 )
             }
             Asc | Desc => {
@@ -4186,7 +4186,7 @@ impl<'w> Checker<'w> {
         // looks right.
         let is_bool = self.unify(&v, &con("bool")).is_ok();
         if !is_bool {
-            let maybe_bool = Ty::Con("maybe", vec![con("bool")]);
+            let maybe_bool = maybe(con("bool"));
             self.unify(&v, &maybe_bool).map_err(|_| {
                 Fail::kinded(
                     crate::workspace::DiagKind::NotACondition,
@@ -4511,7 +4511,7 @@ impl<'w> Checker<'w> {
         // preventing it.
         let wrap = |this: &Self, on: bool, (k, t): (String, Ty)| match this.resolve(&t) {
             Ty::Con("maybe", _) => (k, t),
-            _ if on => (k, Ty::Con("maybe", vec![t])),
+            _ if on => (k, maybe(t)),
             _ => (k, t),
         };
         let lf: Vec<_> = lf.into_iter().map(|c| wrap(self, nullable.0, c)).collect();

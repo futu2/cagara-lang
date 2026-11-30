@@ -2028,7 +2028,7 @@ fn aggregate_nullability_is_explicit() {
     // Explicit nullable aggregates are the escape hatch: the signature says
     // `maybe`, so the template is the place that decides what NULL means.
     let t = ty(
-        "sumMaybeCustom : expr ?r (maybe a) -> agg (expr ?r (maybe a)) = sql \"SUM($1)\"\n",
+        "sumMaybeCustom : expr ?r (maybe ?a) -> agg (expr ?r (maybe ?a)) = sql \"SUM($1)\"\n",
         "sumMaybeCustom",
     );
     assert!(t.contains("agg"), "{t}");

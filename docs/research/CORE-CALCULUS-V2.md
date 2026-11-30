@@ -513,11 +513,21 @@ let a = self.conv_with_kind(&args[1], phase, names, Kind::Type)?;
 
 这些是纯加法，854 测试通过。
 
-### 下一步（正确的顺序）
+### 后续：已按正确顺序完成（提交 `36e2d7f`）
 
-1. 让 `conv_with_kind` 与 `conv` 共用 poly/sigil 逻辑（消除两套规则）
-2. **然后**才能加 kind 强制
-3. 最后处理 `expr` 的 phase 显式化
+第 1、2 步都做了，第 3 步待办：
+
+1. ✅ `conv_with_kind` 现在与 `conv` 一样先处理 `??r`（建 `Ty::Poly` 并登记）、
+   `?a`（`rigid_with_kind`）、再要求已知构造子。
+2. ✅ `expr` 的两个可见参数按 kind 检查：row 位置 `Kind::Row`，值位置
+   `Kind::Type`。`expr ?r (list int)` 现在被拒绝，而不是落成坏 SQL。
+3. ⬜ `expr` 的 phase 显式化。
+
+第 1 步顺带发现一处遗漏：测试 `aggregate_nullability_is_explicit` 写的是
+`expr ?r (maybe a)`——裸 `a`。`conv` 早就拒绝裸名（注释说 "type names are
+closed"，因为曾经的"单小写字母即变量"规则让 `amount = decimal` 与拼写错误
+都变成隐式变量），而 `maybe` 的参数是最后一个还能漏过裸名的位置。
 
 **教训**：`conv` 与 `conv_with_kind` 是两套并行实现，第二套只覆盖了 `KeyMap`
-一种 kind。任何「在第二套上加检查」的改动，都会因为它的缺口而放松别处。
+一种 kind。任何「在第二套上加检查」的改动，都会因为它的缺口而放松别处——
+所以补缺口必须**先于**加检查。

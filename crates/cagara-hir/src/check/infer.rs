@@ -973,7 +973,12 @@ impl<'w> Checker<'w> {
                         Ok(Ty::Con("decimal", params))
                     }
                     "expr" => {
-                        let r = self.conv(&args[0], phase, names)?;
+                        // `expr g r a`: the row is a row and the value is a type.
+                        // `conv_with_kind` enforces both, and it now applies the
+                        // same sigil and `??r` rules `conv` does, so a kinded
+                        // position cannot accept a spelling an unkinded one
+                        // rejects (see `CORE-CALCULUS-V2.md` §10).
+                        let r = self.conv_with_kind(&args[0], phase, names, Kind::Row)?;
                         // `expr ?r (row ?s)` is the public spelling for a
                         // record of column expressions used by select/update.
                         // The aggregate stage wraps this expression in
@@ -996,7 +1001,7 @@ impl<'w> Checker<'w> {
                                 return Ok(record_expr(phase.clone(), r, self.fresh_row(), output));
                             }
                         }
-                        let a = self.conv(&args[1], phase, names)?;
+                        let a = self.conv_with_kind(&args[1], phase, names, Kind::Type)?;
                         Ok(expr(phase.clone(), r, a))
                     }
                     // `keyMap ?m ?r` is the row term for applying mapper `m` to
@@ -1191,7 +1196,43 @@ impl<'w> Checker<'w> {
             TypeExpr::Nat(..) => Err(Fail::from(
                 "a number is not a type; `decimal p s` is the type that takes one",
             )),
-            TypeExpr::App { head, args, .. } => {
+            TypeExpr::App {
+                head,
+                args,
+                var,
+                poly,
+                ..
+            } => {
+                // The same three cases `conv` starts with, in the same order, so a
+                // kinded position cannot accept a spelling an unkinded one rejects.
+                // Skipping them was what made `expr r int` — a bare name where the
+                // `?` sigil is required — compile once this path was used for
+                // `expr`, and what silently demoted `??r` from `Ty::Poly` to a
+                // rigid row (see `CORE-CALCULUS-V2.md` §10).
+                if *poly {
+                    if !args.is_empty() {
+                        return Err(Fail::from(format!(
+                            "`??{head}` is a row-polymorphic type variable and takes no arguments"
+                        )));
+                    }
+                    let key = format!("??{head}");
+                    if let Some(t) = names.get(&key) {
+                        return Ok(t.clone());
+                    }
+                    let id = self.poly_next;
+                    self.poly_next += 1;
+                    let t = Ty::Poly(id, head.clone());
+                    names.insert(key, t.clone());
+                    return Ok(t);
+                }
+                if *var {
+                    if !args.is_empty() {
+                        return Err(Fail::from(format!(
+                            "`?{head}` is a type variable and takes no arguments"
+                        )));
+                    }
+                    return Ok(self.rigid_with_kind(head, names, expected_kind));
+                }
                 // `row ?s` is the record-in-expression-position marker; its
                 // argument is a Row regardless of the kind expected here. See
                 // the same case in `conv`.
@@ -1202,9 +1243,6 @@ impl<'w> Checker<'w> {
                     return self.conv_with_kind(&args[0], phase, names, Kind::Row);
                 }
                 let Some(&(_name, _arity)) = CONS.iter().find(|(n, _)| *n == head.as_str()) else {
-                    if args.is_empty() {
-                        return Ok(self.rigid_with_kind(head, names, expected_kind));
-                    }
                     return Err(Fail::from(format!("unknown type constructor `{head}`")));
                 };
                 // If it's a known constructor, use regular conv

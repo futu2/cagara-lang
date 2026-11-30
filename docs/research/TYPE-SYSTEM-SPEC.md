@@ -59,6 +59,24 @@ r, s ::= ⟨⟩
        | ⟨l₁:T₁, …, lₙ:Tₙ | r⟩        r 是 Empty 或行变量
 ```
 
+### 2.0 `expr` 的槽位是强制的
+
+```text
+expr :: Phase → Row → Type → Type
+```
+
+**三个槽，一个不少。** 没有「省略 phase 用两槽」的第二种形式。
+
+**曾经存在第二种**：注释里说「`expr` carries three slots where the phase is
+explicit and two where it is the row phase」，所以 `coerce` 规则 6 和
+`is_row_free` 都按 `ea.len() == 3 || ea.len() == 2` 分支处理。
+
+**实测该分支是死代码**：把 `is_row_free` 的两槽路径改成 `panic!`，跑全量
+854 测试——**一次也不触发**。构造函数 `expr(p, r, a)` 始终产生 3 槽，
+没有任何地方手工造 2 槽。
+
+已删除两槽路径，`is_row_free` 现在 `debug_assert!(ea.len() == 3)`。
+
 ### 2.1 唯一表示
 
 **`agg` 和 `win` 不是独立类型。** 一个聚合表达式就是 `expr agg r a`；

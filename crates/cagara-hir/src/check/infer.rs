@@ -2843,18 +2843,17 @@ impl<'w> Checker<'w> {
             // expression type: a column reference binds its row, so the
             // coercion does not apply and the overload is chosen by the
             // column's declared type instead of being ambiguous.
-            // `expr` carries three slots where the phase is explicit and two
-            // where it is the row phase, so both shapes are read here.
+            // `expr` always carries three slots — phase, row, value — so the
+            // value is `ea[2]` and there is no second shape to read.
             (Ty::Con("expr", ea), want)
-                if (ea.len() == 3 || ea.len() == 2)
+                if ea.len() == 3
                     && self.is_row_free(ea)
                     && matches!(
                         self.resolve(want),
                         Ty::Con(s, sa) if sa.is_empty() && SCALARS.contains(&s)
                     ) =>
             {
-                let value = if ea.len() == 3 { &ea[2] } else { &ea[1] };
-                self.unify(value, want)
+                self.unify(&ea[2], want)
             }
             // A join predicate: `bool` in the signature, `maybe bool` accepted.
             //
@@ -2992,17 +2991,17 @@ impl<'w> Checker<'w> {
     /// inner row in the same way, and it is *not* a value — it is a row
     /// computation, which the phase slot says.
     fn is_row_free(&self, ea: &[Ty]) -> bool {
-        let (row, phase_ok) = if ea.len() == 3 {
-            (
-                &ea[1],
-                matches!(
-                    self.resolve(&ea[0]),
-                    Ty::Con("row", _) | Ty::Con("const", _) | Ty::Var(_)
-                ),
-            )
-        } else {
-            (&ea[0], true)
-        };
+        // `expr` is always `[phase, row, value]`; a two-slot shape existed while
+        // the phase was optional and no longer does.
+        let debug_assert_len = ea.len() == 3;
+        debug_assert!(debug_assert_len, "`expr` must have three slots");
+        let (row, phase_ok) = (
+            &ea[1],
+            matches!(
+                self.resolve(&ea[0]),
+                Ty::Con("row", _) | Ty::Con("const", _) | Ty::Var(_)
+            ),
+        );
         phase_ok && matches!(self.resolve(row), Ty::Var(_))
     }
 

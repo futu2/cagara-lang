@@ -66,20 +66,6 @@ pub(crate) enum Ty {
     /// and `CONS` is a static table, so a user cannot introduce one that this
     /// would have to interpret.
     Stuck(RowOp, Vec<Ty>),
-    /// Merge two rows: right-wins on collision, keeps old field positions,
-    /// appends labels that occur only in the right row.
-    Merge(Box<Ty>, Box<Ty>),
-    /// Value mapping over a row: every field type wrapped by the witness the
-    /// label names. The witness is a *label* (`Ty::Sym("nullable")`, say) rather
-    /// than a closed `ValueMap`, so it can still be a signature's variable —
-    /// `mapValue ?w ?r` with `valueLabel ?w` — and travel in the type exactly as a
-    /// `keyMap`'s mapper does.
-    MapValue(Box<Ty>, Box<Ty>),
-    /// Remove one named field from a row: `removeKey ?k ?r`. The label is a type
-    /// (normally `Sym`), so a signature's `k` links to the result. It reduces
-    /// once the label is a `Sym`, `r` is closed, and `r` contains the label;
-    /// the missing-column error is reported by the stage that registered it.
-    RemoveKey(Box<Ty>, Box<Ty>),
     /// A string literal used as a type: the type of `"k"` in `symbol ?k`. It
     /// unifies only with the identical literal, so `symbol ?k` is an ordinary
     /// `Type` variable that the call site binds to `Sym("k")`.
@@ -109,15 +95,48 @@ pub(crate) enum RowOp {
     /// The left operand comes first because the rename *depends on it*: which
     /// names collide is decided by the left row, so this is not commutative.
     JoinOverlay,
+    /// `mapValue w r` — apply the value wrapper `w` to every field of `r`.
+    ///
+    /// `w` is a `Sym` naming one of `reduce::value_map_of`'s wrappers, so the
+    /// operation carries its wrapper as a label and the function is recovered
+    /// from that label. Nothing is lost by keeping it in the operands instead of
+    /// a `ValueMap`.
+    MapValue,
+    /// `removeKey k r` — drop the field `k` from `r`.
+    Remove,
 }
 
 /// A type-level row operation that could not be reduced because an operand is
 /// still a variable — a neutral term.
 ///
 /// `args` are the operands in source order. The function `op` names is applied by
-/// `Checker::whnf`, which reduces the term once enough of `args` is known.
+/// [`apply_row_op`], which reconstructs the term through the operation's own
+/// smart constructor: it reduces when the operands now allow it and returns the
+/// same neutral term otherwise.
 pub(crate) fn stuck(op: RowOp, args: Vec<Ty>) -> Ty {
     Ty::Stuck(op, args)
+}
+
+/// Re-apply the function a neutral term names to its operands.
+///
+/// Returns the reduced row when the operands allow it, and the same neutral term
+/// when they do not. This is the one place a `Stuck` is turned back into an
+/// application, so `whnf` and `zonk` — the two entry points that re-try a term
+/// once more of it is known — cannot come to disagree about which operation
+/// reduces under what conditions. A term whose operands were unknown when it was
+/// built is the common case: a pipeline's left side arrives after the stage
+/// that names it.
+pub(crate) fn apply_row_op(op: RowOp, args: Vec<Ty>) -> Ty {
+    let two = match args.len() {
+        2 => (args[0].clone(), args[1].clone()),
+        _ => return stuck(op, args),
+    };
+    match op {
+        RowOp::Merge => merge_rows(two.0, two.1),
+        RowOp::JoinOverlay => join_overlay(two.0, two.1),
+        RowOp::MapValue => map_value(two.0, two.1),
+        RowOp::Remove => remove_key(two.0, two.1),
+    }
 }
 
 /// Key mapping witnesses: closed, first-order transformations on field names.
@@ -415,6 +434,31 @@ pub(crate) fn join_overlay(l: Ty, r: Ty) -> Ty {
     Ty::Row(crate::rules::join_columns(&lf, &rf), Box::new(tail))
 }
 
+/// `mapValue w r` — every field of `r` wrapped by the wrapper the label `w` names.
+///
+/// Stuck when `w` is not yet a `Sym` (a signature's `valueLabel ?v`) or when `r`
+/// is open: neither the wrapper nor the fields are known then.
+pub(crate) fn map_value(w: Ty, r: Ty) -> Ty {
+    // One rule, in `reduce`: the checker and the stage node both read it, and a
+    // second spelling here is how they could come to disagree about a wrapper.
+    match crate::check::reduce::reduce_mapvalues(&w, &r) {
+        Some(reduced) => reduced,
+        None => stuck(RowOp::MapValue, vec![w, r]),
+    }
+}
+
+/// `removeKey k r` — `r` without the field `k`.
+///
+/// Stuck until `k` is a `Sym` and `r` is a closed row that contains it. A missing
+/// label is not an error here: the stage that registered the removal reports it,
+/// so this returns the stuck term and leaves the message to the caller.
+pub(crate) fn remove_key(k: Ty, r: Ty) -> Ty {
+    match crate::check::reduce::reduce_removekey(&k, &r) {
+        Some(reduced) => reduced,
+        None => stuck(RowOp::Remove, vec![k, r]),
+    }
+}
+
 /// The type of a projection/update record argument.
 ///
 /// Surface signatures spell this as `expr ?r (row ?s)` (or
@@ -628,7 +672,6 @@ pub(crate) fn ty_to_scalar(t: &Ty) -> ScalarType {
         Ty::Fun(..) | Ty::Row(..) | Ty::Empty | Ty::MapKey(..) | Ty::KeyAffix(..) => {
             ScalarType::Unknown
         }
-        Ty::Merge(..) | Ty::MapValue(..) | Ty::RemoveKey(..) => ScalarType::Unknown,
     }
 }
 
@@ -644,26 +687,39 @@ pub(crate) fn ty_fields(t: &Ty) -> Vec<(String, ScalarType)> {
             .map(|(n, t)| (n.clone(), ty_to_scalar(t)))
             .collect(),
         Ty::Con("query", args) if args.len() == 1 => ty_fields(&args[0]),
-        // The merge rule is the reducer's, at the closed level. A stuck merge has
-        // the same answer: the columns it will produce are the overlay of its
-        // operands' columns whether or not the operation has been applied yet.
-        Ty::Merge(a, b) => overlay(ty_fields(a), ty_fields(b)),
-        Ty::Stuck(RowOp::Merge, args) if args.len() == 2 => {
-            overlay(ty_fields(&args[0]), ty_fields(&args[1]))
-        }
-        // A wrapper is a label: a `Sym` names one, and an open label is not
-        // known yet, so the columns are the input's until it is. The wrapping
-        // itself is the mapper's own rule, at the closed level.
-        Ty::MapValue(label, r) => {
-            let fields = ty_fields(r);
-            match value_map_of_label(label) {
-                Some(vm) => fields
-                    .into_iter()
-                    .map(|(n, t)| (n, vm.apply_scalar(t)))
-                    .collect(),
-                None => fields,
+        // A neutral term is read through its operands, at the closed level: the
+        // columns it will produce do not depend on whether the operation has
+        // been applied yet.
+        Ty::Stuck(op, args) if args.len() == 2 => match op {
+            // The overlay rule is the reducer's, at the closed level.
+            RowOp::Merge => overlay(ty_fields(&args[0]), ty_fields(&args[1])),
+            // A join keeps both sides: a shared name is *renamed*, not
+            // overwritten, so this is `join_columns` and not `overlay`.
+            RowOp::JoinOverlay => {
+                crate::rules::join_columns(&ty_fields(&args[0]), &ty_fields(&args[1]))
             }
-        }
+            // A wrapper is a label: a `Sym` names one, and an open label is not
+            // known yet, so the columns are the input's until it is. The wrapping
+            // itself is the mapper's own rule, at the closed level.
+            RowOp::MapValue => {
+                let fields = ty_fields(&args[1]);
+                match value_map_of_label(&args[0]) {
+                    Some(vm) => fields
+                        .into_iter()
+                        .map(|(n, t)| (n, vm.apply_scalar(t)))
+                        .collect(),
+                    None => fields,
+                }
+            }
+            // `removeKey k r` keeps every column but `k`.
+            RowOp::Remove => match &args[0] {
+                Ty::Sym(k) => ty_fields(&args[1])
+                    .into_iter()
+                    .filter(|(n, _)| n != k)
+                    .collect(),
+                _ => ty_fields(&args[1]),
+            },
+        },
         _ => vec![],
     }
 }
@@ -717,11 +773,7 @@ pub(crate) fn scheme_view(t: &Ty) -> SchemeView {
         },
         Ty::Fun(..) => SchemeView::Function,
         Ty::Sym(_) | Ty::Nat(_) => SchemeView::Open,
-        Ty::Merge(..)
-        | Ty::MapValue(..)
-        | Ty::MapKey(..)
-        | Ty::KeyAffix(..)
-        | Ty::RemoveKey(..) => {
+        Ty::MapKey(..) | Ty::KeyAffix(..) => {
             let fields = ty_fields(t);
             if fields.is_empty() {
                 SchemeView::Open
@@ -826,15 +878,6 @@ fn closed_fields(t: &Ty) -> Option<Vec<(String, ScalarType)>> {
                 .map(|(n, t)| (n.clone(), ty_to_scalar(t)))
                 .collect(),
         ),
-        // A closed merge or value-map reduces to concrete fields.
-        Ty::Merge(..) | Ty::MapValue(..) => {
-            let fields = ty_fields(t);
-            if fields.is_empty() {
-                None
-            } else {
-                Some(fields)
-            }
-        }
         // `query ?r` in a signature, or a row term still waiting on a variable:
         // the columns are not statically known.
         _ => None,

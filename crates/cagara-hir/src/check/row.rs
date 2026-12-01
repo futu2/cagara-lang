@@ -69,21 +69,20 @@ impl Row {
             Ty::Empty => Row::Empty,
             Ty::Row(fs, tail) => Row::Fields(fs.clone(), Box::new(Row::of_ty(tail))),
             Ty::MapKey(km, row) => Row::MapKeys((**km).clone(), Box::new(Row::of_ty(row))),
-            Ty::RemoveKey(k, row) => Row::Remove((**k).clone(), Box::new(Row::of_ty(row))),
-            Ty::Merge(left, right) => {
-                Row::Merge(Box::new(Row::of_ty(left)), Box::new(Row::of_ty(right)))
-            }
-            // A stuck operation is read through its operands, exactly like the
-            // unreduced form it replaced: `merge` overlays, `mapValue` wraps, and
-            // `removeKey` drops. Leaving any of them as `Row::Tail` would read a
-            // row that is only waiting as one that is unknown, which is how a
-            // column that the operation will produce goes missing.
+            // A neutral term is read through its operands: `merge` overlays,
+            // `mapValue` wraps, and `removeKey` drops, and `joinOverlay` overlays
+            // with a rename. Leaving any of them as `Row::Tail` would read a row
+            // that is only waiting as one that is unknown, which is how a column
+            // the operation will produce goes missing.
             Ty::Stuck(crate::check::ty::RowOp::Merge, args) if args.len() == 2 => Row::Merge(
                 Box::new(Row::of_ty(&args[0])),
                 Box::new(Row::of_ty(&args[1])),
             ),
-            Ty::MapValue(label, row) => {
-                Row::MapValues((**label).clone(), Box::new(Row::of_ty(row)))
+            Ty::Stuck(crate::check::ty::RowOp::MapValue, args) if args.len() == 2 => {
+                Row::MapValues(args[0].clone(), Box::new(Row::of_ty(&args[1])))
+            }
+            Ty::Stuck(crate::check::ty::RowOp::Remove, args) if args.len() == 2 => {
+                Row::Remove(args[0].clone(), Box::new(Row::of_ty(&args[1])))
             }
             other => Row::Tail(other.clone()),
         }
@@ -98,11 +97,9 @@ impl Row {
             Row::Empty => Ty::Empty,
             Row::Fields(fs, tail) => row(fs.clone(), tail.to_ty()),
             Row::MapKeys(km, row) => Ty::MapKey(Box::new(km.clone()), Box::new(row.to_ty())),
-            Row::Remove(k, row) => Ty::RemoveKey(Box::new(k.clone()), Box::new(row.to_ty())),
-            Row::Merge(left, right) => Ty::Merge(Box::new(left.to_ty()), Box::new(right.to_ty())),
-            Row::MapValues(label, row) => {
-                Ty::MapValue(Box::new(label.clone()), Box::new(row.to_ty()))
-            }
+            Row::Remove(k, row) => remove_key(k.clone(), row.to_ty()),
+            Row::Merge(left, right) => merge_rows(left.to_ty(), right.to_ty()),
+            Row::MapValues(label, row) => map_value(label.clone(), row.to_ty()),
         }
     }
 }
@@ -251,7 +248,7 @@ fn reduce(env: &impl RowEnv, t: Ty) -> RowOutcome {
                 match reduce_removekey(&label, &row) {
                     Some(reduced) => cur = env.resolve(&reduced),
                     None => {
-                        let tail = Ty::RemoveKey(Box::new(label.clone()), Box::new(row));
+                        let tail = remove_key(label.clone(), row);
                         // A known label over a closed row is the one case that
                         // is a failure rather than a wait: there is nothing
                         // left to bind, so the column really is absent.
@@ -280,9 +277,7 @@ fn reduce(env: &impl RowEnv, t: Ty) -> RowOutcome {
                 let right = row_or_tail(rf, rt);
                 match reduce_merge(&left, &right) {
                     Some(reduced) => cur = env.resolve(&reduced),
-                    None => {
-                        return RowOutcome::Open(fields, Ty::Merge(Box::new(left), Box::new(right)))
-                    }
+                    None => return RowOutcome::Open(fields, merge_rows(left, right)),
                 }
             }
             Row::MapValues(label, inner) => {
@@ -294,7 +289,7 @@ fn reduce(env: &impl RowEnv, t: Ty) -> RowOutcome {
                 match reduce_mapvalues(&label, &row) {
                     Some(reduced) => cur = env.resolve(&reduced),
                     None => {
-                        let tail = Ty::MapValue(Box::new(label.clone()), Box::new(row));
+                        let tail = map_value(label.clone(), row);
                         // A known label that names no wrapper, over a closed
                         // row, is a failure rather than a wait: there is
                         // nothing left to bind.
@@ -471,10 +466,7 @@ mod tests {
     #[test]
     fn a_missing_label_is_the_operations_error() {
         // A known label over a closed row is a failure, not a wait.
-        let removed = Ty::RemoveKey(
-            Box::new(Ty::Sym("nope".to_string())),
-            Box::new(two_columns()),
-        );
+        let removed = remove_key(Ty::Sym("nope".to_string()), two_columns());
         match reduce_row(&Unbound, &removed) {
             RowOutcome::Failed { error, .. } => {
                 assert!(
@@ -486,13 +478,13 @@ mod tests {
         }
         // The same removal over an open row waits instead: the column may still
         // arrive.
-        let waiting = Ty::RemoveKey(Box::new(Ty::Sym("nope".to_string())), Box::new(Ty::Var(0)));
+        let waiting = remove_key(Ty::Sym("nope".to_string()), Ty::Var(0));
         assert!(matches!(
             reduce_row(&Unbound, &waiting),
             RowOutcome::Open(..)
         ));
         // And an unbound label waits too, whatever the row says.
-        let unbound = Ty::RemoveKey(Box::new(Ty::Var(1)), Box::new(two_columns()));
+        let unbound = remove_key(Ty::Var(1), two_columns());
         assert!(matches!(
             reduce_row(&Unbound, &unbound),
             RowOutcome::Open(..)
@@ -501,7 +493,7 @@ mod tests {
 
     #[test]
     fn a_removal_keeps_the_order_of_the_rest() {
-        let removed = Ty::RemoveKey(Box::new(Ty::Sym("id".to_string())), Box::new(two_columns()));
+        let removed = remove_key(Ty::Sym("id".to_string()), two_columns());
         assert_eq!(names(reduce_row(&Unbound, &removed)), vec!["name"]);
     }
 
@@ -543,7 +535,7 @@ mod tests {
             ],
             Ty::Empty,
         );
-        let merged = reduce_row(&Unbound, &Ty::Merge(Box::new(left), Box::new(right)));
+        let merged = reduce_row(&Unbound, &merge_rows(left, right));
         let RowOutcome::Closed(fields) = merged else {
             panic!("expected a closed merge, got {merged:?}");
         };
@@ -557,10 +549,7 @@ mod tests {
     fn a_value_map_wraps_every_field_type() {
         let mapped = reduce_row(
             &Unbound,
-            &Ty::MapValue(
-                Box::new(Ty::Sym("nullable".to_string())),
-                Box::new(two_columns()),
-            ),
+            &map_value(Ty::Sym("nullable".to_string()), two_columns()),
         );
         let RowOutcome::Closed(fields) = mapped else {
             panic!("expected a closed row, got {mapped:?}");

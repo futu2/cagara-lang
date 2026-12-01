@@ -293,6 +293,8 @@ impl<'w> Checker<'w> {
                 out.push_str(match op {
                     crate::check::ty::RowOp::Merge => "stuck(merge",
                     crate::check::ty::RowOp::JoinOverlay => "stuck(joinOverlay",
+                    crate::check::ty::RowOp::MapValue => "stuck(mapValue",
+                    crate::check::ty::RowOp::Remove => "stuck(removeKey",
                 });
                 for a in args {
                     out.push(' ');
@@ -359,27 +361,6 @@ impl<'w> Checker<'w> {
             Ty::MapKey(m, r) => {
                 out.push_str("keyMap(");
                 out.push_str(&format!("{:?}", m));
-                out.push(',');
-                self.fingerprint_into(&r, out);
-                out.push(')');
-            }
-            Ty::RemoveKey(k, row) => {
-                out.push_str("removeKey(");
-                self.fingerprint_into(&k, out);
-                out.push(',');
-                self.fingerprint_into(&row, out);
-                out.push(')');
-            }
-            Ty::Merge(left, right) => {
-                out.push_str("merge(");
-                self.fingerprint_into(&left, out);
-                out.push(',');
-                self.fingerprint_into(&right, out);
-                out.push(')');
-            }
-            Ty::MapValue(v, r) => {
-                out.push_str("mapvalue(");
-                out.push_str(&format!("{:?}", v));
                 out.push(',');
                 self.fingerprint_into(&r, out);
                 out.push(')');

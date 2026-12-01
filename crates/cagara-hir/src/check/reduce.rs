@@ -116,27 +116,17 @@ pub(crate) fn reduce_merge(left: &Ty, right: &Ty) -> Option<Ty> {
     Some(Ty::Row(overlay(left_fields, right_fields), Box::new(tail)))
 }
 
-/// `joinOverlay l r` reduced, or `None` when either side is open.
-///
-/// Delegates to the smart constructor, which is the same rule: the row a join
-/// produces and the row `joinOverlay` reduces to must not be two spellings.
-pub(crate) fn reduce_join_overlay(l: &Ty, r: &Ty) -> Option<Ty> {
-    match crate::check::ty::join_overlay(l.clone(), r.clone()) {
-        Ty::Stuck(..) => None,
-        other => Some(other),
-    }
-}
-
 /// Reduce a stuck row operation at the top of `t`, if its operands allow it.
 ///
-/// Only `merge` has a reducer that is a function of the operands alone; the
-/// others are reduced by the constraints that own their wrapper values.
+/// Only `merge` needs this eager retry: it is the one whose operands are
+/// themselves rows that can be stuck, so `merge (merge a b) c` has to look
+/// inside its left operand. The others are reduced by their smart
+/// constructors, which the callers already go through.
 fn reduce_inner(t: &Ty) -> Option<Ty> {
     match t {
         Ty::Stuck(crate::check::ty::RowOp::Merge, args) if args.len() == 2 => {
             reduce_merge(&args[0], &args[1])
         }
-        Ty::Merge(a, b) => reduce_merge(a, b),
         _ => None,
     }
 }
@@ -255,9 +245,6 @@ pub(crate) fn kind_of(t: &Ty, vars: &[VarInfo]) -> Kind {
         // kind.
         Ty::Stuck(..) => Kind::Row,
         Ty::MapKey(_, _) => Kind::Row,
-        Ty::Merge(_, _) => Kind::Row,
-        Ty::MapValue(_, _) => Kind::Row,
-        Ty::RemoveKey(_, _) => Kind::Row,
         // A key affix is a `KeyMap`-kinded symbol: the argument of `keyMap`.
         Ty::KeyAffix(_, _) => Kind::KeyMap,
     }

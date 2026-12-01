@@ -120,18 +120,6 @@ impl Printer {
                 let s = format!("keyMap {} {}", self.ty(km, 2), self.ty(row, 2));
                 paren(s, prec >= 2)
             }
-            Ty::Merge(left, right) => {
-                let s = format!("merge {} {}", self.ty(left, 2), self.ty(right, 2));
-                paren(s, prec >= 2)
-            }
-            Ty::MapValue(label, row) => {
-                let s = format!("mapValue {} {}", self.ty(label, 2), self.ty(row, 2));
-                paren(s, prec >= 2)
-            }
-            Ty::RemoveKey(k, row) => {
-                let s = format!("removeKey {} {}", self.ty(k, 2), self.ty(row, 2));
-                paren(s, prec >= 2)
-            }
             Ty::Fun(a, b) => {
                 let s = format!("{} -> {}", self.ty(a, 1), self.ty(b, 0));
                 paren(s, prec >= 1)
@@ -143,6 +131,8 @@ impl Printer {
                 let mut s = match op {
                     crate::check::ty::RowOp::Merge => "merge".to_string(),
                     crate::check::ty::RowOp::JoinOverlay => "joinOverlay".to_string(),
+                    crate::check::ty::RowOp::MapValue => "mapValue".to_string(),
+                    crate::check::ty::RowOp::Remove => "removeKey".to_string(),
                 };
                 for a in args {
                     s.push(' ');

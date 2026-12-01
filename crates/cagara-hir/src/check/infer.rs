@@ -1025,7 +1025,7 @@ impl<'w> Checker<'w> {
                         }
                     }
                     // `merge ?r ?s` — right wins on a name collision, and names
-                    // only in `s` are appended. A row former, like `Ty::Merge`.
+                    // only in `s` are appended.
                     "merge" => {
                         let l = self.conv_with_kind(&args[0], phase, names, Kind::Row)?;
                         let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
@@ -1049,7 +1049,7 @@ impl<'w> Checker<'w> {
                         let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
                         match reduce_removekey(&k, &r) {
                             Some(reduced) => Ok(reduced),
-                            None => Ok(Ty::RemoveKey(Box::new(k), Box::new(r))),
+                            None => Ok(remove_key(k, r)),
                         }
                     }
                     // `mapValue ?w ?r` — wrap every field type of `r` with the
@@ -1060,7 +1060,7 @@ impl<'w> Checker<'w> {
                     "mapValue" => {
                         let w = self.conv_valuemap_label(&args[0], names)?;
                         let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
-                        Ok(Ty::MapValue(Box::new(w), Box::new(r)))
+                        Ok(map_value(w, r))
                     }
                     // `keymapper m` introduces a `KeyMap`-kinded variable `m`,
                     // for a signature that takes a mapper as an argument:
@@ -1558,18 +1558,6 @@ impl<'w> Checker<'w> {
                 Box::new(self.freshen_poly(km)),
                 Box::new(self.freshen_poly(r)),
             ),
-            Ty::Merge(a, b) => Ty::Merge(
-                Box::new(self.freshen_poly(a)),
-                Box::new(self.freshen_poly(b)),
-            ),
-            Ty::MapValue(l, r) => Ty::MapValue(
-                Box::new(self.freshen_poly(l)),
-                Box::new(self.freshen_poly(r)),
-            ),
-            Ty::RemoveKey(k, r) => Ty::RemoveKey(
-                Box::new(self.freshen_poly(k)),
-                Box::new(self.freshen_poly(r)),
-            ),
             other => other.clone(),
         }
     }
@@ -1609,18 +1597,6 @@ impl<'w> Checker<'w> {
             Ty::Stuck(op, args) => {
                 Ty::Stuck(op, args.iter().map(|a| self.inst(a, map, gens)).collect())
             }
-            Ty::Merge(left, right) => Ty::Merge(
-                Box::new(self.inst(&left, map, gens)),
-                Box::new(self.inst(&right, map, gens)),
-            ),
-            Ty::MapValue(label, row) => Ty::MapValue(
-                Box::new(self.inst(&label, map, gens)),
-                Box::new(self.inst(&row, map, gens)),
-            ),
-            Ty::RemoveKey(k, row) => Ty::RemoveKey(
-                Box::new(self.inst(&k, map, gens)),
-                Box::new(self.inst(&row, map, gens)),
-            ),
             t @ (Ty::Var(_) | Ty::Rigid(..) | Ty::Empty | Ty::Sym(_)) => t,
         }
     }
@@ -1714,18 +1690,6 @@ impl<'w> Checker<'w> {
             Ty::Stuck(op, args) => {
                 Ty::Stuck(op, args.iter().map(|a| self.gen(a, map, gens)).collect())
             }
-            Ty::Merge(left, right) => Ty::Merge(
-                Box::new(self.gen(&left, map, gens)),
-                Box::new(self.gen(&right, map, gens)),
-            ),
-            Ty::MapValue(label, row) => Ty::MapValue(
-                Box::new(self.gen(&label, map, gens)),
-                Box::new(self.gen(&row, map, gens)),
-            ),
-            Ty::RemoveKey(k, row) => Ty::RemoveKey(
-                Box::new(self.gen(&k, map, gens)),
-                Box::new(self.gen(&row, map, gens)),
-            ),
             t @ (Ty::Gen(_) | Ty::Empty) => t,
         }
     }
@@ -3488,7 +3452,7 @@ impl<'w> Checker<'w> {
             // than something a later pass recovers from a composed result.
             Omit => {
                 let (k, r) = (self.fresh(), self.fresh_row());
-                let out = Ty::RemoveKey(Box::new(k.clone()), Box::new(r.clone()));
+                let out = remove_key(k.clone(), r.clone());
                 self.pending.push((
                     Cons::Omit {
                         label: k.clone(),
@@ -3507,7 +3471,7 @@ impl<'w> Checker<'w> {
             // recovers from a composed result.
             MapValue => {
                 let (w, r) = (self.fresh(), self.fresh_row());
-                let out = Ty::MapValue(Box::new(w.clone()), Box::new(r.clone()));
+                let out = map_value(w.clone(), r.clone());
                 self.pending.push((
                     Cons::MapValue {
                         label: w.clone(),
@@ -4535,13 +4499,11 @@ impl<'w> Checker<'w> {
         // type. Bind those row operands from the actual inputs before
         // comparing the computed output, so fields discovered by the
         // predicate (`.<id`) cannot leave the public merge open.
-        // The operands have to be read from either spelling: `Merge` is the
-        // term the reducer has not applied, and `Stuck(Merge, ..)` is the same
-        // thing once `merge_rows` records it as neutral. Both mean "a merge of
-        // these two rows", so both bind the same way.
+        // The operands are read out of the neutral term: a merge the reducer
+        // has not applied is `Stuck(Merge, [l, r])`, and those are exactly the
+        // rows to bind back to the concrete inputs.
         let merge_parts = |t: &Ty| -> Option<(Ty, Ty)> {
             match t {
-                Ty::Merge(a, b) => Some(((**a).clone(), (**b).clone())),
                 Ty::Stuck(crate::check::ty::RowOp::Merge, args) if args.len() == 2 => {
                     Some((args[0].clone(), args[1].clone()))
                 }
@@ -4555,7 +4517,9 @@ impl<'w> Checker<'w> {
                     // Outer-join signatures wrap the missing side in
                     // `mapValue`; the join input itself still has the
                     // unwrapped row.
-                    Ty::MapValue(_, row) => this.unify(input, &row),
+                    Ty::Stuck(crate::check::ty::RowOp::MapValue, args) if args.len() == 2 => {
+                        this.unify(input, &args[1])
+                    }
                     _ => this.unify(input, schema),
                 }
             };

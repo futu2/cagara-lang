@@ -49,46 +49,32 @@ impl<'w> Checker<'w> {
     /// Reduce a type one step: the weak head normal form of the type-level
     /// language.
     ///
-    /// A row is a map; `merge`, `mapValue` and `removeKey` are functions on it.
-    /// A function applied to a row that has fields computes; applied to a
-    /// variable it is stuck, and the term is returned unchanged — that is a
-    /// neutral term, and the `Ty::Merge`/`MapValue`/`RemoveKey` variants *are*
-    /// the neutral terms today.
+    /// A row is a map; `merge`, `joinOverlay`, `mapValue` and `removeKey` are
+    /// functions on it. A function applied to a row that has fields computes;
+    /// applied to a variable it is stuck, and the term is a `Ty::Stuck` naming
+    /// the function and keeping its operands. There is one shape for a neutral
+    /// term, whatever the function — not one `Ty` variant per operation.
     ///
     /// This is the single entry point those functions share. Without it each
     /// caller decides for itself whether to try reducing, which is how the same
     /// operation can compute in one place and wait in another.
     ///
-    /// It does not loop: `reduce_merge` recurses only on a tail, and a tail that
-    /// is a variable stops it.
+    /// It does not loop: each reducer recurses only into its operands, which
+    /// strictly shrink, and a variable stops it.
     pub(crate) fn whnf(&mut self, t: &Ty) -> Ty {
         let t = self.resolve(t);
         match &t {
-            Ty::Merge(a, b) => match crate::check::reduce::reduce_merge(a, b) {
-                Some(reduced) => self.whnf(&reduced),
-                None => t.clone(),
-            },
             Ty::MapKey(km, row) => match crate::check::reduce::reduce_mapkey(km, row) {
                 Some(reduced) => self.whnf(&reduced),
                 None => t.clone(),
             },
-            // A neutral term: try the function it names. `mapValue` needs the
-            // wrapper's `ValueMap` rather than a `Ty`, so it reduces at the
-            // constraint that owns it (`step_map_value`); `removeKey` has no
-            // reducer yet. Both come back unchanged.
-            Ty::Stuck(RowOp::Merge, args) if args.len() == 2 => {
-                match crate::check::reduce::reduce_merge(&args[0], &args[1]) {
-                    Some(reduced) => self.whnf(&reduced),
-                    None => t.clone(),
-                }
-            }
-            Ty::Stuck(RowOp::JoinOverlay, args) if args.len() == 2 => {
-                match crate::check::reduce::reduce_join_overlay(&args[0], &args[1]) {
-                    Some(reduced) => self.whnf(&reduced),
-                    None => t.clone(),
-                }
-            }
-            Ty::Stuck(..) => t.clone(),
+            // A neutral term: re-apply the function it names. The application
+            // reduces when the operands now allow it, and comes back as the same
+            // neutral term when they do not.
+            Ty::Stuck(op, args) => match apply_row_op(*op, args.clone()) {
+                reduced @ Ty::Stuck(..) => reduced,
+                reduced => self.whnf(&reduced),
+            },
             _ => t.clone(),
         }
     }
@@ -152,11 +138,8 @@ impl<'w> Checker<'w> {
             match cur {
                 Ty::MapKey(..) => return true,
                 Ty::Row(_, tail) => cur = self.resolve(&tail),
-                Ty::Merge(left, _) => cur = self.resolve(&left),
-                Ty::MapValue(label, row) => {
-                    cur = self.resolve(&row);
-                    let _ = label;
-                }
+                Ty::Stuck(RowOp::Merge, args) if !args.is_empty() => cur = self.resolve(&args[0]),
+                Ty::Stuck(RowOp::MapValue, args) if args.len() == 2 => cur = self.resolve(&args[1]),
                 _ => return false,
             }
         }
@@ -180,7 +163,7 @@ impl<'w> Checker<'w> {
     pub(crate) fn row_open(&self, t: &Ty) -> bool {
         matches!(
             self.flatten(t).1,
-            Ty::Var(_) | Ty::MapKey(..) | Ty::Merge(..) | Ty::MapValue(..) | Ty::RemoveKey(..)
+            Ty::Var(_) | Ty::MapKey(..) | Ty::Stuck(..)
         )
     }
 
@@ -227,39 +210,15 @@ impl<'w> Checker<'w> {
             // `merge ?a ?b` a use site produces.
             Ty::Stuck(op, args) => {
                 let args: Vec<Ty> = args.iter().map(|a| self.zonk(a)).collect();
-                if op == RowOp::Merge && args.len() == 2 {
-                    if let Some(reduced) = reduce_merge(&args[0], &args[1]) {
-                        return self.zonk(&reduced);
-                    }
-                }
-                Ty::Stuck(op, args)
-            }
-            Ty::Merge(left, right) => {
-                let left = self.zonk(&left);
-                let right = self.zonk(&right);
-                // Try to reduce after zonking
-                if let Some(reduced) = reduce_merge(&left, &right) {
-                    self.zonk(&reduced)
-                } else {
-                    Ty::Merge(Box::new(left), Box::new(right))
-                }
-            }
-            Ty::MapValue(label, row) => {
-                let label = self.zonk(&label);
-                let row = self.zonk(&row);
-                // Try to reduce after zonking
-                if let Some(reduced) = reduce_mapvalues(&label, &row) {
-                    self.zonk(&reduced)
-                } else {
-                    Ty::MapValue(Box::new(label), Box::new(row))
-                }
-            }
-            Ty::RemoveKey(k, row) => {
-                let k = self.zonk(&k);
-                let row = self.zonk(&row);
-                match reduce_removekey(&k, &row) {
-                    Some(reduced) => self.zonk(&reduced),
-                    None => Ty::RemoveKey(Box::new(k), Box::new(row)),
+                // Re-apply the operation to the zonked operands. This is what
+                // makes a deferred term — `a = users & mv "nullable"`, where `mv`
+                // names `mapValue ?w ?r` and `?w` is only bound at the call site
+                // — reduce for printing, for `--types`, and for comparing against
+                // a row the stage already computed. Without it the term was
+                // correct but never shown in its computed form.
+                match apply_row_op(op, args) {
+                    reduced @ Ty::Stuck(..) => reduced,
+                    reduced => self.zonk(&reduced),
                 }
             }
             o => o,
@@ -273,9 +232,7 @@ impl<'w> Checker<'w> {
             Ty::Fun(a, b) => self.occurs(v, &a) || self.occurs(v, &b),
             Ty::Row(fs, tail) => fs.iter().any(|(_, t)| self.occurs(v, t)) || self.occurs(v, &tail),
             Ty::MapKey(_, row) => self.occurs(v, &row),
-            Ty::Merge(left, right) => self.occurs(v, &left) || self.occurs(v, &right),
-            Ty::MapValue(label, row) => self.occurs(v, &label) || self.occurs(v, &row),
-            Ty::RemoveKey(_, row) => self.occurs(v, &row),
+            Ty::Stuck(_, args) => args.iter().any(|a| self.occurs(v, a)),
             _ => false,
         }
     }
@@ -601,22 +558,6 @@ impl<'w> Checker<'w> {
                 self.unify(&ka, &kb)?;
                 self.unify(&ra, &rb)
             }
-            // Open row formers must unify structurally. Sending two
-            // unresolved `merge`/`mapValue` terms through `unify_rows` would
-            // flatten each one back to itself and recurse forever.
-            (Ty::Merge(al, ar), Ty::Merge(el, er)) => {
-                let (al, ar, el, er) = (al.clone(), ar.clone(), el.clone(), er.clone());
-                self.unify(&al, &el)?;
-                self.unify(&ar, &er)
-            }
-            // Two value-map terms unify componentwise: the labels first, so an
-            // unbound one can adopt the witness the other side names, then the
-            // rows they wrap.
-            (Ty::MapValue(al, ar), Ty::MapValue(el, er)) => {
-                let (al, ar, el, er) = (al.clone(), ar.clone(), el.clone(), er.clone());
-                self.unify(&al, &el)?;
-                self.unify(&ar, &er)
-            }
             // A `keyMap` term facing a concrete row reduces first, so a stage's
             // `query (keyMap (prefix "u_") s)` and an annotation's
             // `query { u_id = … }` are the same type. This must come before the
@@ -642,53 +583,23 @@ impl<'w> Checker<'w> {
                     _ => Ok(()),
                 }
             }
-            // Two `removeKey` terms unify structurally, componentwise. This
-            // must come before the flattening arm below: both sides flatten to
-            // an empty field list plus the term as their tail, so comparing the
-            // tails there would re-enter this unification on the same terms and
-            // recurse until the depth bound. It is also the honest reading —
-            // `removeKey ?k ?r` is equal to `removeKey ?k' r'` exactly when the
-            // labels and the rows are.
-            // The stuck spellings, structurally identical to the formers above.
-            (Ty::RemoveKey(ka, ra), Ty::RemoveKey(kb, rb)) => {
-                let (ka, ra, kb, rb) = (ka.clone(), ra.clone(), kb.clone(), rb.clone());
-                self.unify(&ka, &kb)?;
-                self.unify(&ra, &rb)
-            }
-            // `removeKey` against anything else is a row former like `merge`:
-            // an unreduced term is compared through its flattened row, so it
-            // waits until its inner row is known instead of being read as final.
-            (Ty::RemoveKey(..), _) | (_, Ty::RemoveKey(..)) => self.unify_rows(&a, &e),
-            // A row compared with any row former — including a stuck one — goes
-            // through the flattening rule: an unreduced term is read through its
-            // fields, so it waits until its operands are known instead of being
-            // treated as a distinct type. `Stuck(..)` has to be here explicitly:
-            // without it a stuck merge and the row it should equal print the same
-            // and fail to unify.
-            (
-                Ty::Row(..),
-                Ty::Row(..)
-                | Ty::Empty
-                | Ty::Rigid(..)
-                | Ty::Merge(..)
-                | Ty::MapValue(..)
-                | Ty::Stuck(..),
-            )
-            | (
-                Ty::Empty | Ty::Rigid(..) | Ty::Merge(..) | Ty::MapValue(..) | Ty::Stuck(..),
-                Ty::Row(..),
-            )
-            | (Ty::Merge(..), Ty::Empty | Ty::Rigid(..) | Ty::MapValue(..) | Ty::Stuck(..))
-            | (Ty::MapValue(..), Ty::Merge(..) | Ty::Empty | Ty::Rigid(..) | Ty::Stuck(..))
-            | (Ty::Stuck(..), Ty::Empty | Ty::Rigid(..) | Ty::Merge(..) | Ty::MapValue(..))
-            | (Ty::Empty | Ty::Rigid(..), Ty::Stuck(..) | Ty::Merge(..) | Ty::MapValue(..)) => {
-                self.unify_rows(&a, &e)
-            }
             // Two neutral terms unify when they name the same function and their
-            // operands unify. This is the structural rule, and without it
-            // `merge ?r ?s` in a signature never matches the `merge ?a ?b` a use
-            // site builds — the two print identically and fail to unify, which is
-            // the worst kind of error message.
+            // operands unify. This is the ordinary structural rule, and it is
+            // what makes `merge ?r ?s` in a signature match the `merge ?a ?b` a
+            // use site builds — the two print identically and would otherwise
+            // fail to unify, which is the worst kind of error message.
+            //
+            // It has to come *before* the flattening arm below: both sides of a
+            // stuck term flatten to an empty field list plus the term as their
+            // tail, so comparing the tails there would re-enter this unification
+            // on the same terms and recurse until the depth bound. It is also the
+            // honest reading — `removeKey ?k ?r` equals `removeKey ?k' r'` exactly
+            // when the labels and the rows do.
+            //
+            // A *different* operation facing a neutral term falls through to the
+            // flattening arm instead, because two stuck rows may still be the same
+            // row once reduced: `merge ?a ?b` and `mapValue "id" ?c` do not
+            // conflict, they are just not yet computed.
             (Ty::Stuck(o1, a1), Ty::Stuck(o2, a2)) if o1 == o2 && a1.len() == a2.len() => {
                 let (a1, a2) = (a1.clone(), a2.clone());
                 for (p, q) in a1.iter().zip(a2.iter()) {
@@ -696,6 +607,16 @@ impl<'w> Checker<'w> {
                 }
                 Ok(())
             }
+            // A row compared with any row term — including a neutral one — goes
+            // through the flattening rule: an unreduced term is read through its
+            // fields, so it waits until its operands are known instead of being
+            // treated as a distinct type. `Stuck(..)` has to be here explicitly:
+            // without it a stuck merge and the row it should equal print the same
+            // and fail to unify.
+            (Ty::Row(..), Ty::Row(..) | Ty::Empty | Ty::Rigid(..) | Ty::Stuck(..))
+            | (Ty::Empty | Ty::Rigid(..) | Ty::Stuck(..), Ty::Row(..))
+            | (Ty::Stuck(..), Ty::Empty | Ty::Rigid(..) | Ty::Stuck(..))
+            | (Ty::Empty | Ty::Rigid(..), Ty::Stuck(..)) => self.unify_rows(&a, &e),
             (Ty::Con(x, xs), Ty::Con(y, ys)) if x == y && xs.len() == ys.len() => {
                 for (p, q) in xs.clone().iter().zip(ys.clone().iter()) {
                     self.unify(p, q)?;

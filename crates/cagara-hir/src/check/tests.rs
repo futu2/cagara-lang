@@ -1170,6 +1170,67 @@ fn let_polymorphism_across_schemas() {
 }
 
 #[test]
+fn polymorphic_field_helpers_are_independent_of_definition_order() {
+    // Every helper is generalized once, then instantiated afresh at each use.
+    // Varying both the helper declaration order and the order of their users
+    // should therefore not change any inferred result. This is a small,
+    // deterministic substitute for a property test over the common HM shape.
+    let helper_orders = [
+        "adult = .age >= 18\nnamed = .name == \"ada\"\n",
+        "named = .name == \"ada\"\nadult = .age >= 18\n",
+    ];
+    let use_orders = [
+        "a = users & where adult\n\
+         b = metrics & where adult\n\
+         c = users & where named\n",
+        "b = metrics & where adult\n\
+         c = users & where named\n\
+         a = users & where adult\n",
+    ];
+    let metrics = "metrics : query { age = float, name = string } = table \"public\" \"metrics\"\n";
+
+    for helpers in helper_orders {
+        for uses in use_orders {
+            let source = format!("{helpers}{metrics}{uses}");
+            let rs = types(&source);
+            assert_eq!(
+                result(&rs, "adult").as_deref(),
+                Ok("expr { age = ?a | ?b } bool"),
+                "the helper scheme changed with declaration/use order: {rs:?}"
+            );
+            assert_eq!(
+                result(&rs, "named").as_deref(),
+                Ok("expr { name = ?a | ?b } bool"),
+                "the helper scheme changed with declaration/use order: {rs:?}"
+            );
+            // Row field order is a separate presentation detail of the
+            // constraint solver, so compare the semantic field sets here.
+            let mut a = row_of(&source, "a");
+            let mut b = row_of(&source, "b");
+            let mut c = row_of(&source, "c");
+            a.sort();
+            b.sort();
+            c.sort();
+            assert_eq!(
+                a,
+                vec!["active = bool", "age = int", "id = int", "name = string"],
+                "int-row instantiation changed with order: {rs:?}"
+            );
+            assert_eq!(
+                b,
+                vec!["age = float", "name = string"],
+                "float-row instantiation changed with order: {rs:?}"
+            );
+            assert_eq!(
+                c,
+                vec!["active = bool", "age = int", "id = int", "name = string"],
+                "second helper instantiation changed with order: {rs:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn scalar_type_errors() {
     assert!(
         err("q = users & select { x = .name ++ 1 }\n", "q").contains("expected string, found int")

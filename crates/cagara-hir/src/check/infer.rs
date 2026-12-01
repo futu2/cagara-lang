@@ -849,6 +849,29 @@ impl<'w> Checker<'w> {
         phase: &Ty,
         names: &mut HashMap<String, Ty>,
     ) -> Result<Ty, Fail> {
+        self.conv_in(t, phase, names, false)
+    }
+
+    /// `conv`, told whether this position is a **row**.
+    ///
+    /// Only `??r` uses this. The marker quantifies a row at rank 2
+    /// (`EFFECT-SYSTEM.md` §7.4–7.5), so it is meaningful only where a row
+    /// belongs: `expr ??r int`, `query ??r`. Everywhere else — a function's
+    /// argument or result, the value slot of `expr` — a value type is wanted and
+    /// `??` there is a mistake: it built a `Ty::Poly` whose kind is `Row` and then
+    /// unified it against a value type, so the error surfaced far from the
+    /// declaration as "`??a` cannot unify".
+    ///
+    /// `row_pos` is threaded rather than looked up because the same *syntax*
+    /// (`?r`) names a row in one slot and a value in another: `expr ?r ?a` has one
+    /// of each, and `conv` cannot tell them apart from the text.
+    fn conv_in(
+        &mut self,
+        t: &TypeExpr,
+        phase: &Ty,
+        names: &mut HashMap<String, Ty>,
+        row_pos: bool,
+    ) -> Result<Ty, Fail> {
         match t {
             TypeExpr::Nat(..) => Err(Fail::from(
                 "a number is not a type on its own; `decimal p s` is the \
@@ -869,6 +892,9 @@ impl<'w> Checker<'w> {
                         return Err(Fail::from(format!(
                             "`??{head}` is a row-polymorphic type variable and takes no arguments"
                         )));
+                    }
+                    if !row_pos {
+                        return Err(poly_out_of_place(head));
                     }
                     // Same name in one annotation means the same variable; the
                     // `??` prefix keeps it in a separate namespace from `?r`, so
@@ -1098,7 +1124,7 @@ impl<'w> Checker<'w> {
                         TypeExpr::App {
                             head, args: inner, ..
                         } if head == "expr" && inner.len() == 2 => {
-                            let r = self.conv(&inner[0], phase, names)?;
+                            let r = self.conv_in(&inner[0], phase, names, true)?;
                             // The aggregate stage takes a record of aggregate
                             // expressions, so `agg (expr ?r (row ?s))` must keep
                             // the record representation used by the stage
@@ -1223,6 +1249,17 @@ impl<'w> Checker<'w> {
                         return Err(Fail::from(format!(
                             "`??{head}` is a row-polymorphic type variable and takes no arguments"
                         )));
+                    }
+                    // `??` quantifies a **row**, at rank 2 (see
+                    // `EFFECT-SYSTEM.md` §7.4). It is meaningless at kind `Type`:
+                    // the marker's whole meaning is "each use instantiates its own
+                    // *row*", and there is no such thing for a value type. Accepting
+                    // it there did not just allow a useless spelling — it built a
+                    // `Ty::Poly` whose `kind_of` is `Kind::Row` and then unified it
+                    // against a value type, so the mistake surfaced later as
+                    // "`??a` cannot unify" instead of at the declaration.
+                    if expected_kind != Kind::Row {
+                        return Err(poly_out_of_place(head));
                     }
                     let key = format!("??{head}");
                     if let Some(t) = names.get(&key) {

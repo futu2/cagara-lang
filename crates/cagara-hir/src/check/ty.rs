@@ -1356,6 +1356,20 @@ pub(crate) fn placement(message: String) -> Fail {
     Fail::kinded(crate::workspace::DiagKind::AggregatePlacement, message)
 }
 
+/// The error for a `??` marker written where a value type belongs.
+///
+/// One function because the two conversion paths (`conv_in` and
+/// `conv_with_kind`) must agree: they see the same mistake from different
+/// callers, and a second wording is how the two would come to describe it
+/// differently.
+pub(crate) fn poly_out_of_place(head: &str) -> Fail {
+    Fail::from(format!(
+        "`??{head}` is a row-polymorphic variable, so it stands where a row belongs \
+         (`expr ??{head} int`, `query ??{head}`); this position wants a value type — write \
+         `?{head}` for a type variable"
+    ))
+}
+
 /// Turn a failure into a diagnostic at `span`.
 ///
 /// Generic in the failure it accepts so both forms read the same at a call

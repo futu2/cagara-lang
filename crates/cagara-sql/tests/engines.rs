@@ -800,6 +800,11 @@ const CASES: &[(&str, &[&str])] = &[
         // and `reverse` is `nna`.
         &["1|2|97|A|abab|nna"],
     ),
+    // `?` is literal in LIKE, while `_` matches either middle character.
+    (
+        "like_question = users & where (.id <= 2) & order [asc .id] & select { label = ifThenElse (.id == 1) \"a?b\" \"acb\" } & select { .label, literal_match = like \"a?b\" .label, wildcard_match = like \"a_b\" .label }",
+        &["a?b|1|1", "acb|0|1"],
+    ),
     // The calendar and clock differences, on spans the two semantics disagree about.
     //
     // `monthsBetween` is the **elapsed** count: `2024-01-31` to `2024-02-01` crosses a

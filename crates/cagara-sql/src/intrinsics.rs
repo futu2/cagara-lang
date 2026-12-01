@@ -718,11 +718,16 @@ fn like(s: Expr, p: Expr, ci: bool) -> Expr {
 /// `s GLOB p'`, where `p'` is the `LIKE` pattern `p` with its metacharacters
 /// translated. SQLite's case-sensitive equivalent of `LIKE`.
 fn glob(subject: Expr, pattern: Expr) -> Expr {
-    // REPLACE order is load-bearing: `[` is escaped first because the escapes for
-    // `*` and `[` introduce `[`, then the literal `*`/`?` are escaped before `%`/`_`
-    // are widened into exactly those characters.
+    // Escape `[` before introducing bracket expressions, and literal `*`/`?`
+    // before translating LIKE's `%`/`_` into those GLOB wildcards.
     let mut pat = pattern;
-    for (from, to) in [("[", "[[]"), ("*", "[*]"), ("%", "*"), ("_", "?")] {
+    for (from, to) in [
+        ("[", "[[]"),
+        ("*", "[*]"),
+        ("?", "[?]"),
+        ("%", "*"),
+        ("_", "?"),
+    ] {
         pat = func("REPLACE", vec![pat, s(from), s(to)]);
     }
     // `GLOB` exists both as an infix operator (`subject GLOB pattern`) and as a

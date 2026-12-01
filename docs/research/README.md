@@ -27,7 +27,7 @@ is right (and the record is kept unedited as evidence of what was believed earli
 | [`TYPE-SYSTEM-SPEC.md`](TYPE-SYSTEM-SPEC.md) | how the implementation realises it: every rule traced to a line, plus where the two diverge |
 
 When the two specifications disagree, `EFFECT-SYSTEM.md` is the definition and
-`TYPE-SYSTEM-SPEC.md` §14 is the list of places the implementation has not caught up.
+`TYPE-SYSTEM-SPEC.md` §13 lists the places where the implementation has not caught up.
 
 **Read the records for the reasoning, not for the rules.** The documents that track the code
 are one level up: [`../LEARN.md`](../LEARN.md) (a guide), [`../CORE.md`](../CORE.md)

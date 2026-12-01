@@ -297,6 +297,26 @@ mod tests {
     /// rewrite put in place; before it, the accepted pairs were an eight-arm
     /// match and the bound existed only in the prose.
     #[test]
+    fn phase_join_is_associative_where_defined_and_const_is_the_unit() {
+        for a in PHASES {
+            assert_eq!(
+                a.join(Phase::Const),
+                Some(a),
+                "const should be the unit for {a:?}"
+            );
+            for b in PHASES {
+                for c in PHASES {
+                    // Partial associativity includes definedness: if either
+                    // grouping has a join, the other must have the same one.
+                    let left = a.join(b).and_then(|ab| ab.join(c));
+                    let right = b.join(c).and_then(|bc| a.join(bc));
+                    assert_eq!(left, right, "({a:?} ⊔ {b:?}) ⊔ {c:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_place_accepts_exactly_the_phases_below_its_cap() {
         let places = [
             Place::Where,

@@ -2863,20 +2863,50 @@ impl<'w> Checker<'w> {
         // unchanged, so this is a refinement of `resolve`, not a replacement for
         // it.
         let (a, e) = (self.whnf(actual), self.whnf(expected));
-        match (&a, &e) {
-            // ── D. Implementation machinery ───────────────────────────────────
-            //
-            // These come first because they are about the *shape* of the checker's
-            // intermediate types, and letting a value rule match first would bypass
-            // the slot coordination below.
-            //
-            // A record literal is the surface argument of
-            // `expr ?r (row ?s)` / `agg (expr ?r (row ?s))`. Its field
-            // expressions are retained in the third slot of `record_expr`;
-            // the stage constraint attached to the primitive computes the
-            // output row in the fourth slot.
+        // Four groups, called in a fixed order. **The order is the rule**: the
+        // record-slot arms must precede the value rules, or a record literal would
+        // be coerced by the wrong one. Each group answers `None` when it does not
+        // apply, so the next is tried — a chain of guards instead of one flat
+        // match, which keeps the priority explicit rather than living in arm
+        // order.
+        //
+        // The grouping is `EFFECT-SYSTEM.md` §5: `record_slot` and `stage_entry`
+        // are D, `value` is A and B, `sql_bridge` is C.
+        if self.coerce_record_slot(&a, &e)?.is_some() {
+            return Ok(());
+        }
+        if self.coerce_value(&a, &e)?.is_some() {
+            return Ok(());
+        }
+        if self.coerce_sql_bridge(&a, &e)?.is_some() {
+            return Ok(());
+        }
+        if self.coerce_stage_entry(&a, &e)?.is_some() {
+            return Ok(());
+        }
+        // ── (D) the fallback ──────────────────────────────────────────────────
+        //
+        // Structural unification, preceded by a nullability check that exists
+        // because a column's value type is *shared* with the row it came from.
+        //
+        // A column reference's value type is the type it has *in its row*. Binding
+        // that variable from the outside — `length .s` wants a non-null `string` —
+        // would redeclare a `maybe string` column instead of disagreeing with it,
+        // and the disagreement then surfaced somewhere else entirely: at whichever
+        // argument of the enclosing call was checked last. Consulting the row first
+        // turns that into an error at the reference, which is the place to change.
+        if let Some(m) = self.field_nullability_clash(&a, &e) {
+            return Err(Fail::from(m).located(Some(self.span)));
+        }
+        self.unify(&a, &e)
+    }
+
+    /// (D) `record_expr` slot coordination. Must run first.
+    fn coerce_record_slot(&mut self, a: &Ty, e: &Ty) -> Result<Option<()>, Fail> {
+        match (a, e) {
+            // A `record_expr` slot is the surface argument of `expr ?r (row ?s)`.
             (Ty::Row(..) | Ty::Empty, Ty::Con("record_expr", ea)) if ea.len() == 4 => {
-                self.unify(&ea[2], &a)
+                self.unify(&ea[2], a).map(|_| Some(()))
             }
             // The other direction: a signature declares `expr ?r (row ?s)` and the
             // argument is a record literal. Its fourth slot is the row the
@@ -2888,10 +2918,15 @@ impl<'w> Checker<'w> {
                 let (out, want) = (ra[3].clone(), ea[2].clone());
                 self.unify(&p, &ea[0])?;
                 self.unify(&r, &ea[1])?;
-                self.unify(&out, &want)
+                self.unify(&out, &want).map(|_| Some(()))
             }
-            // ── B. Unit: a value is an `Expr const r` value ───────────────────
-            //
+            _ => Ok(None),
+        }
+    }
+
+    /// (A, B) the `Expr` functor, and the unit/drop of its wrapper.
+    fn coerce_value(&mut self, a: &Ty, e: &Ty) -> Result<Option<()>, Fail> {
+        match (a, e) {
             // `EFFECT-SYSTEM.md` §5.3, (Unit). The literal rules are this rule
             // plus `lift`'s own widening: a literal is a *value*, so it can stand
             // where an expression is wanted, carrying whatever grade the context
@@ -2899,7 +2934,7 @@ impl<'w> Checker<'w> {
             // `where`, a `select` and an `agg` alike).
             (Ty::Con(s, sa), Ty::Con("expr", ea)) if sa.is_empty() && SCALARS.contains(s) => {
                 let v = ea[2].clone();
-                self.lift(s, &v)
+                self.lift(s, &v).map(|_| Some(()))
             }
             // A literal against a *bare* scalar. `ta.is_empty()` used to be
             // required here, which silently excluded `decimal p s` — the one
@@ -2919,7 +2954,7 @@ impl<'w> Checker<'w> {
                     && SCALARS.contains(s)
                     && (ta.is_empty() || (*t == "decimal" && ta.len() == 2)) =>
             {
-                self.lift(s, &e)
+                self.lift(s, e).map(|_| Some(()))
             }
             // (Unit) again, for a value the checker types directly. A list literal
             // (`[1, 2]`) is a value with no expression wrapper; in expression
@@ -2927,25 +2962,10 @@ impl<'w> Checker<'w> {
             // row-free expression below reads as a value in the other direction.
             // Only `list` needs an arm here: every other value type is a scalar,
             // and a scalar reaches `Expr` through `lift` above.
-            (Ty::Con("list", _), Ty::Con("expr", ea)) if ea.len() == 3 => self.unify(&ea[2], &a),
-            // (Drop) — the inverse of (Unit), valid only when the expression
-            // really is a constant.
-            //
-            // `EFFECT-SYSTEM.md` §5.3: `Expr const r A` *is* `A`, because an
-            // expression that reads no row computes a value. `is_row_free` is the
-            // conservative test for that, and it requires **both** halves — the
-            // grade is `const`/`row`/unknown *and* the row is an unbound variable.
-            // The grade half is not redundant: `count` has a free row too (it reads
-            // no column), yet dropping its wrapper would turn an aggregate into a
-            // constant.
-            //
-            // This is what makes the value position work without a second overload
-            // per function — and it is *why* `.d` keeps its expression type: a
-            // column reference binds its row, so the coercion does not apply and the
-            // overload is chosen by the column's declared type instead of being
-            // ambiguous.
-            // `expr` always carries three slots — phase, row, value — so the
-            // value is `ea[2]` and there is no second shape to read.
+            (Ty::Con("list", _), Ty::Con("expr", ea)) if ea.len() == 3 => {
+                self.unify(&ea[2], a).map(|_| Some(()))
+            }
+
             (Ty::Con("expr", ea), want)
                 if ea.len() == 3
                     && self.is_row_free(ea)
@@ -2954,10 +2974,23 @@ impl<'w> Checker<'w> {
                         Ty::Con(s, sa) if sa.is_empty() && SCALARS.contains(&s)
                     ) =>
             {
-                self.unify(&ea[2], want)
+                self.unify(&ea[2], want).map(|_| Some(()))
             }
-            // ── C. The SQL three-valued-logic bridge ──────────────────────────
-            //
+            // `EFFECT-SYSTEM.md` §5.2: `A ⟹ B` gives `Expr g r A ⟹ Expr g r B`,
+            // preserving the grade. `list` maps the same way; the `Expr` case is
+            // handled by the value rules above (the value slot is unified, so the
+            // element coercion runs through the ordinary path).
+            (Ty::Con("list", x), Ty::Con("list", y)) => {
+                let (x, y) = (x[0].clone(), y[0].clone());
+                self.coerce(&x, &y).map(|_| Some(()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// (C) SQL's three-valued logic.
+    fn coerce_sql_bridge(&mut self, a: &Ty, e: &Ty) -> Result<Option<()>, Fail> {
+        match (a, e) {
             // `EFFECT-SYSTEM.md` §5.4. This is the one arm where the type system
             // is looser than the value discipline, and it is a *theorem*, not a
             // choice: SQL already says `NULL = anything` is never true.
@@ -2981,10 +3014,15 @@ impl<'w> Checker<'w> {
                     && matches!(self.resolve(&a[2]), Ty::Con("maybe", m) if matches!(self.resolve(&m[0]), Ty::Con("bool", b) if b.is_empty())) =>
             {
                 self.unify(&a[0], &e[0])?;
-                self.unify(&a[1], &e[1])
+                self.unify(&a[1], &e[1]).map(|_| Some(()))
             }
-            // ── D. Implementation machinery (continued) ───────────────────────
-            //
+            _ => Ok(None),
+        }
+    }
+
+    /// (D) stage entry points.
+    fn coerce_stage_entry(&mut self, a: &Ty, e: &Ty) -> Result<Option<()>, Fail> {
+        match (a, e) {
             // Entry points into stage constraints rather than subsumption rules: a
             // sort key has to *say* its direction, and a record has to be converted
             // into the window spec the stage reads.
@@ -2992,43 +3030,15 @@ impl<'w> Checker<'w> {
                 self.key_phase(&ea[0].clone())?;
                 Err(Fail::from(
                     "a sort key must say its direction: write `asc <expr>` or `desc <expr>` — \
-                     `order [asc .a, desc .b]`"
+                 `order [asc .a, desc .b]`"
                         .to_string(),
                 ))
             }
             (Ty::Row(..) | Ty::Empty, Ty::Con("winspec", w)) => {
                 let r = w[0].clone();
-                self.winspec(&a, &r)
+                self.winspec(a, &r).map(|_| Some(()))
             }
-            // ── A. `Expr` is a functor over values ────────────────────────────
-            //
-            // `EFFECT-SYSTEM.md` §5.2: `A ⟹ B` gives `Expr g r A ⟹ Expr g r B`,
-            // preserving the grade. `list` maps the same way; the `Expr` case is
-            // handled by the value rules above (the value slot is unified, so the
-            // element coercion runs through the ordinary path).
-            (Ty::Con("list", x), Ty::Con("list", y)) => {
-                let (x, y) = (x[0].clone(), y[0].clone());
-                self.coerce(&x, &y)
-            }
-            _ => {
-                // ── D. Implementation machinery (final) ───────────────────────
-                //
-                // The fallback: structural unification, preceded by a nullability
-                // check that exists because a column's value type is *shared* with
-                // the row it came from.
-                //
-                // A column reference's value type is the type it has *in its row*.
-                // Binding that variable from the outside — `length .s` wants a
-                // non-null `string` — would redeclare a `maybe string` column
-                // instead of disagreeing with it, and the disagreement then surfaced
-                // somewhere else entirely: at whichever argument of the enclosing
-                // call was checked last. Consulting the row first turns that into an
-                // error at the reference, which is the place to change.
-                if let Some(m) = self.field_nullability_clash(&a, &e) {
-                    return Err(Fail::from(m).located(Some(self.span)));
-                }
-                self.unify(&a, &e)
-            }
+            _ => Ok(None),
         }
     }
 

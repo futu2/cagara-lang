@@ -517,8 +517,8 @@ two : (∀r. expr r date -> …) -> …
 | §3.3 偏序 | `Phase::is_below` | ✅ |
 | §3.4 (Sub) | `Place::cap` + `place` | ✅ |
 | §4 graded monad | **未显式** | ⚠ §9.1 |
-| §5.2 函子 | `coerce` 多处 | ⚠ §9.2 |
-| §5.3 (Drop) | `is_row_free` | ✅ |
+| §5.2 函子 | `coerce_value` | ✅ 已分组 |
+| §5.3 (Drop) | `coerce_value` + `is_row_free` | ✅ 已分组 |
 | §5.4 SQL 桥 | `coerce` | ✅ |
 | §5.5 类 D | `sortkey`/`winspec` | ⚠ 不是类型规则 |
 | §5.5.1 两个行 | `record_expr` 四槽 | ✅ 承载真实信息 |
@@ -532,8 +532,18 @@ two : (∀r. expr r date -> …) -> …
 
 1. **§4 的 graded monad 应该显式**。现在 `mix` 只用于判断 `place`，没有一处
    说「`Expr g r` 是 monad」。`join` 的行为已符合预测。
-2. **§5 的 11 条应该按 A/B/C/D 重组**。现在是一个 `match` 的 11 个分支，读者
-   无法分辨哪些是理论、哪些是实现。已加分组标注，但类 D 仍在。
+2. ~~**§5 的 11 条应该按 A/B/C/D 重组**。~~ —— **已完成**。`coerce` 现在是
+   四个函数的分派，每个函数对应一类：
+
+   | 函数 | 类 | 内容 |
+   |---|---|---|
+   | `coerce_record_slot` | D | `record_expr` 槽位（必须最先） |
+   | `coerce_value` | A, B | 函子、unit、(Drop) |
+   | `coerce_sql_bridge` | C | SQL 三值逻辑 |
+   | `coerce_stage_entry` | D | `sortkey`、`winspec` |
+
+   顺序仍是规则的一部分（record 槽位必须先于值规则），但现在它是**四个具名
+   调用**，读的人不必从 match 分支的顺序推断优先级。
 3. ~~**§5.5 的类 D 应该消失**。~~ —— **只对 `sortkey`/`winspec` 成立**。
    `record_expr` 携带两个**不同的行**（字段表达式 vs 输出值），那是
    `select` 的类型里本来就有的信息，不是实现冗余。见 §5.5.1。

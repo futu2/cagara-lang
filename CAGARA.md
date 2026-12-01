@@ -1520,8 +1520,9 @@ another use constrains it.
 `x == nothing` is `x IS NULL` and `x != nothing` is `x IS NOT NULL`: SQL cannot compare against
 NULL, so the comparison is rewritten rather than emitted.
 
-A quotient that can be undefined has a spelling that says so. `/` is typed `int`, and a zero
-divisor yields NULL on every target (the ones whose own `/` raises get `NULLIF`):
+The integer `/` and `%` operators retain their `int` result type for compatibility, but a zero
+divisor produces SQL NULL. If the divisor can be zero, use `safeDiv` or `safeMod` so the
+checker requires the caller to handle that possibility:
 
 ```text
 safeDiv    : expr ?r int -> expr ?r int -> expr ?r (maybe int)   safeDiv b a  = a / b, or NULL when b = 0

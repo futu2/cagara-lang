@@ -374,8 +374,8 @@ const CASES: &[(&str, &[&str])] = &[
     ),
     // A zero divisor is NULL, not an error and not a sentinel.
     (
-        "v3 = nums & select { id = .id, q = safeDiv .b .b, m = safeMod .b .b } & order [asc .id]",
-        &["1|1|0", "2|1|0", "3|1|0", "4|1|0"],
+        "v3 = nums & order [asc .id] & select { .a, d = .id - 1 } & select { q = .a / .d, m = .a % .d, sq = safeDiv .d .a, sm = safeMod .d .a }",
+        &["NULL|NULL|NULL|NULL", "-7|0|-7|0", "3|1|3|1", "-2|-2|-2|-2"],
     ),
     // `distinct` dedupes the input row: a stage after it sees the deduped
     // rows, and a projection before it defines the row being deduped.
@@ -1908,6 +1908,45 @@ fn keyword_columns_read_stored_values() {
     let statement = sql(Dialect::Postgres);
     if let Some(rows) = pg_rows_or_skip(setup, &statement) {
         assert_eq!(rows, ["11|22|33|44"], "{statement}");
+    }
+}
+
+#[test]
+fn ascii_distinguishes_empty_text_from_null() {
+    let ws = Workspace::from_source(
+        r#"t : query { id = int, s = maybe string } = table "" "labels"
+main = t & order [asc .id] & select { cp = lift ascii .s }
+"#,
+    );
+    let (_, rel) = root_queries(&ws)
+        .into_iter()
+        .find(|(n, _)| n == "main")
+        .unwrap();
+    let rel = rel.unwrap();
+    let setup = "CREATE TABLE labels(id INTEGER, s TEXT); INSERT INTO labels VALUES (1, ''), (2, 'A'), (3, 'é'), (4, NULL);";
+    let want = ["0", "65", "233", "NULL"];
+    for optimize in [false, true] {
+        let sql = |dialect| {
+            compile(
+                &rel,
+                Options {
+                    dialect,
+                    optimize,
+                    ..Options::default()
+                },
+            )
+            .unwrap()
+        };
+        for e in ENGINES {
+            let stmt = sql(Dialect::from_str(e.dialect).unwrap());
+            if let Some(rows) = rows_or_skip(e, setup, &stmt) {
+                assert_eq!(rows, want, "{stmt}");
+            }
+        }
+        let stmt = sql(Dialect::Postgres);
+        if let Some(rows) = pg_rows_or_skip(setup, &stmt) {
+            assert_eq!(rows, want, "{stmt}");
+        }
     }
 }
 

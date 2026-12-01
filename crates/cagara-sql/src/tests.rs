@@ -2509,16 +2509,16 @@ fn trino_and_spark_spellings() {
             // because theirs already returns NULL.
             &[
                 ("trino", "(i / NULLIF(j, 0))"),
-                ("spark", "DIV(i, j)"),
-                ("duckdb", "DIVIDE(i, j)"),
-                ("bigquery", "DIV(i, j)"),
+                ("spark", "DIV(i, NULLIF(j, 0))"),
+                ("duckdb", "DIVIDE(i, NULLIF(j, 0))"),
+                ("bigquery", "DIV(i, NULLIF(j, 0))"),
                 (
                     "mysql",
                     "CAST(((i - (i % NULLIF(j, 0))) / NULLIF(j, 0)) AS SIGNED)",
                 ),
             ],
         ),
-        (".i % .j", &[("bigquery", "MOD(i, j)")]),
+        (".i % .j", &[("bigquery", "MOD(i, NULLIF(j, 0))")]),
         (
             "dayOfWeek .d",
             &[

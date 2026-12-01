@@ -835,25 +835,26 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             // first character. SQLite and Trino call it `UNICODE`/`CODEPOINT`, which
             // is the more honest name — `ASCII` implies a byte, and the function
             // returns a code point.
-            Fam::Sqlite => func("UNICODE", vec![a[0].clone()]),
+            Fam::Sqlite => case(
+                bin(func("LENGTH", a.to_vec()), BinaryOperator::Eq, n("0")),
+                n("0"),
+                func("UNICODE", a.to_vec()),
+            ),
             // Trino's `codepoint` is declared `codepoint(varchar(1))` and its type
             // check runs before any constant folding — measured: `codepoint(substr(s,
             // 1, 1))` is rejected as `varchar`, not as `varchar(1)`. The cast is what
             // says the length, and without it there is no spelling of this function on
             // Trino at all.
-            Fam::Trino => func(
-                "CODEPOINT",
-                vec![cast(
-                    func(
-                        "SUBSTR",
-                        vec![
-                            a[0].clone(),
-                            Expr::Number("1".into()),
-                            Expr::Number("1".into()),
-                        ],
-                    ),
-                    DataType::UserDefined("VARCHAR(1)".into()),
-                )],
+            Fam::Trino => case(
+                bin(func("LENGTH", a.to_vec()), BinaryOperator::Eq, n("0")),
+                n("0"),
+                func(
+                    "CODEPOINT",
+                    vec![cast(
+                        func("SUBSTR", vec![a[0].clone(), n("1"), n("1")]),
+                        DataType::UserDefined("VARCHAR(1)".into()),
+                    )],
+                ),
             ),
             _ => func("ASCII", vec![a[0].clone()]),
         },
@@ -1022,17 +1023,14 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             _ => like(a[1].clone(), a[0].clone(), true),
         },
         ("CAGARA_IDIV", 2) => idiv(a[0].clone(), a[1].clone(), f),
-        // The divisor is guarded for the same reason as `/`: the operator is
-        // typed non-null, so a zero divisor must answer NULL everywhere rather
-        // than raise on one target. BigQuery's `MOD` yields NULL on zero already.
-        ("CAGARA_MOD", 2) => match f {
-            Fam::BigQuery => func("MOD", a.to_vec()),
-            _ => bin(
-                atomic(a[0].clone()),
-                BinaryOperator::Modulo,
-                atomic(guarded_divisor(a[1].clone(), f)),
-            ),
-        },
+        ("CAGARA_MOD", 2) => {
+            let b = guarded_divisor(a[1].clone(), f);
+            if f == Fam::BigQuery {
+                func("MOD", vec![a[0].clone(), b])
+            } else {
+                bin(atomic(a[0].clone()), BinaryOperator::Modulo, atomic(b))
+            }
+        }
         // ── arrays ─────────────────────────────────────────────────────
         //
         // `list` is a value type, and these three are its syntax: a literal,
@@ -1482,23 +1480,10 @@ fn days_between(a: Expr, b: Expr, f: Fam) -> Expr {
 
 // ── integer division ───────────────────────────────────────────────────────
 
-/// `a / b` on integers, truncated toward zero (as in Postgres, SQLite,
-/// T-SQL, Trino). Elsewhere `/` gives a decimal or float.
-/// The divisor, guarded so a zero divisor gives NULL rather than an error.
-///
-/// The language types `/` and `%` as non-null `int`, and that is the promise the
-/// operator makes. Three families already keep it by accident — DuckDB's
-/// `DIVIDE`, BigQuery/Spark's `DIV` and SQLite's `/` all yield NULL on zero — but
-/// PostgreSQL and Trino **raise**, so the same well-typed program answered
-/// differently on different targets. `NULLIF(b, 0)` is what makes the promise
-/// true everywhere, which is the least a dialect-independent type can do.
-///
-/// A target whose own `/` already returns NULL gets no guard: the extra `NULLIF`
-/// is dead weight in the plan, and there is a test that the emitted SQL does not
-/// carry it.
+/// Integer `/` and `%` return NULL on zero regardless of the server's error mode.
+/// SQLite already implements this for both operators.
 fn guarded_divisor(b: Expr, f: Fam) -> Expr {
-    let already_null = matches!(f, Fam::Sqlite | Fam::Duck | Fam::BigQuery | Fam::Spark);
-    if already_null {
+    if f == Fam::Sqlite {
         return b;
     }
     func("NULLIF", vec![b, n("0")])

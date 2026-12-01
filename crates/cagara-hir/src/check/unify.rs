@@ -245,8 +245,26 @@ impl<'w> Checker<'w> {
             return Ok(());
         }
         if self.occurs(v, &t) {
+            // A genuinely infinite type: the program has no HM type, not merely a
+            // wrong one. Two shapes account for almost every case, and they have
+            // different fixes, so name both instead of showing the equation:
+            //
+            //   f = g => g g            — a value applied to itself
+            //   both = k => a => (k a) & (k a)
+            //                           — `&`'s second argument must be a
+            //                             *function*, so `k a` is asked to be a
+            //                             value and a function at once
+            //
+            // The message briefly said only "a type would contain itself
+            // (?a -> ?b)", which is accurate and unusable: the reader cannot tell
+            // which of their subexpressions is self-referential, because the
+            // occurrence is discovered while binding a variable whose name never
+            // appears in the source.
             return Err(Fail::from(format!(
-                "infinite type: a type would contain itself ({})",
+                "this expression has no type: `{}` would have to contain itself. An \
+                 expression cannot be both a value and a function of that value — check for \
+                 a value applied to itself (`g g`), or for `&`'s second operand (which must \
+                 be a function, `x & f`) being a value",
                 self.show(&t)
             )));
         }

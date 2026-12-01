@@ -583,18 +583,42 @@ f : (∀a. a -> a) -> ...        -- 传给 f 的函数必须对每个 a 都成�
 这要求「对每个 `a` 都成立」，而 Cagara 没有 type class，能写的只有恒等
 函数——在 SQL 里没有意义（§7.5.2）。
 
-**一个副产物**：那条 `infinite type: a type would contain itself (?a -> ?b)`
-是**错误的诊断类别**。`k a` 与 `k b` 要求 `a` 与 `b` 同型，那是**类型不匹配**，
-不是无限类型。
+**一个副产物，以及我关于它的一次误判。** 我上一轮说那条
+`infinite type: a type would contain itself (?a -> ?b)` 报错了**类别**，理由
+是「`k a` 与 `k b` 要求同型，那是普通不匹配」。
 
-真正的无限类型（`x = x x`）在这里到不了 occurs check——递归检查先拦下了它：
+**这个判断是错的。** 深究之后发现，这个用例**确实是**无限类型：
 
 ```text
-x = x x        -- error: `x` refers to itself; recursion is not supported
+both = k => a => (k a) & (k a)
 ```
 
-所以「infinite type」这条消息实际上**只**被 `k a` / `k b` 这类情形触发，而它
-每一次都报错了类别。这是诊断缺陷，已记录，未修。
+`&` 的签名是 `?a -> (?a -> ?b) -> ?b`，所以第二个 `k a` 必须具有
+`(第一个 k a 的类型) -> ?b`。同一个表达式被要求既是值又是「该值的函数」，
+于是 `?a` 必须包含 `?a -> ?b`——occurrence check 正确触发。
+
+区分点很清楚：
+
+| 写法 | 结果 |
+|---|---|
+| `f = k => a => k (k a)` | ✅ `(?a -> ?a) -> ?a -> ?a` — 同类型往返 |
+| `both = k => a => (k a) & (k a)` | ❌ 无限类型 — 同一表达式是值**和**该值的函数 |
+| `both = (k : int -> int) => … (k a) & (k a)` | ❌ 普通不匹配 — 类型已定，不再自引用 |
+
+所以消息的**类别是对的**。真正的缺陷是它不可操作：它展示方程
+`(?a -> ?b)`，而那个变量在源码里根本没出现，读者无从知道是哪个子表达式
+自指。已改为说明**程序做了什么**：
+
+```text
+this expression has no type: `?a -> ?b` would have to contain itself. An
+expression cannot be both a value and a function of that value — check for a
+value applied to itself (`g g`), or for `&`'s second operand (which must be a
+function, `x & f`) being a value
+```
+
+**教训**（和主类型那次同类）：一个看起来像缺陷的现象，可能是**正确的检查**
+加上**糟糕的措辞**。我第一轮把后者当成前者，差点去改逻辑。先问「这个判断
+本身对不对」，再问「消息该怎么说」。
 
 #### 7.5.4 判断：不做完整 rank-2
 

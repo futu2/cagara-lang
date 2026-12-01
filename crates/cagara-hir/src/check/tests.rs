@@ -4762,6 +4762,28 @@ fn a_double_question_variable_belongs_where_a_row_does() {
     assert!(e.contains("row-polymorphic variable"), "{e}");
 }
 
+/// An infinite type says what the program did, not what the unifier computed.
+///
+/// `f = g => g g` and `both = k => a => (k a) & (k a)` are both genuinely
+/// untypeable — the second because `&`'s second operand must be a *function*, so
+/// `k a` is asked to be a value and a function of that value at once. The old
+/// message showed the equation (`a type would contain itself (?a -> ?b)`) naming a
+/// variable that appears nowhere in the source, so a reader could not tell which
+/// of their subexpressions was self-referential.
+#[test]
+fn an_infinite_type_names_what_the_reader_did() {
+    let e = ty_err("f = g => g g\n", "f").expect("self application has no type");
+    assert!(e.contains("has no type"), "{e}");
+    assert!(e.contains("g g"), "the message quotes the shape: {e}");
+    // The other shape: `&`'s second operand has to be a function.
+    let e = ty_err("both = k => a => (k a) & (k a)\n", "both")
+        .expect("`k a` cannot be both a value and a function");
+    assert!(e.contains("`x & f`"), "the message names `&`: {e}");
+    // And the boundary: the same double application is fine when it is a
+    // round-trip through one type rather than an occurrence.
+    assert_eq!(ty("f = k => a => k (k a)\n", "f"), "(?a -> ?a) -> ?a -> ?a");
+}
+
 /// Two `??` markers are never the same row, and the message must say so.
 ///
 /// `??r` is a marker — "each use gets its own row" — not a variable with an

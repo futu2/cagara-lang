@@ -164,6 +164,16 @@ p ≤ q   ⟺   mix p q = q
 
 **没有唯一极大元**：`agg` 与 `win` 都极大。这是两处 undefined join 的等价说法。
 
+**一个常见的误读**：`over : winspec ?r -> agg (expr ?r a) -> win (expr ?r a)`
+是一个把 `agg` 变成 `win` 的**函数**，很容易被读成 `agg ≤ win`。它不是：
+
+| 问题 | 对象 | 答案 |
+|---|---|---|
+| `over` 能消费 `agg` 产生 `win`？ | 函数 | ✅ |
+| `win` 能出现在只接受 `agg` 的位置？ | grade | ❌ |
+
+**一个函数改变了 grade，不蕴含两个 grade 可比。** 见 §10 第 4 条。
+
 ### 3.4 为什么要这个偏序：subeffecting
 
 **规则 (Sub)**：`g ≤ g'` 时 `Expr g r A ⟹ Expr g' r A`。
@@ -214,6 +224,48 @@ join(map join e)                     = join(join e)
 ```
 
 第三条成立当且仅当 `mix` 结合——命题 3.1 给了。
+
+### 4.3 `map` 保 grade 是**推出来的**，不是加的规则
+
+`coerce` 的类 A（`A ⟹ B` 给出 `Expr g r A ⟹ Expr g r B`）看起来像一条独立
+规则。它其实是**函子律**，而 `Expr g r` 是函子：
+
+```text
+map : (A → B) → Expr g r A → Expr g r B
+map f (pure a) = pure (f a)
+map f (join e) = join (map (map f) e)
+```
+
+`g` 在两边**逐字相同**，因为 `map` 的每个子句都只重写**值**的位置，
+`pure` 的 `const` 与 `join` 的 `mix g g'` 都没动。所以「类 A 保 grade」
+不是需要证明的定理，而是 `map` 的**类型**。
+
+换个说法：值位置是函子的**参数**，grade 与 row 是**索引**。函子不可能改变
+自己的索引——那是另一个函子。
+
+实测：`toFloat .a` 的类型是 `expr row …`，与 `.a` 的 grade 相同。
+
+**这条把 §5.2 的规则降级了**：它不是定义，是函子的类型约束。这也是为什么
+§9 说类 A 应从 monad 结构推出——现在给出了。
+
+**这条把 §5.2 的规则降级了**：它不是定义，是命题 3.1（`const` 是单位元）的
+一个实例。这也是为什么 §9 说类 A 应从 `join`/`pure` 推出——现在给出了。
+
+### 4.3.1 `r` 是 Reader 环境，所以 `join` 要求两侧同 `r`
+
+`Expr g r` 的 `r` 是 **Reader 的环境**，不是「读过哪些行的记录」。判据很直接：
+
+```text
+u & select { x = .a + .b }        -- 同一个 u 的两列：可以
+u & select { x = .a + v.b }       -- 两个查询的列：不行
+```
+
+若 `r` 是「读过的行的记录」，后者应当可以复合（并集）。它不行，说明 `r` 是
+**单一环境**：一个表达式在**恰好一个**行上求值。
+
+这解释了 `join : Expr g r (Expr g' r A) → Expr (mix g g') r A` 为什么内外槽
+是**同一个** `r`——同一个环境。也解释了为什么 `Expr` 不是普通的 Reader
+monad：Reader 的 `local` 能换环境，而这里不行（一条路径只能读一个行）。
 
 ### 4.3 `Query` 是 indexed monad
 
@@ -739,10 +791,18 @@ apply2 : (??a -> ??a) -> ?a -> ?b
    已检验：`join` 的行为符合预测。`1 + (sum .v)` 在 `select` 里被拒，且
    `mix agg row` 无定义——这正是 `join` 的 grade 规则。
 
-   但**同一个行为给出的消息是错的**：它报告的是 nullability
-   （"`maybe ?a` is nullable …"），而不是 grade。原因是 `sum` 的结果是
-   `Expr agg r (maybe int)`，nullable 检查在 grade 检查**之前**触发。
-   理论上这两者正交，消息该说 grade——这是消息顺序的缺陷，不是规则缺陷。
+   ~~但**同一个行为给出的消息是错的**：它报告的是 nullability，而不是
+   grade。~~ —— **这个判断不对，已更正。** 深查之后：
+
+   - `sum .a` 放在 `select` 里**给出正确的** grade 消息
+     （"aggregates belong in `agg`, not `select`"）。
+   - `.a + count` 也给出**正确的** grade 消息。
+   - 只有 `1 + sum .a` 报 nullability——因为 `sum` 的结果是
+     `Expr agg r (maybe int)`，而 `1 + maybe int` **确实**是 nullability 错误。
+
+   所以那不是消息顺序缺陷，而是**同一个表达式有两个独立的错**，先报了其中
+   一个。报出的那个是真的。剩下的只是「一次只报一个错」这个一般限制，不是
+   grade 特有的问题。
 
 2. **§5 的 11 条应该按 A/B/C/D 重组**。现在它们是一个 `match` 的 11 个分支，
    读者无法分辨哪些是理论、哪些是实现。至少要分组，理想情况是让类 D 消失。
@@ -776,8 +836,9 @@ apply2 : (??a -> ??a) -> ?a -> ?b
 
 ## 10. 开放问题
 
-1. **§5.2 的 `Expr` functor 是否保 grade**？现在实测保（不改 `g`），但理论上
-   应该能从 `join` 与 `unit` 推出。
+1. ~~**§5.2 的 `Expr` functor 是否保 grade**？~~ —— **已推出**（§4.3）：`map`
+   只重写值位置，`g` 与 `r` 是索引，索引不随 `map` 变化。这不是定理，是
+   `map` 的类型。实测一致。
 2. ~~**§5.3 的 `Drop` 是否需要 `r` 也未知**？若 `r` 已被绑定成空行，
    `Expr const ⟨⟩ A` 与 `A` 也应对等。~~ —— **已判定**（§5.3）：条件是
    **两半**——`g ≤ row` **且** `r` 未被绑定。不是「`r` 为空」。
@@ -785,6 +846,34 @@ apply2 : (??a -> ??a) -> ?a -> ?b
    一次读取；而 `r` 未绑定的表达式还没读任何东西。实测：
    `(1 : expr {} int)` 不能当 `int` 用，`(x : expr ?r int)` 可以。
 3. **§6.5 的全局主类型**：未证。
-4. **§3 的两处 incomparable 是否可进一步归并**？现在 `agg` 与 `win` 都极大；
-   若把 `win` 看作「`agg` 之后」就能变成链，但那与语义不符（窗口不消费聚合）。
-   本文倾向保持偏序，并认为「链」是错误的方向。
+4. ~~**§3 的两处 incomparable 是否可进一步归并**？若把 `win` 看作「`agg`
+   之后」就能变成链。~~ —— **已判定：不归并**，而且现在能说清为什么，因为
+   有一条容易混淆的事实。
+
+   `over` 的签名是
+
+   ```text
+   over : winspec ?r -> agg (expr ?r a) -> win (expr ?r a)
+   ```
+
+   它是一个**函数**，把 `agg` 变成 `win`。实测：`over { partition = [] } (sum .v)`
+   给出 `win`，可以放进 `select`。
+
+   **这条极易被误读成 `agg ≤ win`。它不是。** 判据很干净：
+
+   | 问题 | 对象 | 答案 |
+   |---|---|---|
+   | `over` 能否消费 `agg` 产生 `win`？ | 函数 | ✅ |
+   | 一个 `win` 表达式能否出现在只接受 `agg` 的位置？ | grade | ❌ |
+
+   后者实测为假：
+
+   ```text
+   u & agg { x = max (over { partition = [] } (sum .v)) }   -- 拒绝
+   ```
+
+   所以 `agg ≰ win`。**一个函数改变了 grade，不蕴含两个 grade 可比。**
+   `over` 是与 `sum`、`rowNumber` 同类的构造子，不是偏序的边。
+
+   若把 `win` 放在 `agg` 之上，就必须允许上面那行——而它没有意义：`max` 在
+   读一行，`over` 在读一个分区，两者不在同一个求值层。**保持偏序。**

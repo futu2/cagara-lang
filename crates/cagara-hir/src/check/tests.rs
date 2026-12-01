@@ -955,6 +955,44 @@ fn an_int_literal_widens_to_decimal() {
     );
 }
 
+/// The widening rule reaches a literal in *argument* position, not only in a
+/// comparison.
+///
+/// `an_int_literal_widens_to_decimal` covers `.total > 2`, which goes through the
+/// `expr`-wrapped arm of `coerce`. The bare-scalar arm required its target to have
+/// no arguments, so `decimal p s` — the one scalar that carries arguments — was
+/// excluded there, and `f : decimal 10 2 -> …` rejected `f 1` while
+/// `f : float -> …` accepted it. Same concession, two answers, decided by
+/// whether the constructor happened to take arguments.
+#[test]
+fn an_int_literal_widens_where_a_decimal_argument_is_expected() {
+    let src = "f : decimal 10 2 -> decimal 10 2 = x => x
+q = f 1
+";
+    assert_eq!(ty(src, "q"), "decimal 10 2");
+    // The comparison route still works, so the two agree.
+    let src = "m : query { total = decimal 18 2 } = table \"s\" \"m\"\n\
+               q = m & select { a = .total > 2 }
+";
+    assert_eq!(ty(src, "q"), "query { a = bool }");
+    // A literal does not lift *into* a composite constructor: `maybe int` and
+    // `list int` are not scalars, and turning `1` into `just 1` silently is not
+    // what a type error should become.
+    let src = "f : maybe int -> maybe int = x => x
+q = f 1
+";
+    assert!(ty_err(src, "q").is_some(), "{}", ty(src, "q"));
+    let src = "f : list int -> list int = x => x
+q = f 1
+";
+    assert!(ty_err(src, "q").is_some(), "{}", ty(src, "q"));
+    // Widening stays one-directional here too.
+    let src = "f : decimal 10 2 -> decimal 10 2 = x => x
+q = f 1.5
+";
+    assert!(ty_err(src, "q").is_some(), "{}", ty(src, "q"));
+}
+
 /// `case { cond => value; ... }`: like `ifThenElse`, one row and one result
 /// type for every arm, and one phase for the whole expression.
 #[test]

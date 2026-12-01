@@ -2802,8 +2802,23 @@ impl<'w> Checker<'w> {
                 let v = ea[2].clone();
                 self.lift(s, &v)
             }
-            (Ty::Con(s, sa), Ty::Con(_, ta))
-                if sa.is_empty() && ta.is_empty() && SCALARS.contains(s) =>
+            // A literal against a *bare* scalar. `ta.is_empty()` used to be
+            // required here, which silently excluded `decimal p s` — the one
+            // scalar whose constructor carries arguments — so `f : decimal 10 2
+            // -> …` refused `f 1` while `f : float -> …` accepted `f 1`. Both
+            // are the same concession, and the `expr`-wrapped arm above (rule 3)
+            // already lifted to `decimal`; only this one did not.
+            //
+            // The guard still rules out the composite constructors: `maybe int`
+            // and `list int` are not scalars, and a literal is not a lift *into*
+            // them (that would turn `1` into `just 1`, which the language says
+            // with `just`). `decimal` is the sole exception, and `lift`'s own
+            // `("int", "decimal")` arm decides that — this rule only chooses to
+            // ask it.
+            (Ty::Con(s, sa), Ty::Con(t, ta))
+                if sa.is_empty()
+                    && SCALARS.contains(s)
+                    && (ta.is_empty() || (*t == "decimal" && ta.len() == 2)) =>
             {
                 self.lift(s, &e)
             }

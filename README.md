@@ -37,7 +37,8 @@ ORDER BY COALESCE(SUM(amount), 0.0) DESC NULLS LAST;
 
 The repository's [`examples/report.cagara`](examples/report.cagara) uses its
 aggregate report as `main`; inspect one of its other named queries with, for
-example, `cagara examples/report.cagara --only adults`.
+example, `cagara examples/report.cagara --only adults`. Compare it with
+`--only adults_short` to see the same SQL from the shorthand spelling.
 
 ## Features
 

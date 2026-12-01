@@ -2436,8 +2436,8 @@ INSERT INTO users VALUES (1, 'ann', 34, 1), (2, 'bob', 17, 1), (3, 'cy', 29, 0),
 CREATE TABLE orders (id INTEGER, user_id INTEGER, amount DOUBLE, status TEXT, created_at DATE);
 INSERT INTO orders VALUES
   (1, 1, 10.0, 'paid', '2024-01-01'), (2, 1, 20.0, 'paid', '2024-01-02'),
-  (3, 1, 30.0, 'paid', '2024-01-03'), (4, 1, 40.0, 'paid', '2024-01-04'),
-  (5, 1, 50.0, 'paid', '2024-01-05'), (6, 1, 60.0, 'paid', '2024-01-06'),
+  (5, 1, 50.0, 'paid', '2024-01-03'), (4, 1, 40.0, 'paid', '2024-01-04'),
+  (3, 1, 30.0, 'paid', '2024-01-03'), (6, 1, 60.0, 'paid', '2024-01-06'),
   (7, 3, 70.0, 'paid', '2024-02-01'), (8, 3, 80.0, 'pending', '2024-02-02'),
   (9, 4, 90.0, 'paid', '2024-02-03');
 ";
@@ -2449,8 +2449,8 @@ INSERT INTO public.users VALUES (1, 'ann', 34, TRUE), (2, 'bob', 17, TRUE), (3, 
 CREATE TABLE public.orders (id INTEGER, user_id INTEGER, amount DOUBLE, status TEXT, created_at DATE);
 INSERT INTO public.orders VALUES
   (1, 1, 10.0, 'paid', '2024-01-01'), (2, 1, 20.0, 'paid', '2024-01-02'),
-  (3, 1, 30.0, 'paid', '2024-01-03'), (4, 1, 40.0, 'paid', '2024-01-04'),
-  (5, 1, 50.0, 'paid', '2024-01-05'), (6, 1, 60.0, 'paid', '2024-01-06'),
+  (5, 1, 50.0, 'paid', '2024-01-03'), (4, 1, 40.0, 'paid', '2024-01-04'),
+  (3, 1, 30.0, 'paid', '2024-01-03'), (6, 1, 60.0, 'paid', '2024-01-06'),
   (7, 3, 70.0, 'paid', '2024-02-01'), (8, 3, 80.0, 'pending', '2024-02-02'),
   (9, 4, 90.0, 'paid', '2024-02-03');
 ";
@@ -2458,20 +2458,21 @@ INSERT INTO public.orders VALUES
 /// `(definition in `report.cagara`, expected rows, order-independent?)`.
 const REPORT_CASES: &[(&str, &[&str], bool)] = &[
     // Adult, active users, ordered by the uppercased label, capped at 10.
-    ("adults", &["1|ANN|35", "4|DEE|42"], true),
+    ("adults", &["1|ANN|35", "4|DEE|42"], false),
+    ("adults_short", &["1|ANN|35", "4|DEE|42"], false),
     // Only users with at least five paid orders; `ann` has six, `cy` one.
     ("revenue", &["1|210.0|6"], true),
-    // The latest three orders per user, newest first.
+    // Orders 3 and 5 tie for the third slot by date; the higher ID wins.
     (
         "latest",
-        &["6|1|1", "5|1|2", "4|1|3", "8|3|1", "7|3|2", "9|4|1"],
+        &["6|1|1", "4|1|2", "5|1|3", "8|3|1", "7|3|2", "9|4|1"],
         true,
     ),
-    // A running total per user, in order of `created_at`.
+    // Add order 3 before order 5 on their shared day, despite insertion order.
     (
         "running",
         &[
-            "1|10.0", "2|30.0", "3|60.0", "4|100.0", "5|150.0", "6|210.0", "7|70.0", "8|150.0",
+            "1|10.0", "2|30.0", "3|60.0", "4|150.0", "5|110.0", "6|210.0", "7|70.0", "8|150.0",
             "9|90.0",
         ],
         true,

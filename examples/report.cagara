@@ -14,7 +14,7 @@ users : query {
     name = string,
     --- Age in years, which is why `addYears` below is a date function only.
     age = int,
-    --- Whether the account is active. Filtering on it is `&? .active`.
+    --- Whether the account is active. Filter on it with `where .active`.
     active = bool
   } = table "public" "users"
 
@@ -34,20 +34,19 @@ orders : query {
     created_at = date
   } = table "public" "orders"
 
---- Filtering, projection, ordering and paging in one pipeline, written with the
---- stage shorthands: `&?` is `where`, `&=` is `select`, `&.` is `order`, `&-` is
---- `limit`. They are the same calls — a shorthand is a wrapper in the prelude —
---- and they save the parentheses a named form needs, because application binds
---- tighter than every operator while `&?` sits below the comparisons:
----
----     users &? .age >= 18                     -- a condition, no brackets
----     users &? .name == "ann" && .active      -- two of them, one WHERE
----     users & where (.age >= 18)              -- the named form needs brackets
----
---- `select` renames (`label`) and recomputes (`next_age`) as it projects;
---- columns not listed are dropped, which is why `select` is the projection and
---- `update` is the merge.
+--- List up to ten active adults by name. `select` keeps the ID and computes two
+--- new columns. After that stage, sort by `label`: `name` is no longer in the row.
 adults =
+  users
+  & where (.age >= 18)
+  & where .active
+  & select { id = .id, label = upper .name, next_age = .age + 1 }
+  & order [asc .label]
+  & limit 10
+
+--- The same query in shorthand. Read `&?` as `where`, `&=` as `select`, `&.`
+--- as `order`, and `&-` as `limit`. Both spellings compile to the same SQL.
+adults_short =
   users
   &? .age >= 18
   &? .active
@@ -70,9 +69,9 @@ revenue =
   & where (.n >= 5)
   & order [desc (coalesce 0.0 .revenue)]
 
---- A window spec, shared by the definitions below: partition by user, newest
---- first. Written once because two windows want the same ordering.
-spec = { partition = [.user_id], order = [desc .created_at] }
+--- Rank each user's orders by day, newest first. The schema records no time of
+--- day, so for orders on the same day we choose the larger order ID first.
+spec = { partition = [.user_id], order = [desc .created_at, desc .id] }
 
 --- The latest three orders per user: number the rows within each partition, then
 --- filter on the number. The filter cannot be in the same `select` — a window
@@ -83,14 +82,15 @@ latest =
   & where (.rn <= 3)
 
 --- A running total per user: `over` with `runningFrame`, which is the frame
---- from the partition's start to the current row.
+--- from the partition's start to the current row. Within a day, add smaller IDs first.
 running =
   orders
   & select {
     id = .id,
-    total = over { partition = [.user_id], order = [asc .created_at], frame = runningFrame } (
-      sum .amount
-    )
+    total =
+      over
+        { partition = [.user_id], order = [asc .created_at, asc .id], frame = runningFrame }
+        (sum .amount)
   }
 
 --- A join, read in stages: the names are made unique before the join (both
@@ -103,18 +103,13 @@ order_names =
   & users ? (.<user_id == .>id)
   &= { order_id = .order_id, name = .name, amount = .amount }
 
---- Nulls are explicit: the right side of a left join is `maybe`, and so are
---- `sum` / `avg` / `min` / `max`. Operators take non-null values, so each one is
---- `coalesce`d — `0.0` for money, and a count built from a test rather than
---- `count`, so that a user with no orders is 0 and not NULL.
+--- The left join keeps users with no orders. `countOf .user_id` counts only
+--- matched orders; `count` would also count the unmatched user's row.
+--- `sum` skips null amounts. When it finds none to sum, `coalesce` reports 0.0.
 user_totals =
   users
   & (orders &= { user_id = .user_id, amount = .amount, status = .status }) <? (.<id == .>user_id)
-  & agg {
-    id = group .id,
-    total = coalesce 0.0 (sum (coalesce 0.0 .amount)),
-    orders = coalesce 0 (sum (ifThenElse (isNotNull .user_id) 1 0))
-  }
+  & agg { id = group .id, total = coalesce 0.0 (sum .amount), orders = countOf .user_id }
 
 --- The same report as `user_totals`, for active users, written with the
 --- shorthands end to end: `&?` (`where`), `&*` (`agg`), `&.` (`order`), `&-`

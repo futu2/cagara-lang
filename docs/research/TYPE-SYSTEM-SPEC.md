@@ -57,6 +57,10 @@ A, B ::= int | float | string | bool | date | timestamp
 
 r, s ::= ⟨⟩
        | ⟨l₁:T₁, …, lₙ:Tₙ | r⟩        r 是 Empty 或行变量
+       | merge r s                    右胜覆盖
+       | joinOverlay r s              连接输出：重名者右侧改名
+       | mapValue w r                 w : ValueMap
+       | removeKey k r                k : Sym
 ```
 
 ### 2.0 `expr` 的槽位是强制的
@@ -123,11 +127,81 @@ Ty::Con("win", _) => con("win"),        // 旧
 ↳ 证据：§2、§11；实现 `conv` 在 `infer.rs:1083-1130`、`prim_type` 在
 `infer.rs:3634`。
 
+### 2.3 行操作：一个中性项，不是每种操作一个变体
+
+行是**映射**。行上的函数是封闭的，且只有四个：
+
+| 函数 | 语义 | 重名时 |
+|---|---|---|
+| `merge r s` | 并集，右侧覆盖；只在右侧出现的列追加在末尾 | 左侧那列**消失** |
+| `joinOverlay r s` | 并集，两侧都留；冲突者右侧改名 `right_<l>` | 两列**都在** |
+| `mapValue w r` | 每个字段类型套上 `w` 指定的包装 | — |
+| `removeKey k r` | 去掉列 `k` | — |
+
+**只有 `joinOverlay` 是连接的输出。** 两者**都不是**交换的：
+
+```text
+merge {id=int} {id=string}  = {id=string}     -- 右侧胜
+merge {id=string} {id=int}  = {id=int}        -- 顺序改变结果
+
+joinOverlay {id,v} {id,v}   = {id, right_id, v, right_v}   -- 冲突集由左侧决定
+```
+
+这**不是**可以互换的两种风格，是两个不同的函数：`update` 要的是覆盖，`join`
+要的是不丢列。用 `merge` 写 `join` 的签名，重名列会在用户不知情时丢失。
+
+`removeKey` 的两条式子才真的是顺序无关的（实测）：
+`removeKey k (removeKey j r) = removeKey j (removeKey k r)`（`k ≠ j` 时）。
+
+**中性项（neutral term）只有一种形状**：
+
+```text
+Neutral ::= stuck(op, [operand…])        op ∈ {merge, joinOverlay, mapValue, removeKey}
+```
+
+即「函数名 + 操作数」。当操作数不足以计算时，项保持这个形状；一旦操作数
+已知，它归约为行。**不**是每种操作一个 `Ty` 变体。
+
+**为什么这个区别重要**（实测教训）：曾有三种变体并存
+（`Ty::Merge`、`Ty::MapValue`、`Ty::RemoveKey`），每个读取点都要写三遍分支。
+这导致 `zonk` 只重新归约了 `merge`，另外两个**永不归约**——一个延迟的包装
+
+```cagara-fragment
+mv = w => q => q & mapValue w
+a = users & mv "nullable"
+```
+
+类型检查正确，但**打印**成 `query (mapValue "nullable" {…})`，而不是它计算出
+的行。根因是同一组操作有两份手写分派表。现在只有一份 `apply_row_op`，
+`whnf` 和 `zonk` 都调用它。
+
+**构造子即归约**。每个操作有一个智能构造器（`merge_rows`、`join_overlay`、
+`map_value`、`remove_key`）：能算就直接算，不能算才返回中性项。因此不存在
+「本该归约却留着」的中间状态。
+
+**归约入口**：
+
+| 函数 | 何时调用 | 作用 |
+|---|---|---|
+| `apply_row_op(op, args)` | `whnf`、`zonk` | 重新应用一次，能算则算 |
+| `whnf` | `coerce`、`unify` | 比较前求弱头范式 |
+| `zonk` | 打印、`--types`、阶段检查 | 记录/显示前替换并归约 |
+
+**不可归约的两种情况**（`ty_fields` 在封闭层面读中性项时按此处理）：
+
+- 操作数仍是变量 → 等待
+- 操作数**永远**不会确定（缺列 / 未知包装）→ 由拥有该操作的阶段报错
+  （`step_omit`、`step_map_value`），比较层面当作「不知道」而不是「失败」
+
+↳ 证据：`CORE-CALCULUS-V2.md` §5；实现 `ty.rs` 的 `RowOp`/`apply_row_op`、
+`unify.rs` 的 `whnf`/`zonk`、`row.rs` 的 `Row::of_ty`。
+
 ---
 
 ## 3. Phase 代数
 
-`mix` 是**部分**函数：
+`mix` 是**部分**函数。下面的表是**运算式**的写法，由命题 3.3 的偏序
+最小上界推出，不是另一条独立的规则：
 
 ```text
 mix const p  = p          mix p const  = p
@@ -138,23 +212,68 @@ mix win win  = win        mix row win  = win        mix win row = win
 
 **命题 3.1**：`(Phase, mix)` 是交换的、结合的（在定义处），`const` 是单位元。
 
-**命题 3.2**：定义部分的偏序是
+**命题 3.2**：定义部分的偏序 `≤` 是
 
 ```
-const ≤ row ≤ win
-const ≤ agg
+          win
+           │
+          row        agg
+           ╲        ╱
+           const
 ```
 
-`agg` 与 `row`、`win` 不可比较。
+即 `const ≤ row ≤ win`、`const ≤ agg`。`agg` 与 `row`、`win` 不可比较。
 
-**推论**：`(Phase, mix)` **不是** join-semilattice，而是「四点上带两个
-无定义 join 的交换半群」。
+**命题 3.3**：`mix` 恰是 `≤` 的**部分最小上界**：
+`mix p q = p ⊔ q`（有定义时）。
 
-**语义解释**（无定义点的由来）：
+**推论**：`(Phase, mix)` **不是** join-semilattice。但这不是「带两个无定义
+join 的交换半群」这么弱——`join` 存在与否完全由 `≤` 决定：
 
-> 聚合消费整个组，行表达式读单行。一个表达式不能同时读"这一行"和"整组"。
+```
+p ⊔ q 存在  ⟺  ∃r. p ≤ r ∧ q ≤ r
+```
 
-两处无定义有**不同的修复建议**，所以实现给出不同错误：
+**没有唯一极大元**。`agg` 和 `win` 都是极大的。这正是两处无定义的由来：
+聚合和窗口不是「同一件事的两种程度」，而是两个不可比的东西。
+
+**语义解释**：
+
+> 聚合消费整个组，行表达式读单行。一个表达式不能同时读「这一行」和「整组」。
+> 窗口在**已经存在**的行分区上计算，所以不能在「将会产生这些行的聚合」还在
+> 计算时读取它。
+
+**`row ≤ win` 值得单说**：窗口的排序键和分区键**就是**行表达式，所以 `row`
+位置上能用的一切，在窗口里都能用。
+
+### 3.1 一次定义，三处引用
+
+`place`、`mix`、`nested` 曾是三张各自写就的表，描述同一组四点。现在只有
+一个关系 `Phase::is_below`，三者都从它推出：
+
+| 规则 | 定义 | 实现 |
+|---|---|---|
+| `place(位置, p)` | `p ≤ cap(位置)` | `rules::place` |
+| `mix p q` | `p ⊔ q` | `rules::mix` |
+| `nested p` | `p ≤ row` | `rules::nested` |
+
+`cap` 是位置接受的最高相位：
+
+| 位置 | `cap` |
+|---|---|
+| `where` | `row` |
+| 排序键 / 分区键 | `row` |
+| join 谓词 | `row` |
+| `select` | `win` |
+| `agg` | `agg` |
+
+`where`、排序键、join 谓词有**相同的** `cap`，但它们是不同的位置——错误消息
+不同，因为只有 `where` 能指向「改用 `agg` 阶段」这个修法。
+
+**错误消息不由偏序推出**。偏序只决定**是不是**错误；消息由位置的语义决定，
+因为每个位置有不同的修法。「相位太高」不是修法。
+
+两处无定义对应不同消息：
 
 | 无定义 | 消息 |
 |---|---|
@@ -162,6 +281,7 @@ const ≤ agg
 | `agg ⊔ win` | "use `agg` first, then `select` the window" |
 
 ↳ 证据：§3；实测 16 格：非对称 0、非结合 0；四条用例见 §3.3。
+重写前后逐字对比错误消息：一致（见 `13143b3` 的提交说明）。
 
 ---
 
@@ -333,6 +453,9 @@ SQL 已说 `NULL = anything` 永不为真，所以放宽 `maybe bool → bool` �
 Γ ⊢ q & update f : query (merge r s)
 ```
 
+**`update` 用 `merge`（右胜），`join` 用 `joinOverlay`（重名改名）。**
+理由见 §2.3。
+
 ---
 
 ## 8. 约束系统
@@ -451,7 +574,11 @@ solve: 循环
 
 | 结论 | 类型 | 位置 |
 |---|---|---|
-| phase 代数是交换半群 | 命题 + 实测 | §3, §3.3 |
+| phase `≤` 是偏序；`mix` 是其部分最小上界 | 命题 + 实测（16 格） | §3 |
+| phase 无唯一极大元（`agg`、`win` 皆极大） | 命题 | §3 |
+| `place`/`mix`/`nested` = 同一偏序的三读 | 定义 + 实测（20+16 格） | §3.1 |
+| 行操作是四个函数、一种中性项 | 定义 | §2.3 |
+| `merge` ≠ `joinOverlay`（重名时覆盖 vs 改名） | 定义 + 实测 | §2.3, §7 |
 | phase 多态 = `∀g` | 观察 + 实测 | §11 |
 | `??r` = 手写 ∀-elimination | 定义 + 实测 | §13 |
 | 11 条 coercion | 定义 | §15 |

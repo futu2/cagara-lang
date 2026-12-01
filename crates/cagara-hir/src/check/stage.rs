@@ -121,7 +121,7 @@ impl RowStage {
     ///
     /// The relational primitives that are *not* stages — `table` (no input row
     /// at all), the joins and set operations (their remaining type is not
-    /// `query input -> query output`), `merge`, and the expression-level
+    /// `query input -> query output`), and the expression-level
     /// primitives — are deliberately absent: a stage node is only meaningful
     /// for an operation that reads one row and produces one.
     pub(crate) fn of_prim(p: Prim) -> Option<RowStage> {
@@ -141,10 +141,10 @@ impl RowStage {
             Limit => RowStage::Limit,
             Offset => RowStage::Offset,
             Distinct => RowStage::Distinct,
-            Table | Merge | In | Lift | Join(_) | Set(_) | MarkExists | Group | Rollup | Cube
-            | Asc | Desc | NullsFirst | NullsLast | ArrayAggBy | Rows | Range | Groups
-            | Filtered | DistinctAgg | Over | UnboundedPreceding | UnboundedFollowing
-            | CurrentRow | Preceding | Following => return None,
+            Table | In | Lift | Join(_) | Set(_) | MarkExists | Group | Rollup | Cube | Asc
+            | Desc | NullsFirst | NullsLast | ArrayAggBy | Rows | Range | Groups | Filtered
+            | DistinctAgg | Over | UnboundedPreceding | UnboundedFollowing | CurrentRow
+            | Preceding | Following => return None,
         })
     }
 

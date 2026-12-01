@@ -1701,11 +1701,10 @@ prelude, not in user code.
 ### 8.5 Internal forms, and `mapValue`
 
 `primitive "..."` is internal: it names a built-in operation, and it is how the prelude defines its
-own stages. Writing `primitive "__merge"` yourself is an internal error, because there is no
-query-level `merge` — two queries are combined with a join or a set operation, and `merge ?r ?s` is
-only a row *type* former in signatures (`update` and the joins use it). `-- no prelude` on the first
-line disables the prelude and requires redefining `table` with `primitive "__table"`; do not use it
-unless the task asks.
+own stages. Unknown primitive names are errors at the definition. `merge ?r ?s` is a row
+*type* former in `update`'s signature, not an operation on queries. To combine queries, use a
+join or a set operation. `-- no prelude` on the first line disables the prelude and requires
+redefining `table` with `primitive "__table"`; do not use it unless the task asks.
 
 `mapValue` is a real stage (`q & mapValue "nullable"`, `"list"`, `"id"`), but it is not the way to
 handle nulls: `"nullable"` widens types without changing values; `"list"` constructs a singleton list per column.

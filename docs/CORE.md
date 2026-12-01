@@ -210,9 +210,9 @@ The constructors are the single statement of relational validity:
 | `Builder::join` | side-qualified columns only (`rules::needs_side`), each present on its side; the predicate is row-phase `bool` | left columns, then the right's — a shared name keeps the left and the right becomes `right_<name>` (`rules::join_columns`); nullable sides wrapped in `maybe` |
 | `Builder::set` | both inputs expose the same columns, with the same types — matched by name, so the orders may differ, and the right input is projected into the left's order | the left input's row |
 
-These are every constructor there is. A primitive with no rule — `primitive "__merge"`, which no
-prelude name spells — reaches `apply` and is refused as `Control::Unsupported`, because `merge ?r ?s`
-is a row *type* former and two queries are combined by a join or a set operation.
+There is no query-level `merge` primitive: `merge ?r ?s` computes a row *type* for
+`update`. A join or a set operation combines two queries. The checker rejects an
+unregistered `primitive "..."` name at its definition, even if it is never used.
 
 Row formers are `core.rs::RowType` (`rename_all`, `omit`,
 `map_value_nullable`, `overwrite`, `merge`); phase and side rules come from `rules.rs`, which the

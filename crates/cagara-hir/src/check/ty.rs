@@ -394,8 +394,7 @@ pub(crate) fn strip_expr(t: &Ty) -> Option<Ty> {
 ///
 /// It stays a `Merge` node in exactly one case: an operand is still open (`?r`
 /// from a signature, or a rigid variable). There is no row to compute then, and
-/// the node records what to compute once the operand closes. `step_merge` is what
-/// completes it, and it calls this same function.
+/// the node records what to compute once the operands are known.
 pub(crate) fn merge_rows(l: Ty, r: Ty) -> Ty {
     match crate::check::reduce::reduce_merge(&l, &r) {
         Some(merged) => merged,
@@ -587,8 +586,6 @@ pub(crate) enum Cons {
     /// instantiates it with fresh variables. An unknown wrapper is reported by
     /// this constraint, which is the operation that owns it.
     MapValue { label: Ty, output: Ty },
-    /// `merge left right`: combine two rows; right-wins on collision.
-    Merge { left: Ty, right: Ty, out: Ty },
     /// Use of an overload set at type `target`.
     Overload {
         name: String,
@@ -959,11 +956,6 @@ impl Cons {
             Cons::MapValue { label, output } => Cons::MapValue {
                 label: f(label),
                 output: f(output),
-            },
-            Cons::Merge { left, right, out } => Cons::Merge {
-                left: f(left),
-                right: f(right),
-                out: f(out),
             },
             Cons::Overload {
                 name,

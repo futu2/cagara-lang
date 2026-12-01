@@ -518,7 +518,9 @@ impl<'w> Checker<'w> {
                 ))),
             };
         }
-        if let ExprKind::Primitive(_) = def.body.kind {
+        if let ExprKind::Primitive(name) = &def.body.kind {
+            let prim = crate::primitive::prim_of(name)
+                .ok_or_else(|| at(def.body.span)(format!("unknown primitive `{name}`")))?;
             // A primitive's signature is its type: the type annotation is required
             // and describes the primitive's behavior.
             return match ann {
@@ -531,13 +533,8 @@ impl<'w> Checker<'w> {
                     // signature *is* its type, and forcing the internal form on
                     // one of those is a type error — which is why this asks the
                     // table rather than mapping every name through it.
-                    let internal = match &def.body.kind {
-                        ExprKind::Primitive(name) => crate::primitive::prim_of(name)
-                            .filter(|p| p.is_projection() || p.owns_row_rule())
-                            .map(|p| self.prim_type(p, def.body.span)),
-                        _ => None,
-                    };
-                    if let Some(internal) = internal {
+                    if prim.is_projection() || prim.owns_row_rule() {
+                        let internal = self.prim_type(prim, def.body.span);
                         // These primitives' *internal* type is their real signature,
                         // and it says something the surface annotation cannot: a join
                         // merges two rows, and a set operation answers with its left
@@ -545,23 +542,7 @@ impl<'w> Checker<'w> {
                         // set operation and loses which `r` the answer is — so the
                         // internal rule wins here rather than being reconciled with the
                         // declaration.
-                        if matches!(
-                            &def.body.kind,
-                            ExprKind::Primitive(name)
-                                if matches!(
-                                    name.as_str(),
-                                    "__innerJoin"
-                                        | "__leftJoin"
-                                        | "__rightJoin"
-                                        | "__fullJoin"
-                                        | "__semiJoin"
-                                        | "__antiJoin"
-                                        | "__union"
-                                        | "__unionAll"
-                                        | "__intersect"
-                                        | "__except"
-                                )
-                        ) {
+                        if matches!(prim, Prim::Join(_) | Prim::Set(_)) {
                             return Ok(internal);
                         }
                         self.span = def.body.span;
@@ -3646,18 +3627,6 @@ impl<'w> Checker<'w> {
                 ));
                 fun(Ty::Con("valueLabel", vec![w]), fun(query(r), query(out)))
             }
-            Merge => {
-                let (left, right, out) = (self.fresh_row(), self.fresh_row(), self.fresh_row());
-                self.pending.push((
-                    Cons::Merge {
-                        left: left.clone(),
-                        right: right.clone(),
-                        out: out.clone(),
-                    },
-                    sp,
-                ));
-                fun(query(left), fun(query(right), query(out)))
-            }
             // `Prefix`/`Suffix` are not projections, so their signatures come
             // from the prelude's annotations rather than from here: a
             // `__prefix`/`__suffix` use without one is rejected before this
@@ -3986,7 +3955,6 @@ impl<'w> Checker<'w> {
             Cons::Update { .. } => self.step_update(c, sp),
             Cons::Omit { .. } => self.step_omit(c, sp),
             Cons::MapValue { .. } => self.step_map_value(c, sp),
-            Cons::Merge { .. } => self.step_merge(c, sp),
             Cons::JoinOut { .. } => self.step_join_out(c, sp),
         }
     }
@@ -4584,30 +4552,6 @@ impl<'w> Checker<'w> {
             RowOutcome::Failed { error, .. } => Err(error.message()),
             RowOutcome::Open(..) => Ok(false),
             RowOutcome::Closed(_) => Ok(true),
-        }
-    }
-
-    /// Merge combines two rows; wait if either is open.
-    ///
-    /// The rule is the reducer's (`reduce_merge`), not a second spelling of it
-    /// here: the row this constraint produces and the row ?a `merge` term
-    /// reduces to have to be the same rule, or `update`'s signature and a
-    /// `merge` in a signature could disagree about a collision.
-    fn step_merge(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {
-        let Cons::Merge { left, right, out } = c else {
-            unreachable!("dispatched on Cons::Merge")
-        };
-        let (lf, lt) = self.flatten(left);
-        let (rf, rt) = self.flatten(right);
-        let left = row_or_tail(lf, lt);
-        let right = row_or_tail(rf, rt);
-        match reduce_merge(&left, &right) {
-            Some(merged) => {
-                self.unify(&merged, out)?;
-                Ok(true)
-            }
-            // An operand is still open: the merge waits for it.
-            None => Ok(false),
         }
     }
 

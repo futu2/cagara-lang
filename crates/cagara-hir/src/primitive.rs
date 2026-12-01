@@ -9,11 +9,6 @@ use crate::ir::{JoinKind, SetKind};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prim {
     Table,
-    /// No stage spells this: `merge ?r ?s` is a row *type* former, and two queries
-    /// are combined by a join or a set operation. The name stays in the table
-    /// because `primitive "__merge"` is writable in a definition body, and the
-    /// normalizer's answer to it is a compiler fault rather than silence.
-    Merge,
     Where,
     /// `unnest xs`: the input rows, one per element of the list.
     Unnest,
@@ -94,7 +89,6 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__update", Prim::Update),
     ("__omit", Prim::Omit),
     ("__mapValue", Prim::MapValue),
-    ("__merge", Prim::Merge),
     ("__prefix", Prim::Prefix),
     ("__suffix", Prim::Suffix),
     ("__agg", Prim::AggStage),
@@ -185,7 +179,7 @@ impl Prim {
                 1
             }
             Where | Unnest | Select | Update | Omit | AggStage | Order | Limit | Offset | Table
-            | Rows | Range | Groups | Prefix | Suffix | Merge | MapValue | Lift => 2,
+            | Rows | Range | Groups | Prefix | Suffix | MapValue | Lift => 2,
             Distinct => 1,
             In => 2,
             Join(_) | MarkExists | Rename => 3,

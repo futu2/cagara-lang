@@ -106,9 +106,9 @@ inference, and the row they build is what the enclosing stage's own constructors
 read.
 
 `keyMap` and `merge` have no stage spelling at all. `merge ?r ?s` is the row former
-that `update` and the joins use in their signatures; two *queries* are combined
-with a join or a set operation, which is why `primitive "__merge"`
-(`Prim::Merge`) has no constructor and is refused as a compiler fault.
+that `update` uses: fields in `?s` replace fields of the same name in `?r`.
+Joins that return both sides use `joinOverlay` instead to retain colliding columns.
+Neither row computation is itself an operation on queries.
 
 `mapValue` is the exception: the prelude exposes it as a stage, so
 `q & mapValue "nullable"` and `q & mapValue "list"` are writable and lower

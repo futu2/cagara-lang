@@ -136,9 +136,8 @@ pub(crate) fn primitive<'a>(
             value: None,
             origin,
         }),
-        // `merge` has no relational form in this language: two queries are
-        // combined by a join or a set operation, and `merge ?r ?s` is a row
-        // *type* former rather than an operation.
+        // A registered primitive must have a stage, frame, or value rule.
+        // Missing one here is a compiler fault, not a bad source name.
         other => Err(Control::unsupported(
             origin,
             format!("the primitive `{name}` ({other:?}) has no relational lowering"),

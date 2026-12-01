@@ -1,0 +1,514 @@
+# Cagara 的 effect 演算
+
+> 本文是**定义**。它先给出 Cagara 类型系统的形式结构，然后才问实现是否是它的
+> 一个模型。与 `TYPE-SYSTEM-SPEC.md` 的分工：那份文档描述**实现**如何工作
+> （每条规则可追溯到行号），本文描述**它应该是什么**（每个结论可由定义推出）。
+>
+> 两者不一致时，**本文优先**——继承自用户的要求：理论先定，实现去符合。
+> `TYPE-SYSTEM-SPEC.md` 的 §14 记录了当前的分歧清单。
+>
+> 这三份文档的关系：
+>
+> | 文档 | 回答的问题 |
+> |---|---|
+> | `EFFECT-SYSTEM.md`（本文） | 这个类型系统**是**什么？ |
+> | `TYPE-SYSTEM-SPEC.md` | 实现**如何**做到它？ |
+> | `CORE-CALCULUS-V2.md` | 为什么是**这样**而不是那样？（论证与实测） |
+
+---
+
+## 0. 一句话
+
+Cagara 的类型系统是 **HM + 行多态 + 一个 graded monad**，其中：
+
+- **行**是记录类型，用 row polymorphism（PureScript 式）扩展；
+- **grade** 是一个 `Phase`，说明表达式在查询的哪个位置可用；
+- 约束系统是 HM 的 qualified type，不是额外的类型层；
+- `Query` 是 indexed monad，`Expr` 是它的 graded 版本。
+
+**本文把 §5 那张 11 条隐式转换的表拆成四类本质不同的东西**，因为把它们混在
+一张表里正是它不优美的原因：那张表同时装了 functor 作用、grade 子类型、
+SQL 语义桥，和运行期检查。
+
+---
+
+## 1. Kinds
+
+```text
+K ::= Type | Row | Phase | KeyMap | ValueMap
+```
+
+| Kind | 居民 | 作用 |
+|---|---|---|
+| `Type` | 标量、`maybe`、`list`、`Expr`、`Query`、函数 | 值 |
+| `Row` | `⟨⟩`、`⟨l:T, … \| r⟩`、行变量 | 列集合 |
+| `Phase` | `const`、`row`、`agg`、`win` | **effect grade** |
+| `KeyMap` | `id`、`prefix s`、`suffix s`、`compose f g` | 列改名 |
+| `ValueMap` | `nullable`、`nonnull` | 值包装 |
+
+`Phase` 是 kind 而不是类型：它在 `Expr` 里做**索引**，不能作为值出现。
+这不是实现细节——一个 grade 不是这个语言里的一等对象，就像 Haskell 的
+`IO` 里没有 `()` 类型的值表示「我已经执行过了」。
+
+↳ 实现审计：`TYPE-SYSTEM-SPEC.md` §1。
+
+---
+
+## 2. 类型
+
+```text
+A, B ::= int | float | string | bool | date | timestamp
+       | decimal p s                  p, s ∈ Nat
+       | maybe A
+       | list A
+       | Expr g r A                   g : Phase, r : Row
+       | Query r                      r : Row
+       | A -> B
+
+r, s ::= ⟨⟩
+       | ⟨l₁:A₁, …, lₙ:Aₙ | r⟩
+```
+
+### 2.1 `Expr g r A` 是三个索引
+
+```text
+Expr : Phase → Row → Type → Type
+```
+
+三个槽各有明确职责，**一个不少**：
+
+| 槽 | 含义 | 谁决定它 |
+|---|---|---|
+| `g` | 这个表达式在哪个阶段求值 | 它被用在哪里（`select` / `agg` / …） |
+| `r` | 它读哪个行 | 它引用哪些列 |
+| `A` | 它产生什么值 | 它的操作 |
+
+**`g` 和 `r` 是正交的**。`g` 说「何时」，`r` 说「读什么」。把它们合并成一个
+索引（例如「行集合」）会失去 `select` 里同一行的多个表达式共享 `r` 但可能在
+不同 grade 的能力。
+
+### 2.2 `agg` 和 `win` 不是类型
+
+**不存在** `Agg A` 这种类型。一个聚合就是 `Expr agg r A`。
+
+```text
+agg A  ≡  Expr agg r A        语法别名，r 省略
+win A  ≡  Expr win r A
+```
+
+这条曾经不成立（审计里发现 `Con("agg", [inner])` 与 `expr(agg, …)` 两种表示
+并存），已统一。
+
+---
+
+## 3. Grade 代数：**效应系统**，不是格
+
+这是本文的核心。前几轮把 `Phase` 当成偏序来处理，那是对的但**不够**——
+它没说清 grade 在组合时为什么这样算。
+
+### 3.1 从效应看
+
+`g` 说明一个表达式**会做哪一类求值**：
+
+| grade | 含义 | 读了什么 |
+|---|---|---|
+| `const` | 不读行 | 字面量 |
+| `row` | 读一行 | `.col` |
+| `agg` | 读一整组 | `sum .v` |
+| `win` | 读一个分区 | `rowNumber` |
+
+这和 effect system 里「这个计算会做哪些效应」是同一个概念，只是效应是
+**阶段**而非副作用。
+
+### 3.2 组合是效应的**并**
+
+两个表达式组合，结果的效应是两者之并。这给出 `mix`：
+
+```text
+mix : Phase → Phase → Phase ⇀ Phase        （部分函数）
+```
+
+**它为什么是部分的？** 不是「没定义」，而是**两个效应不能同时发生**：
+
+| 不可组合 | 原因 |
+|---|---|
+| `row ⊔ agg` | 聚合消费整组，行表达式读单行；一个值不能同时是两者 |
+| `agg ⊔ win` | 窗口在**已存在的**行分区上算；聚合正在产生那些行 |
+
+这两条是**语义**的，不是语法限制。所以 `mix` 是部分函数不是缺陷——它正确
+反映了两类求值不可交换。
+
+### 3.3 部分函数 ⟺ 偏序
+
+**命题 3.1**：`mix` 是一个偏序 `≤` 的部分最小上界：
+
+```text
+mix p q = r   ⟺   r 是 p、q 的最小上界
+
+p ≤ q   ⟺   mix p q = q
+```
+
+即：
+
+```
+          win
+           │
+          row        agg
+           ╲        ╱
+           const
+```
+
+**证明**：直接验证 16 格。`const` 是单位元（`mix const p = p`），给了自反与
+底；`mix p q = q ∧ mix q p = p` 只在 `p = q` 时成立，给了反对称；结合律逐格
+验证。上界与最小性由 `mix` 的定义直接读出。∎
+
+**没有唯一极大元**：`agg` 与 `win` 都极大。这是两处 undefined join 的等价说法。
+
+### 3.4 为什么要这个偏序：subeffecting
+
+**规则 (Sub)**：`g ≤ g'` 时 `Expr g r A ⟹ Expr g' r A`。
+
+直觉：一个不读行的表达式，放在需要读行的位置也合法（它只是不读而已）；
+一个读行的表达式用在 `win` 位置也合法（窗口的分区键就是行表达式）。
+
+这条规则是**唯一**的 grade 规则。所有「这个位置接受哪些 grade」的问题都是
+它的特例：
+
+| 位置 | `cap` | 于是接受 |
+|---|---|---|
+| `where` / 键 / join 谓词 | `row` | `{const, row}` |
+| `select` | `win` | `{const, row, win}` |
+| `agg` | `agg` | `{const, agg}` |
+
+**`row` 位置不接受 `agg`** 是因为 `agg ≰ row`，不是另一条规则。
+
+**这解释了为什么 §5 的 11 条表应该收缩**：`place` 那 8 个分支是 `(Sub)` 的
+20 个实例，不是 8 条规则。
+
+---
+
+## 4. `Expr` 是 graded monad
+
+这是把上面所有东西连起来的结构。
+
+### 4.1 为什么是 monad
+
+`Expr g r` 对固定的 `r` 是一个 monad：
+
+```text
+pure  : A → Expr const r A
+join  : Expr g r (Expr g' r A) → Expr (mix g g') r A
+```
+
+- `pure` 给 `const`：一个字面量不读行。
+- `join` 的 grade 是 `mix g g'`：嵌套的 effect 相加。
+  **`mix` 无定义时 `join` 无定义**——这就是「`agg` 里不能有行表达式」的
+  形式来源。
+
+### 4.2 Monad 律
+
+```text
+join(pure x)                        = x
+join(map pure e)                    = e
+join(map join e)                     = join(join e)
+```
+
+第三条成立当且仅当 `mix` 结合——命题 3.1 给了。
+
+### 4.3 `Query` 是 indexed monad
+
+```text
+pure  : Query r r
+bind  : Query r s → (s → Query s t) → Query r t
+```
+
+索引是**行**而非 grade：查询的「效应」就是它的输入行。`&` 是 `bind` 的语法糖。
+
+### 4.4 `Expr` 与 `Query` 的关系
+
+```text
+select : Query r → Expr row r (Row s) → Query s
+```
+
+`Expr` 的 grade `row` 正是被 `Query` 消费的那种。**这是 graded monad 与
+indexed monad 的接合点**：一个 `Expr win` 也能给 `select`，因为 `row ≤ win`；
+一个 `Expr agg` 不能，因为 `agg ≰ row`。
+
+---
+
+## 5. 隐式转换：四类，不是十一类
+
+§5 那张表的问题不是「规则多」，而是**四种不同范畴的东西混在一起**。
+
+### 5.1 分类
+
+| 类 | 是什么 | 规则 | 在哪 |
+|---|---|---|---|
+| **A** | functor 作用 | `A ⟹ B` 给出 `Expr g r A ⟹ Expr g r B`、`list A ⟹ list B`、`maybe A ⟹ maybe B` | §5.2 |
+| **B** | unit / subeffecting | `A ⟹ Expr const r A`；`Expr g ⟹ Expr g'`（`g ≤ g'`） | §5.3 |
+| **C** | SQL 三值逻辑桥 | `Expr row (join r s) (maybe bool) ⟹ Expr row (join r s) bool` | §5.4 |
+| **D** | 阶段入口 / 运行期检查 | `sortkey` 报错、`winspec` 转换、兜底 `unify` | §5.5 |
+
+原来的 11 条按这个分类：
+
+| 原 # | 新类 | 说明 |
+|---|---|---|
+| 3 | B | `s ⟹ Expr g r s`（unit） |
+| 5 | B | `list a ⟹ Expr g r (list a)`（**就是** 3，因为 `list a` 是 value） |
+| 1, 2 | D | `record_expr` 的槽位协调，是实现的中间表示 |
+| 4 | A + `lift` | `s ⟹ t` 是标量间的 functor，`lift` 是它的字面量限制 |
+| 6 | B（逆） | `Expr const r a ⟹ a`：`const` 为底时包装可丢 |
+| 7 | C | SQL 桥，语义正确 |
+| 8, 9 | D | 阶段入口 |
+| 10 | A | `list a ⟹ list b` |
+| 11 | D | 兜底 |
+
+**收缩**：11 条 → 4 类 + 3 条实现细节。规则 3 和 5 合并，6 归入 B 的逆。
+
+### 5.2 类 A：functor 作用
+
+```text
+A ⟹ B
+───────────
+Expr g r A ⟹ Expr g r B
+
+A ⟹ B
+───────────
+list A ⟹ list B
+```
+
+`Expr` 对**值索引**是 functor，且这个作用**保 grade**（不改 `g`）。这解释了
+为什么 `1 + 2.5` 得到 `float`：两个 `Expr g r` 的数值类型被提升到共同上界。
+
+**边界**：`Expr` 的唯一参数是**值**，所以不接受函数（`A -> B` 不是 SQL 值）。
+这不是限制，是范畴的边界：SQL 不返回函数。
+
+### 5.3 类 B：unit 与 subeffecting
+
+```text
+──────────────  (Unit)
+A ⟹ Expr const r A
+
+g ≤ g'
+──────────────────  (Sub)
+Expr g r A ⟹ Expr g' r A
+```
+
+这两条一起给出「字面量可以用在任何位置」：先 `Unit` 升到 `const`，再 `Sub`
+升到任意 grade。
+
+**逆规则只在 `const` 成立**：
+
+```text
+──────────────  (Drop)
+Expr const r A ⟹ A
+```
+
+为什么只在 `const`？因为 `Expr g r A` 在 `g ≠ const` 时读了一些行，把它当
+`A` 用会丢掉那个事实。`const` 的表达式**不读行**，所以两件事等价。
+
+**这条曾被称为「唯一的不 sound 嫌疑」**（审计 §15.3）。按本框架它不是
+subsumption 的特例，而是一条**等价的**——`const` 表达式的语义就是常量。
+
+### 5.4 类 C：SQL 三值逻辑桥
+
+```text
+Expr row (join r s) (maybe bool)
+────────────────────────────────
+Expr row (join r s) bool
+```
+
+**值不变，只放宽类型**。SQL 自己说 `NULL = anything` 永不为真，所以这个放宽
+在语义上是**正确的**；不放宽则三表 left join 无法写。
+
+替代方案 `?? 0` 生成 `COALESCE(key, 0)`，把 NULL 扩展行匹配到真 key=0 的行
+——**错误的语义**。
+
+这是唯一一条「类型系统与底层逻辑不一致」的规则，所以它是**定理**而不是
+**约定**：它由 SQL 语义推出，不是设计选择。
+
+### 5.5 类 D：不是类型规则
+
+`record_expr`、`sortkey`、`winspec`、兜底 `unify` 是**实现**的机制。理论上
+它们应该消失：一个理想的实现直接从 §2 的类型和 §3 的 grade 规则推导。
+
+保留它们是因为实现需要中间表示（`select` 的字段槽要和输出行协调）。
+**这是实现细节，不是理论**，本文不为它们给规则。
+
+**判据**：一条规则属于 A/B/C 还是 D？问「如果换一种实现，它还需要吗」。
+`Unit`/`Sub`/SQL 桥需要，槽位协调不需要。
+
+---
+
+## 6. 约束：HM 的 qualified type
+
+### 6.1 为什么 HM 不够
+
+`select { x = .a }` 的输出行是 `{ x = ? }`，而 `?` 由字段表达式决定；字段名
+决定输出行的**标签**。类型箭头说不出「标签由字段名决定」。
+
+### 6.2 解法：限定词
+
+```text
+σ ::= ∀a. C a => τ
+```
+
+和 `show :: Show a => a -> String` 同构：约束随类型一起量化，使用处重新求解。
+
+**关键性质**：`Scheme` 同时携带 `τ` 和 `C`，实例化时一起替换。所以
+「延迟约束」不是丢弃，是**随经量化**。
+
+### 6.3 约束语言
+
+```text
+C ::= Overload(name, cands, target)
+    | Project(fields, input, output)
+    | Filter(pred, row)
+    | ...
+```
+
+13 种，每一种都是「某个阶段的类型规则需要知道的东西，但推断时还不知道」。
+
+### 6.4 求解
+
+```text
+solve : 循环
+  每个 pending c:  step(c) ∈ {Solved, Wait, Fail}
+  无 Solved → 返回（不动点）
+```
+
+**命题 6.1**：`solve` 终止。
+
+**证明**：测度是 `|pending|`。全部 13 个 `step_*` 都不推入新约束（枚举
+函数体：`pending.push` 出现 0 次），所以每轮要么少一个，要么直接返回。∎
+
+**这个证明比应得的简单**，因为它依赖一个**架构决定**：约束由推断期一次
+生成完毕，求解器只消除。若将来某个 `step_*` 需要生成约束，证明必须重做。
+
+### 6.5 主类型
+
+**命题 6.2**：限定词不破坏主类型——`generalize` 与 `instantiate` 同时作用于
+`τ` 和 `C`。
+
+**这是标准的**：qualified type 的主类型定理（Wright 1995 的 coherence）适用。
+
+**未证的**：全局唯一主类型。实测无例外（128 组排列，0 差异），但没有做
+Wright 的证明。这个区别要写清：不是「大概对」，是「机制清楚、未证」。
+
+---
+
+## 7. 行：map 上的封闭函数集
+
+### 7.1 行是映射
+
+`Row` 就是 `Label ⇀ Type` 的有限表示。
+
+### 7.2 四个函数
+
+| 函数 | 语义 | 交换？ |
+|---|---|---|
+| `merge r s` | 并集，右侧覆盖 | ❌（右偏） |
+| `joinOverlay r s` | 并集，重名者右侧改名 | ❌（冲突集取决于左） |
+| `mapValue w r` | 每个字段套 `w` | — |
+| `removeKey k r` | 去掉 `k` | ✅（`k ≠ j` 时） |
+
+**`merge` 与 `joinOverlay` 是两个不同的函数**，不是一个带 flag 的。
+
+### 7.3 中性项
+
+```text
+Neutral ::= stuck(op, [args])
+```
+
+**一个形状，不是每种操作一个**。函数应用到未知是中性项；操作数已知即归约。
+
+**理论上这应该是一个普通的 neutral term**，和 λ 演算的弱头范式同构。实现
+之前用三个变体表示，导致了归约路径分叉（见 `TYPE-SYSTEM-SPEC.md` §2.3）。
+
+### 7.4 行多态
+
+标准 row polymorphism（PureScript 式）：`∀r. Query ⟨a | r⟩ -> ...`。
+
+**`??r` 是手写的 ∀-消除**：`Ty::Poly` 永不统一，每次使用换新变量。这让一个
+参数能对不同的行各读一次（join 需要）。
+
+**理论上它是多余的**：标准 HM 的 `∀r` 已经给了每个使用独立的实例化。差别
+在于标准 `∀r` 在**结果**位置也可用，而 `??r` 不行（它必须和一个类型统一时
+就没有实例化点）。这是实现的限制，不是理论需要。
+
+---
+
+## 8. 与实现的对应
+
+| 理论 | 实现 | 一致？ |
+|---|---|---|
+| §1 kinds | `Kind` + `kind_of` | ✅ |
+| §2.1 三槽 | `Ty::Con("expr", [g,r,a])` | ✅ |
+| §2.2 无 `Agg` | 已统一 | ✅ |
+| §3.1 `mix` 部分 | `Phase::join` | ✅ |
+| §3.3 偏序 | `Phase::is_below` | ✅ |
+| §3.4 subeffecting | `Place::cap` + `place` | ✅ |
+| §4 graded monad | **未显式** | ⚠ 见 §9 |
+| §5.2 functor | `coerce` 规则 3/5/10 | ⚠ 分散 |
+| §5.3 unit/sub | `coerce` 规则 3/6 | ⚠ 分散 |
+| §5.4 SQL 桥 | `coerce` 规则 7 | ✅ |
+| §5.5 类 D | `record_expr`/`sortkey`/`winspec` | ⚠ 应为实现细节 |
+| §6.4 终止 | 有证明 | ✅ |
+| §6.5 主类型 | 未证 | ⚠ |
+
+---
+
+## 9. 本文相对实现提出的要求
+
+按 §0 的分工，这些是**理论对实现的要求**，不是实现现状的描述：
+
+1. **§4 的 graded monad 应该显式**。现在 `mix` 只用于判断 `place`，没有一处
+   说「`Expr g r` 是 monad」。
+
+   已检验：`join` 的行为符合预测。`1 + (sum .v)` 在 `select` 里被拒，且
+   `mix agg row` 无定义——这正是 `join` 的 grade 规则。
+
+   但**同一个行为给出的消息是错的**：它报告的是 nullability
+   （"`maybe ?a` is nullable …"），而不是 grade。原因是 `sum` 的结果是
+   `Expr agg r (maybe int)`，nullable 检查在 grade 检查**之前**触发。
+   理论上这两者正交，消息该说 grade——这是消息顺序的缺陷，不是规则缺陷。
+
+2. **§5 的 11 条应该按 A/B/C/D 重组**。现在它们是一个 `match` 的 11 个分支，
+   读者无法分辨哪些是理论、哪些是实现。至少要分组，理想情况是让类 D 消失。
+
+3. ~~**§5.3 的 `Drop` 只在 `const` 成立**，而现在 `is_row_free` 接受
+   `row | const | Var`。~~ —— **实测否定了这个要求**，记录在此因为它是本文
+   自己的一次错误推导。
+
+   我当时的推理是：「`row` 意味着读了行，所以不该能 drop」。但实测
+   `f (count)` 与 `f (rowNumber)` 都**被拒绝**，而不是被错误地接受：
+
+   ```text
+   u & select { a = f (count) }       -- 报错：found agg (expr ?a int)
+   u & select { a = f (rowNumber) }   -- 报错：found win (expr ?a int)
+   ```
+
+   原因：`count` 的行**是**自由的（它不读任何具体列），若只按「行自由」判，
+   `agg` 表达式会被当作常量丢掉包装——这是错的。所以 `is_row_free` 里的
+   `phase_ok`（只接受 `const | row | Var`）不是冗余，而是必要的那一半。
+
+   正确的表述是：`Drop` 的条件是 **grade 与行同时**表示「不读行」，
+   缺一不可。`row` 出现在允许集里是因为 `Expr row ?r A` 中 `?r` 自由时确实
+   退化为常量（`year currentDate`），而 `row` grade 表示的是「它可以读一行」，
+   不是「它读了某一行」。
+
+4. **§7.4 的 `??r` 理论上多余**。标准 row polymorphism 应该能替代它，现在还
+   不行，但那是个实现缺口而非理论必要。
+
+---
+
+## 10. 开放问题
+
+1. **§5.2 的 `Expr` functor 是否保 grade**？现在实测保（不改 `g`），但理论上
+   应该能从 `join` 与 `unit` 推出。
+2. **§5.3 的 `Drop` 是否需要 `r` 也未知**？若 `r` 已被绑定成空行，`Expr const
+   ⟨⟩ A` 与 `A` 也应对等。实现现在要求 `r` 是未绑定变量。
+3. **§6.5 的全局主类型**：未证。
+4. **§3 的两处 incomparable 是否可进一步归并**？现在 `agg` 与 `win` 都极大；
+   若把 `win` 看作「`agg` 之后」就能变成链，但那与语义不符（窗口不消费聚合）。
+   本文倾向保持偏序，并认为「链」是错误的方向。

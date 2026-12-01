@@ -2769,6 +2769,31 @@ impl<'w> Checker<'w> {
     /// Unify `actual` with `expected`, allowing constant lifting into `expr`,
     /// int → float and string → date / timestamp widening, expressions as sort keys, and
     /// records as window specs (also inside lists).
+    /// Is `actual` usable where `expected` is wanted?
+    ///
+    /// The arms are grouped by **what kind of rule they are**, because that is the
+    /// distinction a reader needs and the one the old flat list of eleven hid
+    /// (`docs/research/EFFECT-SYSTEM.md` §5). Only two groups are type theory:
+    ///
+    /// * **A — `Expr` is a functor over values.** `Expr g r` maps over its value
+    ///   index, preserving the grade; `list` and `maybe` map the same way.
+    /// * **B — unit and subeffecting.** A value is an `Expr const r` value, and a
+    ///   lower grade may stand where a higher one is wanted.
+    /// * **C — the SQL three-valued-logic bridge.** The one rule where the type
+    ///   system is *looser* than the value discipline, and a theorem rather than a
+    ///   choice: SQL says `NULL = anything` is never true.
+    /// * **D — implementation machinery.** Record slots, sort-key entry, window
+    ///   specs. These are how the checker realises A–C, not rules of the
+    ///   calculus; a different implementation would not need them.
+    ///
+    /// `EFFECT-SYSTEM.md` §9 asks for a regrouping that makes D visibly separate.
+    /// This is that regrouping: every arm is labelled with its group.
+    ///
+    /// The arms are **not** reordered into A, B, C, D. Match priority is part of
+    /// the rule here — the record-slot arms in D have to come before the value
+    /// rules or a record literal would be coerced by the wrong one — so the order
+    /// is the one that is correct, and the labels are what a reader follows. The
+    /// labels therefore interleave; that is the honest picture, not a neat one.
     pub(crate) fn coerce(&mut self, actual: &Ty, expected: &Ty) -> U {
         // `whnf` rather than `resolve`: a row operation that has fields to
         // compute should be computed before the two sides are compared, or a
@@ -2778,6 +2803,12 @@ impl<'w> Checker<'w> {
         // it.
         let (a, e) = (self.whnf(actual), self.whnf(expected));
         match (&a, &e) {
+            // ── D. Implementation machinery ───────────────────────────────────
+            //
+            // These come first because they are about the *shape* of the checker's
+            // intermediate types, and letting a value rule match first would bypass
+            // the slot coordination below.
+            //
             // A record literal is the surface argument of
             // `expr ?r (row ?s)` / `agg (expr ?r (row ?s))`. Its field
             // expressions are retained in the third slot of `record_expr`;
@@ -2798,6 +2829,13 @@ impl<'w> Checker<'w> {
                 self.unify(&r, &ea[1])?;
                 self.unify(&out, &want)
             }
+            // ── B. Unit: a value is an `Expr const r` value ───────────────────
+            //
+            // `EFFECT-SYSTEM.md` §5.3, (Unit). The literal rules are this rule
+            // plus `lift`'s own widening: a literal is a *value*, so it can stand
+            // where an expression is wanted, carrying whatever grade the context
+            // needs (that freedom is (Sub), and it is why `1` is usable in a
+            // `where`, a `select` and an `agg` alike).
             (Ty::Con(s, sa), Ty::Con("expr", ea)) if sa.is_empty() && SCALARS.contains(s) => {
                 let v = ea[2].clone();
                 self.lift(s, &v)
@@ -2822,27 +2860,29 @@ impl<'w> Checker<'w> {
             {
                 self.lift(s, &e)
             }
-            // A sort key must say its direction. This used to accept a bare
-            // expression and read it as ascending, which made `order [.a]` and
-            // `order [asc .a]` two spellings of one thing — and left the reader
-            // guessing whether a missing `asc` was deliberate or forgotten.
-            // The coercion still runs, so the message can name the fix.
-            // A value that *is* a value type with no expression wrapper — a
-            // list literal (`[1, 2]`), which the checker types directly — reads
-            // as an expression over no row in an expression position, exactly
-            // like the row-free expression above reads as a value in the other
-            // direction. Only `list` is here: every other value type is a
-            // scalar, and a scalar lifts through `lift` (which is about
-            // literals, not about rows).
+            // (Unit) again, for a value the checker types directly. A list literal
+            // (`[1, 2]`) is a value with no expression wrapper; in expression
+            // position it reads as an expression over no row, exactly like the
+            // row-free expression below reads as a value in the other direction.
+            // Only `list` needs an arm here: every other value type is a scalar,
+            // and a scalar reaches `Expr` through `lift` above.
             (Ty::Con("list", _), Ty::Con("expr", ea)) if ea.len() == 3 => self.unify(&ea[2], &a),
-            // A row expression that does not read a row is a value: `year
-            // currentDate` has the type `expr ?r int` with `r` unconstrained,
-            // because nothing in it refers to a column. Reading it where a
-            // scalar is expected is what makes the value position work without
-            // a second overload per function — and it is *why* `.d` keeps its
-            // expression type: a column reference binds its row, so the
-            // coercion does not apply and the overload is chosen by the
-            // column's declared type instead of being ambiguous.
+            // (Drop) — the inverse of (Unit), valid only when the expression
+            // really is a constant.
+            //
+            // `EFFECT-SYSTEM.md` §5.3: `Expr const r A` *is* `A`, because an
+            // expression that reads no row computes a value. `is_row_free` is the
+            // conservative test for that, and it requires **both** halves — the
+            // grade is `const`/`row`/unknown *and* the row is an unbound variable.
+            // The grade half is not redundant: `count` has a free row too (it reads
+            // no column), yet dropping its wrapper would turn an aggregate into a
+            // constant.
+            //
+            // This is what makes the value position work without a second overload
+            // per function — and it is *why* `.d` keeps its expression type: a
+            // column reference binds its row, so the coercion does not apply and the
+            // overload is chosen by the column's declared type instead of being
+            // ambiguous.
             // `expr` always carries three slots — phase, row, value — so the
             // value is `ea[2]` and there is no second shape to read.
             (Ty::Con("expr", ea), want)
@@ -2855,6 +2895,12 @@ impl<'w> Checker<'w> {
             {
                 self.unify(&ea[2], want)
             }
+            // ── C. The SQL three-valued-logic bridge ──────────────────────────
+            //
+            // `EFFECT-SYSTEM.md` §5.4. This is the one arm where the type system
+            // is looser than the value discipline, and it is a *theorem*, not a
+            // choice: SQL already says `NULL = anything` is never true.
+            //
             // A join predicate: `bool` in the signature, `maybe bool` accepted.
             //
             // The row `(join ?r ?s)` appears in no other position, so this is
@@ -2876,6 +2922,11 @@ impl<'w> Checker<'w> {
                 self.unify(&a[0], &e[0])?;
                 self.unify(&a[1], &e[1])
             }
+            // ── D. Implementation machinery (continued) ───────────────────────
+            //
+            // Entry points into stage constraints rather than subsumption rules: a
+            // sort key has to *say* its direction, and a record has to be converted
+            // into the window spec the stage reads.
             (Ty::Con("expr", ea), Ty::Con("sortkey", _)) => {
                 self.key_phase(&ea[0].clone())?;
                 Err(Fail::from(
@@ -2888,11 +2939,23 @@ impl<'w> Checker<'w> {
                 let r = w[0].clone();
                 self.winspec(&a, &r)
             }
+            // ── A. `Expr` is a functor over values ────────────────────────────
+            //
+            // `EFFECT-SYSTEM.md` §5.2: `A ⟹ B` gives `Expr g r A ⟹ Expr g r B`,
+            // preserving the grade. `list` maps the same way; the `Expr` case is
+            // handled by the value rules above (the value slot is unified, so the
+            // element coercion runs through the ordinary path).
             (Ty::Con("list", x), Ty::Con("list", y)) => {
                 let (x, y) = (x[0].clone(), y[0].clone());
                 self.coerce(&x, &y)
             }
             _ => {
+                // ── D. Implementation machinery (final) ───────────────────────
+                //
+                // The fallback: structural unification, preceded by a nullability
+                // check that exists because a column's value type is *shared* with
+                // the row it came from.
+                //
                 // A column reference's value type is the type it has *in its row*.
                 // Binding that variable from the outside — `length .s` wants a
                 // non-null `string` — would redeclare a `maybe string` column

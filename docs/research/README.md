@@ -15,7 +15,21 @@ was known at the time.
 | [`EXPRESSING-SQL.md`](EXPRESSING-SQL.md) | the same theory expressed as writable code, construct by construct |
 | [`DESIGN-REVIEW.md`](DESIGN-REVIEW.md) | a review of the 0.3.2 code, with its findings and proposals |
 
-**Read these for the reasoning, not for the rules.** The documents that track the code
+## Living specifications
+
+Two documents here are **not** frozen records — they state what the type system *is*,
+and they are kept current. Where one of them and a record disagree, the specification
+is right (and the record is kept unedited as evidence of what was believed earlier).
+
+| specification | what it defines |
+|---|---|
+| [`EFFECT-SYSTEM.md`](EFFECT-SYSTEM.md) | the calculus itself: kinds, the graded monad over `Expr`, `Phase` as an effect grade with its subeffecting order, the four families of implicit coercion, rows as a closed function set, qualified types |
+| [`TYPE-SYSTEM-SPEC.md`](TYPE-SYSTEM-SPEC.md) | how the implementation realises it: every rule traced to a line, plus where the two diverge |
+
+When the two specifications disagree, `EFFECT-SYSTEM.md` is the definition and
+`TYPE-SYSTEM-SPEC.md` §14 is the list of places the implementation has not caught up.
+
+**Read the records for the reasoning, not for the rules.** The documents that track the code
 are one level up: [`../LEARN.md`](../LEARN.md) (a guide), [`../CORE.md`](../CORE.md)
 (compile-time semantics), [`../NULLABILITY.md`](../NULLABILITY.md),
 [`../ROW-TYPES.md`](../ROW-TYPES.md), [`../SQL-DIALECTS.md`](../SQL-DIALECTS.md),

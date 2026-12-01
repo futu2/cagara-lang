@@ -63,121 +63,62 @@ r, s ::= ⟨⟩
        | removeKey k r                k : Sym
 ```
 
-### 2.0 `expr` 的槽位是强制的
-
-```text
-expr :: Phase → Row → Type → Type
-```
-
-**三个槽，一个不少。** 没有「省略 phase 用两槽」的第二种形式。
-
-**曾经存在第二种**：注释里说「`expr` carries three slots where the phase is
-explicit and two where it is the row phase」，所以 `coerce` 规则 6 和
-`is_row_free` 都按 `ea.len() == 3 || ea.len() == 2` 分支处理。
-
-**实测该分支是死代码**：把 `is_row_free` 的两槽路径改成 `panic!`，跑全量
-854 测试——**一次也不触发**。构造函数 `expr(p, r, a)` 始终产生 3 槽，
-没有任何地方手工造 2 槽。
-
-已删除两槽路径，`is_row_free` 现在 `debug_assert!(ea.len() == 3)`。
-
 ### 2.1 唯一表示
 
-**`agg` 和 `win` 不是独立类型。** 一个聚合表达式就是 `expr agg r a`；
-没有第二种写法。
+`expr :: Phase → Row → Type → Type`
 
-**必须区分两个不同的东西**：
+**三个槽，一个不少**：没有「省略 phase 用两槽」的第二种形式。曾经存在过，
+实测确为死代码（把两槽路径改成 `panic!` 跑全量测试，一次也不触发），已删除。
+`is_row_free` 现在 `debug_assert!(ea.len() == 3)`。
+
+**`agg` 和 `win` 不是独立类型。** 一个聚合表达式就是 `expr agg r a`。必须区分
+两个不同的东西：
 
 | 形式 | 含义 | 是类型吗 |
 |---|---|---|
 | `expr(con("agg"), r, a)` | 一个聚合表达式 | ✅ 唯一的表示 |
-| `con("agg")` = `Con("agg", [])` | **phase 值本身**（`expr` 的第一槽） | ❌ 是索引，不是类型 |
+| `con("agg")` = `Con("agg", [])` | **phase 值本身**（第一槽） | ❌ 索引，不是类型 |
 | `Con("agg", [inner])` | 旧形式：整个聚合表达式 | ❌ **已消除** |
 
 前两者容易混淆，因为都叫 `agg`。第三者是历史遗留，见 §2.2。
 
-### 2.2 消除旧形式的记录
+### 2.2 曾经有两套表示（已消除）
 
-在此之前实现有**两套**表示并存：
+`expr(agg, r, a)` 与 `Con("agg", [inner])` 曾并存，同一个概念两条路径产生两个
+类型，下游每个读取点都要写两个分支。已统一为前者（`prim_type` 改为构造
+`expr(con("agg"), r, a)`）。
 
-| 来源 | 内部形式 |
-|---|---|
-| 用户写 `agg (expr ?r ?a)` | `expr(agg, r, a)` — 经 `conv`（`infer.rs:1126`） |
-| `prim_type` 里的 `filtered`/`distinctAgg`/`over` | `Con("agg", [expr(row,r,a)])` — 旧形式（`infer.rs:3634`） |
+**留一个必须知道的坑**：`scheme_result_expr` 里的 `Con("agg", _)` 分支**不是**
+遗留。它命中的是 `Con("agg", [])`——**零参数**，那是 phase 值本身（`expr` 的
+第一槽），不是旧形式。模式匹配无法区分两者（都写成 `Con("agg", _)`），所以该
+分支必须保留并注释清楚。
 
-同一个概念，两条路径产生两个类型。下游每个读取点都得写两个分支：
+↳ 证据：`CORE-CALCULUS-V2.md` §2、§11。
 
-```rust
-// value_phase 的旧代码
-Ty::Con("expr", ea) => ea[0].clone(),   // 新
-Ty::Con("agg", _) => con("agg"),        // 旧
-Ty::Con("win", _) => con("win"),        // 旧
-```
+### 2.3 行操作：一个中性项
 
-**已统一**：`infer.rs:3634` 改为构造 `expr(con("agg"), r, a)`。
-全量 854 测试通过，行为无变化。
+理论在 `EFFECT-SYSTEM.md` §7（四个函数、中性项、交换性）。本节记实现形态。
 
-**验证旧分支确为死代码**：把 `value_phase` 的旧分支改成 `panic!`，
-跑全量 854 测试——**一次也没触发**。这证明旧形式在运行时不再出现。
-
-**但 `scheme_result_expr` 的 `Con("agg", _)` 分支保留**：实测证明它命中的是
-`Con("agg", [])`（零参数），那是 phase 值，不是旧形式。两者在模式匹配上
-无法区分（都是 `Con("agg", _)`），所以该分支必须保留并注释清楚。
-
-↳ 证据：§2、§11；实现 `conv` 在 `infer.rs:1083-1130`、`prim_type` 在
-`infer.rs:3634`。
-
-### 2.3 行操作：一个中性项，不是每种操作一个变体
-
-行是**映射**。行上的函数是封闭的，且只有四个：
-
-| 函数 | 语义 | 重名时 |
-|---|---|---|
-| `merge r s` | 并集，右侧覆盖；只在右侧出现的列追加在末尾 | 左侧那列**消失** |
-| `joinOverlay r s` | 并集，两侧都留；冲突者右侧改名 `right_<l>` | 两列**都在** |
-| `mapValue w r` | 每个字段类型套上 `w` 指定的包装 | — |
-| `removeKey k r` | 去掉列 `k` | — |
-
-**只有 `joinOverlay` 是连接的输出。** 两者**都不是**交换的：
-
-```text
-merge {id=int} {id=string}  = {id=string}     -- 右侧胜
-merge {id=string} {id=int}  = {id=int}        -- 顺序改变结果
-
-joinOverlay {id,v} {id,v}   = {id, right_id, v, right_v}   -- 冲突集由左侧决定
-```
-
-这**不是**可以互换的两种风格，是两个不同的函数：`update` 要的是覆盖，`join`
-要的是不丢列。用 `merge` 写 `join` 的签名，重名列会在用户不知情时丢失。
-
-`removeKey` 的两条式子才真的是顺序无关的（实测）：
-`removeKey k (removeKey j r) = removeKey j (removeKey k r)`（`k ≠ j` 时）。
-
-**中性项（neutral term）只有一种形状**：
+**中性项只有一种形状**：
 
 ```text
 Neutral ::= stuck(op, [operand…])        op ∈ {merge, joinOverlay, mapValue, removeKey}
 ```
 
-即「函数名 + 操作数」。当操作数不足以计算时，项保持这个形状；一旦操作数
-已知，它归约为行。**不**是每种操作一个 `Ty` 变体。
-
-**为什么这个区别重要**（实测教训）：曾有三种变体并存
-（`Ty::Merge`、`Ty::MapValue`、`Ty::RemoveKey`），每个读取点都要写三遍分支。
-这导致 `zonk` 只重新归约了 `merge`，另外两个**永不归约**——一个延迟的包装
+**不**是每种操作一个 `Ty` 变体。这个区别有代价：曾有三种变体并存，每个读取点
+要写三遍分支，导致 `zonk` 只重新归约了 `merge`，另外两个**永不归约**——一个
+延迟的包装
 
 ```cagara-fragment
 mv = w => q => q & mapValue w
 a = users & mv "nullable"
 ```
 
-类型检查正确，但**打印**成 `query (mapValue "nullable" {…})`，而不是它计算出
-的行。根因是同一组操作有两份手写分派表。现在只有一份 `apply_row_op`，
-`whnf` 和 `zonk` 都调用它。
+类型检查正确，但**打印**成 `query (mapValue "nullable" {…})`，而不是它计算出的
+行。根因是同一组操作有两份手写分派表。现在只有一份 `apply_row_op`。
 
-**构造子即归约**。每个操作有一个智能构造器（`merge_rows`、`join_overlay`、
-`map_value`、`remove_key`）：能算就直接算，不能算才返回中性项。因此不存在
-「本该归约却留着」的中间状态。
+**构造子即归约**：每个操作有一个智能构造器（`merge_rows`、`join_overlay`、
+`map_value`、`remove_key`），能算就直接算，不能算才返回中性项。
 
 **归约入口**：
 
@@ -187,7 +128,7 @@ a = users & mv "nullable"
 | `whnf` | `coerce`、`unify` | 比较前求弱头范式 |
 | `zonk` | 打印、`--types`、阶段检查 | 记录/显示前替换并归约 |
 
-**不可归约的两种情况**（`ty_fields` 在封闭层面读中性项时按此处理）：
+**不可归约的两种情况**：
 
 - 操作数仍是变量 → 等待
 - 操作数**永远**不会确定（缺列 / 未知包装）→ 由拥有该操作的阶段报错
@@ -198,58 +139,16 @@ a = users & mv "nullable"
 
 ---
 
-## 3. Phase 代数
+## 3. Phase 代数（实现视角）
 
-`mix` 是**部分**函数。下面的表是**运算式**的写法，由命题 3.3 的偏序
-最小上界推出，不是另一条独立的规则：
-
-```text
-mix const p  = p          mix p const  = p
-mix row row  = row        mix agg agg  = agg
-mix win win  = win        mix row win  = win        mix win row = win
-（其余无定义：row⊔agg、agg⊔win）
-```
-
-**命题 3.1**：`(Phase, mix)` 是交换的、结合的（在定义处），`const` 是单位元。
-
-**命题 3.2**：定义部分的偏序 `≤` 是
-
-```
-          win
-           │
-          row        agg
-           ╲        ╱
-           const
-```
-
-即 `const ≤ row ≤ win`、`const ≤ agg`。`agg` 与 `row`、`win` 不可比较。
-
-**命题 3.3**：`mix` 恰是 `≤` 的**部分最小上界**：
-`mix p q = p ⊔ q`（有定义时）。
-
-**推论**：`(Phase, mix)` **不是** join-semilattice。但这不是「带两个无定义
-join 的交换半群」这么弱——`join` 存在与否完全由 `≤` 决定：
-
-```
-p ⊔ q 存在  ⟺  ∃r. p ≤ r ∧ q ≤ r
-```
-
-**没有唯一极大元**。`agg` 和 `win` 都是极大的。这正是两处无定义的由来：
-聚合和窗口不是「同一件事的两种程度」，而是两个不可比的东西。
-
-**语义解释**：
-
-> 聚合消费整个组，行表达式读单行。一个表达式不能同时读「这一行」和「整组」。
-> 窗口在**已经存在**的行分区上计算，所以不能在「将会产生这些行的聚合」还在
-> 计算时读取它。
-
-**`row ≤ win` 值得单说**：窗口的排序键和分区键**就是**行表达式，所以 `row`
-位置上能用的一切，在窗口里都能用。
+理论的完整陈述在 `EFFECT-SYSTEM.md` §3：`mix` 是偏序的部分最小上界，
+`const ≤ row ≤ win`、`const ≤ agg`，`agg` 与 `win` 都极大且不可比。
+本节只记**实现如何承载它**。
 
 ### 3.1 一次定义，三处引用
 
-`place`、`mix`、`nested` 曾是三张各自写就的表，描述同一组四点。现在只有
-一个关系 `Phase::is_below`，三者都从它推出：
+`place`、`mix`、`nested` 曾是三张各自写就的表，描述同一组四点。现在只有一个
+关系 `Phase::is_below`，三者都从它推出：
 
 | 规则 | 定义 | 实现 |
 |---|---|---|
@@ -280,8 +179,12 @@ p ⊔ q 存在  ⟺  ∃r. p ≤ r ∧ q ≤ r
 | `row ⊔ agg` | "aggregates cannot mix with ungrouped columns" |
 | `agg ⊔ win` | "use `agg` first, then `select` the window" |
 
-↳ 证据：§3；实测 16 格：非对称 0、非结合 0；四条用例见 §3.3。
-重写前后逐字对比错误消息：一致（见 `13143b3` 的提交说明）。
+**`over` 不是偏序的边**。`over : winspec ?r -> agg (expr ?r a) -> win (expr ?r a)`
+是一个函数，把 `agg` 变成 `win`；不蕴含 `agg ≤ win`（实测：`win` 仍不能出现在
+只接受 `agg` 的位置）。见 `EFFECT-SYSTEM.md` §10。
+
+↳ 证据：`CORE-CALCULUS-V2.md` §3；实测 16 格：非对称 0、非结合 0。
+重写前后逐字对比错误消息一致（`13143b3`）。
 
 ---
 
@@ -368,6 +271,11 @@ q = (p : expr ??r string) =>
 
 记 `a` 为实参类型、`e` 为期望类型，均 `resolve` 后。
 
+> 本节是**实现视角**：逐条列出 `coerce` 的分支，含槽位与函数调用。
+> `EFFECT-SYSTEM.md` §5 是**理论视角**：同样这些分支分成 A/B/C/D 四类，
+> 每类是一条规则及其推论。两者描述同一个函数；读这一节查实现，读那一节
+> 理解为什么。
+
 | # | 从 | 到 | 前提 | 效果 |
 |---|---|---|---|---|
 | 1 | `Row` / `Empty` | `record_expr` | 4 槽 | 统一字段槽 |
@@ -375,7 +283,7 @@ q = (p : expr ??r string) =>
 | 3 | 标量 `s` | `expr g r s` | `s ∈ SCALARS` | `lift(s, ea[2])` |
 | 4 | 标量 `s` | 标量 `e` | `s ∈ SCALARS` | `lift(s, e)` |
 | 5 | `list a` | `expr g r (list a)` | `ea.len()==3` | 统一值槽 |
-| 6 | `expr g r a` | `a` | **`r` 行自由** | 统一值槽（丢弃包装） |
+| 6 | `expr g r a` | `a` | **`g ≤ row` 且 `r` 未绑定** | 统一值槽（丢弃包装） |
 | 7 | `expr row r (maybe bool)` | `expr row r bool` | `r` 是 `join` | 只统一相位与行，**值不变** |
 | 8 | `expr` | `sortkey` | — | 报错：排序键须写方向 |
 | 9 | `Row` | `winspec` | — | 转 `winspec` |
@@ -386,13 +294,26 @@ q = (p : expr ??r string) =>
 
 ### 5.1 规则 6 的合法性与保守性
 
-规则 6 丢弃 `expr` 包装，**不是标准 subsumption**。它成立是因为 `r` 自由
-意味着表达式不读任何行，退化为常量。
+规则 6 丢弃 `expr` 包装，**不是标准 subsumption**。它成立是因为一个不读行的
+表达式求值时不依赖任何行，所以它就是一个值。
 
-**保守性**：`is_row_free` 只在 `r` 是**未绑定变量**时触发，所以不会把真正
-读行的表达式错判为常量。实测两个方向都正确。
+**条件是两半，缺一不可**：
 
-↳ 证据：§15.3；实现 `infer.rs:2755`。
+| 半 | 作用 | 少了它会怎样 |
+|---|---|---|
+| `g ≤ row` | 排掉聚合 | `sum .v` 的行是自由的，会被当成常量 |
+| `r` 未绑定 | 排掉真正读行的 | `.a` 的 grade 是 `row`，会被当成常量 |
+
+`is_row_free` 同时检查两者，所以不会把真正读行的表达式错判为常量。
+
+**「`r` 未绑定」不是「`r` 为空」**：一个已把 `r` 绑成具体行的表达式**读**了
+那一行，即使那行恰好是空行。实测 `(1 : expr {} int)` 不能当 `int` 用。
+
+**这条曾在一条路径上失守**：标注 `(e : ty)` 的类型就是标注本身，所以
+`(x : int)` 曾把读行的表达式变成裸值，而 SQL 仍读列。已修（见
+`EFFECT-SYSTEM.md` §11.2）。
+
+↳ 证据：`CORE-CALCULUS-V2.md` §15.3；实现 `is_row_free`。
 
 ### 5.2 规则 7 是 SQL 三值逻辑的桥
 
@@ -572,82 +493,34 @@ solve: 循环
 
 ### 11.1 主类型：延迟约束不破坏它
 
-原来这条写的是「未证明」。做了实测之后可以给出更强的陈述，并且——重要的是
-——**记下一个我自己踩过的错**，因为它说明这类断言有多容易写错。
-
-**机制**。一个定义被泛化成带限定词的 scheme：
+一个定义被泛化成带限定词的 scheme：
 
 ```text
 generalize(τ, C) = ∀a. C a => τ
 ```
 
-`Scheme` 同时携带 `ty` 和 `cons`（`infer.rs:1607` `generalize`），
-`instantiate` 把两者一起换成新的（`infer.rs:1488`）。所以延迟约束不是「丢掉」——它随
-scheme 一起被量化，每次使用处重新求解一次。这是 qualified type 的标准形态。
+`Scheme` 同时携带 `ty` 和 `cons`（`generalize`），`instantiate` 把两者一起
+换成新的。所以延迟约束不是「丢掉」，是**随经量化**，使用处重新求解。这是
+qualified type 的标准形态。
 
-**实测**（全部由脚本对 `--types` 做差分，不靠读代码）：
-
-| 检查 | 结果 |
-|---|---|
-| 80 组定义×使用顺序随机排列（含 join、mapValue、omit、capture） | **0 差异** |
-| 48 组定义排列 + 无关定义插入 | **0 差异** |
-| 同一 scheme 两次实例化（`mv "nullable"` / `mv "list"`） | 各自求得正确结果 |
-| scheme 携带的约束在使用处被违反 | **报错**，不是沉默 |
-| 定义处无法求解、只能在使用处求解 | 保留为最一般形式 |
-
-最后一项是最有说服力的：
+**最有说服力的证据**是一个在定义处**不可能**求解的 helper：
 
 ```text
 a = x => x & omit "id"
 a : query ?a -> query (removeKey "id" ?a)
 ```
 
-`omit` 的约束在定义处**不可能**求解（`?a` 未知），它就以约束的形式留下，
-带着 `?a` 一起被量化。这正是最一般类型该有的样子。
+`?a` 未知，约束就以约束的形式留下，带着 `?a` 一起被量化。
 
-**字面量也一样**。`k = 1` 打印成 `k : int`，看着像是被钉死了，但它在使用处
-按字面量提升，所以下面两条**同时**成立：
+**字面量也一样**：`k = 1` 打印成 `int`，但 `Cons::Lit` 随 scheme 传播，使用处
+按字面量重新判定——同一个 `k` 能服务 `int`、`float`、`decimal` 三种目标。
+`default_lits` 只决定「没有上下文时显示成什么」，不决定这个定义能用在哪些类型。
 
-```text
-k = 1
-a = someDecimalColumn + k          -- 可以
-b = someFloatColumn + k            -- 也可以
-```
+**差分实测**：80 组定义×使用顺序随机排列（含 join、mapValue、omit、capture）
+加 48 组插入无关定义，`--types` 输出**零差异**；负例确认 scheme 携带的约束在
+使用处被强制执行。
 
-`lift` 的 `Cons::Lit` 随 scheme 传播，使用处按字面量的规则重新判定。
-`default_lits` 只决定「**没有上下文时**显示成什么类型」，不决定这个定义能
-用在哪些类型上。
-
-**我写错过一次，记在这里**。第一版这一节断言「`default_lits` 放弃了主类型」，
-并给了一个反例：
-
-```text
-k = 1
-d : decimal 10 2 = k     -- 当时确实报错
-```
-
-那条报错是真的，但**原因不是默认化**——它是 §5 修掉的那个 bug：`coerce` 的
-裸标量规则要求目标构造子无参数，于是 `decimal p s` 被排除在外。修好之后这条
-就能通过，反例随之消失。教训是：一个「理论缺陷」可能只是实现里的一行守卫，
-在把它写进文档之前该先排除这种可能。
-
-**能说到什么程度**：
-
-| 命题 | 状态 |
-|---|---|
-| 延迟约束随 scheme 量化，使用处重解 | ✅ 实测，机制清楚 |
-| 类型与定义/使用顺序无关 | ✅ 实测（128 组排列，0 差异） |
-| scheme 携带的约束在使用处被强制执行 | ✅ 实测（负例报错） |
-| 字面量定义在使用处保持可提升 | ✅ 实测（int/decimal/float 三种目标） |
-| **全局有唯一主类型** | 未证；**实测未见任何反例** |
-
-最后一行保持「未证」是对的：实测无例外不等于不存在，而主类型的标准证明
-（Wright 的 coherence 或 qualified type 的 entailment 论证）没有在这里做过。
-但「未证明」已经从「不知道会不会坏」变成了「机制清楚、实测无例外」。
-
-↳ 证据：本节表格全部来自对 `target/release/cagara --types` 的脚本化差分；
-scheme 量化在 `infer.rs:1607`、实例化在 `infer.rs:1488`，
-默认化在 `infer.rs:794`。
+**未证**：全局唯一主类型。实测无例外，但没做 Wright 的证明。
 
 ---
 

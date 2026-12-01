@@ -176,6 +176,26 @@ const CLAIMS: &[Claim] = &[
         },
     },
     Claim {
+        // §4.1: the value slot of `Expr` holds scalars, not other `Expr`s — which
+        // is why the monad's `join` has no inhabitant.
+        anchor: "`Expr` 的值槽只装**标量值**",
+        expect: Expect::Reject {
+            phrase: "expected expr",
+        },
+        source: || {
+            "u : query { a = int } = table \"s\" \"u\"\n\
+             q : query { x = expr ?r int } = u & select { x = .a }\n"
+                .to_string()
+        },
+    },
+    Claim {
+        // §4.6: `&` is application, so it works on a non-query. A `bind` could
+        // not accept this.
+        anchor: "q = 1 & (x => x + 1)              -- 通过；bind 做不到",
+        expect: Expect::Accept,
+        source: || "q = 1 & (x => x + 1)\n".to_string(),
+    },
+    Claim {
         anchor: "`??` 只在行位置有意义",
         expect: Expect::Reject {
             phrase: "row-polymorphic variable",

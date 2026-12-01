@@ -18,12 +18,13 @@
 
 ## 0. 一句话
 
-**HM + 行多态 + 一个 graded monad。**
+**HM + 行多态 + 一个 applicative 的 effect 索引。**
 
 - **行**是记录类型，用 row polymorphism（PureScript 式）扩展；
 - **grade** 是 `Phase`，说明表达式在查询的哪个位置可用；
 - 约束系统是 HM 的 qualified type，不是额外的类型层；
-- `Query` 是 indexed monad，`Expr` 是它的 graded 版本。
+- `Expr` 是对 grade 与行双索引的 applicative functor；`Query` 用行做索引。
+- `&` 是**函数应用**（`x & f = f x`），不是 bind（§4.6）。
 
 `coerce` 的 11 条隐式转换是**四类本质不同**的东西混在一张表里（§5）。分开
 之后它们各归其位：一个函子、一条 subeffecting、一条 SQL 语义桥、一组实现细节。
@@ -155,32 +156,71 @@ mix : Phase → Phase → Phase ⇀ Phase
 
 ---
 
-## 4. `Expr` 是 graded monad
+## 4. `Expr` 是 **applicative**，不是 monad
 
-### 4.1 结构
+### 4.1 为什么不是 monad
 
-对固定的 `r`：
-
-```text
-pure  : A → Expr const r A
-join  : Expr g r (Expr g' r A) → Expr (mix g g') r A
-```
-
-- `pure` 给 `const`：字面量不读行。
-- `join` 的 grade 是 `mix g g'`：嵌套的效应相加。
-  **`mix` 无定义时 `join` 无定义**——这是「`agg` 里不能有行表达式」的形式来源。
-
-**Monad 律**：
+一个 monad 需要
 
 ```text
-join(pure x) = x
-join(map pure e) = e
-join(map join e) = join(join e)
+join : Expr g r (Expr g' r A) → Expr (mix g g') r A
 ```
 
-第三条成立当且仅当 `mix` 结合——命题 3.1 给了。
+它的**值槽里装着另一个 `Expr`**。Cagara 里这做不到，实测：
 
-### 4.2 `map` 保 grade 是推出来的
+```text
+q : query { x = expr ?r int } = u & select { x = .a }
+-- error: field `x`: type mismatch: expected expr ?r int, found int
+```
+
+`Expr` 的值槽只装**标量值**（`int`、`float`、`string`、…、`decimal`），不装
+`Expr`、不装 `row`。所以 `join` 这个类型构造不出来，**monad 没有居民**。
+
+**一条曾经写在这里的过强主张，已撤回**：本文早期版本把 `Expr` 称作 graded
+monad，并说 `join` 的 grade `mix g g'` 是「`agg` 里不能有行表达式」的形式
+来源。那个结论**是对的**（`mix agg row` 无定义），但它来自 (Sub) 与 (App)，
+不需要 `join` 存在。把不需要的结构当基础是过度形式化。
+
+### 4.2 正确的结构：pointwise 组合
+
+`Expr` 是 **applicative functor**：每个操作数都能依赖环境，但**计算的形状**
+不依赖读到的值。这比 monad 弱，而它恰好够用——算术、比较、标量函数调用、
+投影记录都是 pointwise 的。
+
+```text
+(App)  op : (A, B) → C
+       x : Expr p r A     y : Expr q r B     mix p q 有定义
+       ─────────────────────────────────────────────────────
+       op(x, y) : Expr (mix p q) r C
+```
+
+**重复的 `r` 做了全部工作**：两个操作数必须读**同一个**行。这不是限制，是
+语义——一个表达式在一个行上求值（§4.4）。
+
+`Expr` 对值索引是函子：
+
+```text
+map : (A → B) → Expr g r A → Expr g r B
+```
+
+`g` 与 `r` 是索引，函子不能改变自己的索引。所以「类 A 保 grade」不是定理，
+是 `map` 的类型。
+
+### 4.3 三个操作必须分开
+
+「lifting」这个词掩盖了三件不同的事：
+
+| 操作 | 例子 | 规则 |
+|---|---|---|
+| **引入列读取** | `.amount` | 合成一个带**开放行要求**的表达式，不插入隐式 lambda |
+| **嵌入字面量** | `.status == "paid"` 里的 `"paid"` | 在需要标量表达式处，以 `const` grade 嵌入一个 SQL 值 |
+| **pointwise 组合** | `.price * .quantity` | 解标量操作，共享行，复合 grade |
+
+**不要**加「`f x` 类型检查失败就试试把 `f` 提升到 `x` 上」这种兜底。`upper`
+收 `expr`、`sum` 收表达式并**改变** phase、`where` 收表达式**造出**一个查询
+阶段——三者形状相似但意义不同。兜底会让重载消解去猜程序员想用哪个语言构造。
+
+### 4.4 `map` 保 grade 是推出来的（`map` 的类型）
 
 `coerce` 的类 A（`A ⟹ B` 给出 `Expr g r A ⟹ Expr g r B`）看似独立规则，
 其实是**函子律**：
@@ -195,7 +235,7 @@ map f (join e)  = join (map (map f) e)
 
 所以「类 A 保 grade」不是定理，是 `map` 的类型。
 
-### 4.3 `r` 是 Reader 环境
+### 4.5 `r` 是 Reader 环境
 
 判据：
 
@@ -205,20 +245,38 @@ u & select { x = .a + v.b }       -- 两个查询的列：不行
 ```
 
 若 `r` 记录「读过哪些行」，后者应能按并集复合。它不行，所以 `r` 是**单一
-环境**：一个表达式在**恰好一个**行上求值。这解释了 `join` 的内外槽为什么是
-**同一个** `r`，也解释了为什么这不是普通 Reader monad——那里的 `local` 能换
-环境，这里不能。
+环境**：一个表达式在**恰好一个**行上求值。这就是 (App) 里两个操作数共享
+同一个 `r` 的理由。
 
-### 4.4 `Query` 是 indexed monad
+**但也仅止于此**：这不是普通 Reader monad——那里的 `local` 能换环境，这里
+不能。
+
+**`maybe` 属于值索引，不属于环境**：一个**缺失的列**是 schema 错误，一个
+**存在但为 NULL 的列**是值。Reader 的 lift 绝不替用户选 null 策略。
+
+### 4.6 `&` 是 application，不是 bind
+
+`prelude/core.cagara`：
 
 ```text
-pure : Query r r
-bind : Query r s → (s → Query s t) → Query r t
+_&_ : ?a -> (?a -> ?b) -> ?b = x => f => f x
 ```
 
-索引是**行**而非 grade：查询的「效应」就是它的输入行。`&` 是 `bind` 的糖。
+**这不是 `bind`**，是 application。判据：`&` 对**任何**值都成立，而 bind 要求
+第一个参数是 `Query`：
 
-**接合点**：
+```text
+q = 1 & (x => x + 1)              -- 通过；bind 做不到
+```
+
+流水线之所以复合，是因为一个阶段的**输出 schema 与下一个阶段的输入 schema
+相同**——`where`、`select` 以及「投影掉的字段在下游不可用」都由这一条解释，
+不需要 monad。
+
+**一条曾经写在这里的主张，已撤回**：早期版本称 `Query` 是 indexed monad、
+`&` 是它的 bind 的糖。`&` 的签名否定了后半句。
+
+**接合点仍然成立**（只是不需要 monad 的语言）：
 
 ```text
 select : Query r → Expr row r (Row s) → Query s
@@ -340,8 +398,14 @@ q = u & select { x = .a }
 （"expected int, found expr …"）。所以 `?s` 命名的是输出行，不是字段记录。
 
 第三个槽存的正是字段记录本身：它在签名解析时是 `fresh_row()`，随后由
-`coerce` 把参数的实际类型写进去。**合并成一个槽会让这两件事变成同一个类型**，
-而它们必须不同。
+`coerce` 把参数的实际类型写进去。
+
+**两者的关系是确定的，不是独立的**：`output = strip_expr(fields)`，即把每个
+字段的 `expr g r _` 去掉。所以第四槽**可以由第三槽算出**，它是冗余的。
+
+那为什么保留？因为签名 `expr ?r (row ?s)` 里 `?s` 是**写出来的**，用户要能
+命名输出行；而字段记录是**推断出来的**，由参数字面量决定。两个方向的约束都
+需要，而 `coerce` 分别处理它们。**合并成一个槽会让签名无法表达输出行**。
 
 所以 `record_expr` 不是「槽位协调」，它是 `select` 的类型里**本来就有的两个
 索引**。理论上它该有一个自己的构造子，名字叫什么都行。
@@ -516,7 +580,7 @@ two : (∀r. expr r date -> …) -> …
 | §3.1 `mix` | `Phase::join` | ✅ |
 | §3.3 偏序 | `Phase::is_below` | ✅ |
 | §3.4 (Sub) | `Place::cap` + `place` | ✅ |
-| §4 graded monad | **未显式** | ⚠ §9.1 |
+| §4 applicative | 无显式 join | ✅ 不需要显式 |
 | §5.2 函子 | `coerce_value` | ✅ 已分组 |
 | §5.3 (Drop) | `coerce_value` + `is_row_free` | ✅ 已分组 |
 | §5.4 SQL 桥 | `coerce` | ✅ |
@@ -530,8 +594,8 @@ two : (∀r. expr r date -> …) -> …
 
 ## 9. 理论对实现的要求
 
-1. **§4 的 graded monad 应该显式**。现在 `mix` 只用于判断 `place`，没有一处
-   说「`Expr g r` 是 monad」。`join` 的行为已符合预测。
+1. ~~**§4 的 graded monad 应该显式**。~~ —— **要求已撤回**（§11.7）：
+   `Expr` 的 `join` 没有居民，它不是 monad。
 2. ~~**§5 的 11 条应该按 A/B/C/D 重组**。~~ —— **已完成**。`coerce` 现在是
    四个函数的分派，每个函数对应一类：
 
@@ -666,7 +730,36 @@ function of that value — check for a value applied to itself (`g g`), or for
 
 **这个错误与 11.2 同类**：把「我还没看出它为什么必要」当成了「它不必要」。
 
-### 11.7 高阶 helper 需要完整 rank-2 —— 错
+### 11.7 `Expr` 是 graded monad —— 过强
+
+曾把 `Expr` 称作 graded monad，并用 `join` 的 grade `mix g g'` 解释「`agg` 里
+不能有行表达式」。
+
+**结论对，结构错。** 一个 monad 需要 `join : Expr g r (Expr g' r A) → …`，它的
+值槽里要装另一个 `Expr`。实测装不了：
+
+```text
+q : query { x = expr ?r int } = u & select { x = .a }
+-- error: expected expr ?r int, found int
+```
+
+`Expr` 的值槽只装标量。所以这个构造没有居民。正确的结构是 **applicative**
+（§4.2），而「`agg` 里不能有行表达式」来自 `mix agg row` 无定义，不需要
+`join` 存在。
+
+**教训**：把一个不需要的结构当作基础是过度形式化。它让文档看起来更理论化，
+实际却引入了一个没有实例的定义。
+
+### 11.8 `&` 是 bind —— 错
+
+曾称 `Query` 是 indexed monad、`&` 是它的 bind 的糖。
+
+`&` 的签名是 `?a -> (?a -> ?b) -> ?b = x => f => f x`——**application**。
+判据：`1 & (x => x + 1)` 通过，bind 要求第一个参数是 `Query`。
+
+流水线复合靠的是「输出 schema 与下一阶段的输入 schema 相同」，不需要 monad。
+
+### 11.9 高阶 helper 需要完整 rank-2 —— 错
 
 曾断言 `both = k => a => b => (k a) & (k b)` 需要 rank-2。
 

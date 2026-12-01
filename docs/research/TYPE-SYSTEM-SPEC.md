@@ -557,7 +557,7 @@ a : query ?a -> query (removeKey "id" ?a)
 
 | # | 定义（`EFFECT-SYSTEM.md`） | 实现现状 | 判断 |
 |---|---|---|---|
-| 1 | §4 `Expr g r` 是 graded monad，`join` 的 grade 是 `mix g g'` | 行为符合（`agg` 套 `row` 被拒），但结构未显式 | 缺一层抽象，不是错 |
+| 1 | §4 `Expr` 是 **applicative**，不是 monad（`join` 没有居民） | 行为符合；`agg` 套 `row` 被拒来自 `mix` 无定义 | ✅ 一致（本条原写作「graded monad」，**已更正**） |
 | 2 | §5 隐式转换分 A/B/C/D 四类 | **已按类拆成四个函数**：`coerce_record_slot` / `coerce_value` / `coerce_sql_bridge` / `coerce_stage_entry` | ✅ 已完成 |
 | 3 | §5.5 类 D 只有 `sortkey`/`winspec`/兜底不是类型规则 | 作为 `coerce` 分支存在，已标为 D | 不是类型规则，但删它收益小于风险 |
 | 3b | §5.5.1 `record_expr` 的**两个行槽**（字段表达式 vs 输出值）携带真实信息 | 四槽实现，第三槽是 `fresh_row()` 由 `coerce` 填入 | ✅ 一致；应升格而非删除（本条原写作「实现细节」，**已更正**） |
@@ -569,7 +569,7 @@ a : query ?a -> query (removeKey "id" ?a)
 | 9 | §5.3.1 (Drop) 在**每条擦除路径**上都要有「不读行」条件 | 标注路径漏了检查，读行的表达式可被当成裸值（SQL 仍读列） | ✅ 已修 |
 
 **第 1 条与 §11.1 的关系**：§11.1 实测了「延迟约束不破坏主类型」，那是对
-*约束层*的结论；第 1 条是对 *graded monad 层*的观察，两者不冲突。
+*约束层*的结论；第 1 条是对 *effect 结构*的观察，两者不冲突。
 
 **第 6 条原先写错了，保留原文与更正**：我曾写「`??r` 理论上多余，标准 row
 poly 应能替代它，只是实现没跟上」。**这是错的。**

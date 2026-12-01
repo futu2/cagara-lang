@@ -62,14 +62,42 @@ pub enum Place {
     JoinOn,
 }
 
+impl Place {
+    /// The highest phase this position accepts.
+    ///
+    /// A position is not a rule about phases, it is an upper bound: an
+    /// expression of phase `p` belongs here exactly when `p ≤ cap`. That is why
+    /// there is no table of (place, phase) pairs — see [`place`].
+    ///
+    /// * `where`, a sort/partition key, and a join predicate read one row, so
+    ///   they accept up to `row`. They are *not* the same position — the
+    ///   diagnostic for an aggregate differs, because only a `where` has an
+    ///   `agg` stage to point at as the fix — but they share a bound.
+    /// * `select` accepts `win`: that is where a window is computed, and a row
+    ///   expression is also fine there.
+    /// * `agg` accepts only `agg`, because everything it produces is one.
+    pub fn cap(self) -> Phase {
+        match self {
+            Place::Where | Place::Key | Place::JoinOn => Phase::Row,
+            Place::Select => Phase::Win,
+            Place::Agg => Phase::Agg,
+        }
+    }
+}
+
 /// May an expression of phase `p` be used at `place`? Messages for
 /// `select` / `agg` fields follow the field's label (`field `x` ...`).
+///
+/// One rule: `p ≤ cap(place)`. The message is *not* derived from the order —
+/// each pair has its own rewrite, and a phase error that only said "too high"
+/// would leave the reader to work out which stage to move the expression to.
+/// The order decides *whether* it is an error; this decides what to say.
 pub fn place(place: Place, p: Phase) -> Result<(), String> {
     use Phase::*;
+    if p.is_below(place.cap()) {
+        return Ok(());
+    }
     let msg = match (place, p) {
-        (_, Const) => return Ok(()),
-        (Place::Where, Row) | (Place::Key, Row) | (Place::JoinOn, Row) => return Ok(()),
-        (Place::Select, Row | Win) | (Place::Agg, Agg) => return Ok(()),
         (Place::Where, Agg) => {
             "`where` cannot filter on an aggregate; filter the output of an `agg` stage instead"
         }
@@ -88,19 +116,22 @@ pub fn place(place: Place, p: Phase) -> Result<(), String> {
         (Place::JoinOn, Agg | Win) => {
             "join predicates cannot contain aggregates or window functions"
         }
+        // `agg` accepting nothing above `agg` is the only remaining pair, and the
+        // order above already refuses it, so this arm is the unreachable half of
+        // the match: keeping it would be a second copy of the rule.
+        (_, _) => unreachable!("`place` accepts everything below its cap"),
     };
     Err(msg.into())
 }
 
 /// Phase of an expression built from parts of phases `a` and `b`.
+///
+/// The partial join of the phase order ([`Phase::join`]). `const` is the unit;
+/// an uncovered pair is a clash whose wording is [`clash`]'s.
 pub fn mix(a: Phase, b: Phase) -> Result<Phase, String> {
-    use Phase::*;
-    match (a, b) {
-        (Const, p) | (p, Const) => Ok(p),
-        (Row, Row) => Ok(Row),
-        (Agg, Agg) => Ok(Agg),
-        (Win, Win) | (Row, Win) | (Win, Row) => Ok(Win),
-        _ => Err(clash(a, b)),
+    match a.join(b) {
+        Some(p) => Ok(p),
+        None => Err(clash(a, b)),
     }
 }
 
@@ -122,16 +153,21 @@ pub fn clash(a: Phase, b: Phase) -> String {
 
 /// An argument of an aggregate, group key, or window function (`what`)
 /// must be a row expression: aggregates and windows do not nest.
+///
+/// The bound is `row`, the same upper bound [`Place::Where`] uses, and the
+/// reason is the same: such an argument is read once per row.
 pub fn nested(what: &str, p: Phase) -> Result<(), String> {
-    match p {
-        Phase::Const | Phase::Row => Ok(()),
-        Phase::Agg => Err(format!(
-            "{what} contains an aggregate; aggregates cannot nest (aggregate in an earlier `agg` stage)"
-        )),
-        Phase::Win => Err(format!(
-            "{what} contains a window function; windows cannot nest (compute it in an earlier `select` stage)"
-        )),
+    if p.is_below(Phase::Row) {
+        return Ok(());
     }
+    Err(match p {
+        Phase::Agg => format!(
+            "{what} contains an aggregate; aggregates cannot nest (aggregate in an earlier `agg` stage)"
+        ),
+        _ => format!(
+            "{what} contains a window function; windows cannot nest (compute it in an earlier `select` stage)"
+        ),
+    })
 }
 
 /// Output columns of a join: the left input's, then the right input's that
@@ -180,6 +216,141 @@ fn renamed(name: &str, taken: &HashSet<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every pair of phases, in one place: the tests below are all statements
+    /// about this matrix, and a phase added later should fail them rather than
+    /// slip through a match arm nobody wrote.
+    const PHASES: [Phase; 4] = [Phase::Const, Phase::Row, Phase::Agg, Phase::Win];
+
+    #[test]
+    fn the_phase_order_is_a_partial_order() {
+        for a in PHASES {
+            // Reflexive.
+            assert!(a.is_below(a), "{a:?} should be below itself");
+            for b in PHASES {
+                // Antisymmetric: `a ≤ b` and `b ≤ a` only when they are equal.
+                if a.is_below(b) && b.is_below(a) {
+                    assert_eq!(a, b, "{a:?} and {b:?} cannot each be below the other");
+                }
+                for c in PHASES {
+                    // Transitive.
+                    if a.is_below(b) && b.is_below(c) {
+                        assert!(a.is_below(c), "{a:?} ≤ {b:?} ≤ {c:?} but not {a:?} ≤ {c:?}");
+                    }
+                }
+            }
+        }
+        // `const` is the unique bottom. There is no unique top: `agg` and `win`
+        // are both maximal, and that is exactly the incomparability the two
+        // missing joins describe — an aggregate and a window are not two amounts
+        // of the same thing, they are different things.
+        for p in PHASES {
+            assert!(Phase::Const.is_below(p), "`const` is below every phase");
+        }
+        let maximal: Vec<Phase> = PHASES
+            .into_iter()
+            .filter(|&p| PHASES.iter().all(|&q| !p.is_below(q) || p == q))
+            .collect();
+        assert_eq!(maximal, vec![Phase::Agg, Phase::Win], "two maximal phases");
+        // The two pairs with no join, stated as a fact rather than left implicit
+        // in `join`'s match: these are the semantic gaps, and a reader should be
+        // able to find them without decoding an exhaustive match.
+        assert!(!Phase::Row.is_below(Phase::Agg) && !Phase::Agg.is_below(Phase::Row));
+        assert!(!Phase::Win.is_below(Phase::Agg) && !Phase::Agg.is_below(Phase::Win));
+    }
+
+    #[test]
+    fn the_join_is_the_least_upper_bound_of_the_order() {
+        for a in PHASES {
+            for b in PHASES {
+                match a.join(b) {
+                    Some(j) => {
+                        // A real upper bound, and the *least* one: nothing below
+                        // `j` that is also above both operands may be smaller.
+                        assert!(a.is_below(j) && b.is_below(j), "{a:?} ⊔ {b:?} = {j:?}");
+                        for c in PHASES {
+                            if a.is_below(c) && b.is_below(c) {
+                                assert!(
+                                    j.is_below(c),
+                                    "{j:?} is not the least bound of {a:?}, {b:?}"
+                                );
+                            }
+                        }
+                        // Commutative.
+                        assert_eq!(Some(j), b.join(a), "join must be commutative");
+                    }
+                    None => {
+                        // No phase is above both: that is what "no join" means.
+                        for c in PHASES {
+                            assert!(
+                                !(a.is_below(c) && b.is_below(c)),
+                                "{a:?}, {b:?} do have a bound {c:?} after all"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `place` is `p ≤ cap`, and nothing else. This is the property the
+    /// rewrite put in place; before it, the accepted pairs were an eight-arm
+    /// match and the bound existed only in the prose.
+    #[test]
+    fn a_place_accepts_exactly_the_phases_below_its_cap() {
+        let places = [
+            Place::Where,
+            Place::Select,
+            Place::Agg,
+            Place::Key,
+            Place::JoinOn,
+        ];
+        for at in places {
+            for p in PHASES {
+                assert_eq!(
+                    place(at, p).is_ok(),
+                    p.is_below(at.cap()),
+                    "{at:?} with {p:?}"
+                );
+            }
+        }
+        // The caps themselves, spelled out: `select` is where a window is
+        // computed, `agg` accepts only aggregates, and the row-reading positions
+        // stop at `row`.
+        assert_eq!(Place::Where.cap(), Phase::Row);
+        assert_eq!(Place::Key.cap(), Phase::Row);
+        assert_eq!(Place::JoinOn.cap(), Phase::Row);
+        assert_eq!(Place::Select.cap(), Phase::Win);
+        assert_eq!(Place::Agg.cap(), Phase::Agg);
+    }
+
+    /// Every refusal still says what to do about it. The order decides *whether*
+    /// a pair is an error; it must not be used to word the message, because the
+    /// rewrite differs per position.
+    #[test]
+    fn every_refused_placement_names_a_rewrite() {
+        let places = [
+            Place::Where,
+            Place::Select,
+            Place::Agg,
+            Place::Key,
+            Place::JoinOn,
+        ];
+        for at in places {
+            for p in PHASES {
+                let Err(msg) = place(at, p) else {
+                    continue;
+                };
+                assert!(!msg.is_empty(), "{at:?}/{p:?} has an empty message");
+                // Each message names the construct and at least one of the ways
+                // out — a stage to move to, or a wrapper to add.
+                assert!(
+                    msg.contains("agg") || msg.contains("window") || msg.contains("group"),
+                    "{at:?}/{p:?} does not say what is wrong: {msg}"
+                );
+            }
+        }
+    }
 
     /// The names used by the checker and source elaborator.
     #[test]

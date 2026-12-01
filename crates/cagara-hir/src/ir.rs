@@ -129,12 +129,80 @@ pub enum GroupingShape {
     Cube,
 }
 
+/// Where in a query an expression's value becomes available.
+///
+/// The four phases are points in a **partial** order, not a chain — see
+/// [`Phase::is_below`]. That order is the whole of the algebra: `mix` is its
+/// partial join, a stage position is an upper bound on the phases it accepts,
+/// and an aggregate argument is the bound `row`. None of those is a table of its
+/// own; they are three readings of this one relation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Const,
     Row,
     Agg,
     Win,
+}
+
+impl Phase {
+    /// The partial order: may a value available at `self` stand where a value of
+    /// phase `other` is expected?
+    ///
+    /// ```text
+    ///          win
+    ///           │
+    ///          row        agg
+    ///           ╲        ╱
+    ///           const
+    /// ```
+    ///
+    /// `const ≤ row ≤ win` and `const ≤ agg`. The two uncovered pairs are
+    /// `row ⊔ agg` and `agg ⊔ win`, and the reason is semantic rather than
+    /// syntactic: an aggregate consumes a whole group while a row expression
+    /// reads one row, so nothing can be both at once; a window is computed over
+    /// a partition of rows that already exist, so it cannot be read while the
+    /// aggregate that would create them is still being computed.
+    ///
+    /// `row ≤ win` is the one edge worth stating out loud: a window's sort and
+    /// partition keys *are* row expressions, so everything usable at `row` is
+    /// usable inside a window.
+    pub fn is_below(self, other: Phase) -> bool {
+        use Phase::*;
+        // `const` sits below everything (a constant is usable at any position
+        // without moving to another phase), every phase is reflexive, and `row`
+        // sits below `win`. There are no other edges: the two uncovered pairs
+        // are exactly where `join` is `None`.
+        matches!(
+            (self, other),
+            (Const, _) | (Row, Row) | (Agg, Agg) | (Win, Win) | (Row, Win)
+        )
+    }
+
+    /// The least upper bound of `self` and `other`, when one exists.
+    ///
+    /// This is the total part of `mix`: two subexpressions may be combined only
+    /// when there is a phase that covers both. `None` is a genuine clash, and
+    /// which pair clashed decides the diagnostic ([`crate::rules::clash`]).
+    ///
+    /// Derived from [`Phase::is_below`] rather than restated, so the order and
+    /// the join cannot come to disagree.
+    pub fn join(self, other: Phase) -> Option<Phase> {
+        // `const` is the unit: `const ⊔ p = p` for every `p`.
+        if self == Phase::Const {
+            return Some(other);
+        }
+        if other == Phase::Const {
+            return Some(self);
+        }
+        // Otherwise the join is whichever operand is above the other.
+        if self.is_below(other) {
+            return Some(other);
+        }
+        if other.is_below(self) {
+            return Some(self);
+        }
+        None
+    }
 }
 
 impl Expr {

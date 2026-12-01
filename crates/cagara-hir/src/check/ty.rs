@@ -1074,6 +1074,7 @@ impl<'w> Checker<'w> {
             field_values: Vec::new(),
             field_uses: Vec::new(),
             unnest_args: Vec::new(),
+            filter_args: Vec::new(),
             suggested: None,
             span: Span::default(),
             trail: Vec::new(),
@@ -1176,6 +1177,10 @@ pub(crate) struct Checker<'w> {
     /// Where each `unnest`'s list argument is written. A failure inside one of
     /// these is the operation's own, not a mismatch between two `expr`s.
     pub(crate) unnest_args: Vec<Span>,
+    /// The predicate span of each `where`/`whereTrue` use. Phase unification can
+    /// fail while checking an overloaded operator, before the filter constraint
+    /// gets to report its more useful placement-specific diagnostic.
+    pub(crate) filter_args: Vec<Span>,
     /// The suggestion the failing constraint decided on, when it had a span to
     /// point at. `solve` moves it onto the diagnostic it was about.
     pub(crate) suggested: Option<crate::workspace::Suggestion>,

@@ -50,7 +50,7 @@ example, `cagara examples/report.cagara --only adults`.
 - Explicit nulls: `nothing` is SQL NULL, `just` lifts a non-null value, and the right side of a left join and aggregates like `sum` are `maybe`.
 - Multi-way conditionals: `case { cond => value; ...; true => default }`, which compiles to one searched `CASE`.
 - `list a` as a column type: `arrayAgg` collects a group's values, `[1, 2, 3]` is a literal, and `<>` concatenates two — on the dialects that have an array type (PostgreSQL, DuckDB).
-- Modules via `import "file.cagara"`, plus a standard library written in Cagara ([`prelude/core.cagara`](prelude/core.cagara) and [`prelude/std.cagara`](prelude/std.cagara)).
+- Modules via `import "file.cagara"`, plus a Cagara prelude split into a small functional base ([`prelude/core.cagara`](prelude/core.cagara)) and the SQL/query library ([`prelude/std.cagara`](prelude/std.cagara)).
 - ANSI SQL by default, with dialect support and test coverage described in [`docs/SQL-DIALECTS.md`](docs/SQL-DIALECTS.md).
 - A file's entry point is the definition named `main`, which must be a query and is the one statement `cagara` prints; a file without one is a library and prints nothing.
 - A formatter (`cagara fmt`) and a language server (`cagara lsp`) with diagnostics, hover, go-to-definition, references, highlights, symbols, completion, formatting, quick fixes for the two diagnostic kinds that are mechanical to fix (a bare sort key, a name a "did you mean" resolved) and inlay hints for the inferred type of a definition that does not write one.

@@ -1296,7 +1296,8 @@ elements are still homogeneous, so `inList [1, 2.0] .id` is a type error.
 
 ## 12. Functions, types, and the prelude
 
-The prelude — `prelude/core.cagara` and `prelude/std.cagara` — is imported into
+The prelude — `prelude/core.cagara` (general function combinators) and
+`prelude/std.cagara` (the SQL/query library) — is imported into
 every module automatically. It is ordinary
 Cagara — you can read it, and it is the best reference for what is available.
 It is built on the `sql "..."` and `primitive "..."` **body forms**, which are

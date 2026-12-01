@@ -211,6 +211,7 @@ impl<'w> Checker<'w> {
         let saved_stages = std::mem::take(&mut self.row_stages);
         let saved_combines = std::mem::take(&mut self.combines);
         let saved_combine_partials = std::mem::take(&mut self.combine_partials);
+        let saved_filter_args = std::mem::take(&mut self.filter_args);
         let r = self.check_def(i);
         self.depth -= 1;
         // Use types as far as checking got, even if it failed later on. The
@@ -336,7 +337,18 @@ impl<'w> Checker<'w> {
                 // the row rather than at the argument. The operation is what is
                 // wrong, so it says so — the recorded argument span is what
                 // tells this error apart from any other mismatch.
-                let message = if e.msg.contains("type mismatch")
+                let filter_phase_error = self
+                    .filter_args
+                    .iter()
+                    .any(|sp| e.span.start <= sp.end && sp.start <= e.span.end)
+                    && e.kind == crate::workspace::DiagKind::AggregatePlacement;
+                let message = if filter_phase_error && e.msg.contains("contains an aggregate") {
+                    rules::place(Place::Where, crate::ir::Phase::Agg)
+                        .expect_err("aggregates are not valid in where predicates")
+                } else if filter_phase_error && e.msg.contains("contains a window function") {
+                    rules::place(Place::Where, crate::ir::Phase::Win)
+                        .expect_err("windows are not valid in where predicates")
+                } else if e.msg.contains("type mismatch")
                     && self
                         .unnest_args
                         .iter()
@@ -419,6 +431,7 @@ impl<'w> Checker<'w> {
         self.row_stages = saved_stages;
         self.combines = saved_combines;
         self.combine_partials = saved_combine_partials;
+        self.filter_args = saved_filter_args;
         self.schemes.insert((m, i), scheme.clone());
         self.fit_cache.clear();
         Some(scheme)
@@ -2276,6 +2289,9 @@ impl<'w> Checker<'w> {
                 // stage application: the stages it applies were recorded in its
                 // own body, against its own parameter rows.
                 let stage = self.callee_row_stage(f);
+                if stage == Some(RowStage::Where) && index == 0 {
+                    self.filter_args.push(arg.span);
+                }
                 if is_key_parameter(&p) && !is_key_argument(arg) {
                     return Err(TyErr {
                         suggestions: Vec::new(),

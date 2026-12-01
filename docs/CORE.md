@@ -5,8 +5,61 @@ means before any SQL exists. It is the reference for normalization, the
 relational arena's constructors, and the parts of SQL semantics that the
 language deliberately adopts.
 
-Code references are to `crates/cagara-hir/src/`.
+Code references are to `crates/cagara-hir/src/`. The formal type-system definition is
+[`research/EFFECT-SYSTEM.md`](research/EFFECT-SYSTEM.md); the implementation-oriented
+specification is [`research/TYPE-SYSTEM-SPEC.md`](research/TYPE-SYSTEM-SPEC.md).
 
+## The typing intuition
+
+An expression is indexed by **phase**, **row**, and **scalar value type**:
+
+```text
+Expr phase row value
+```
+
+The row is the one environment read by the whole expression. Field access
+introduces an open row requirement, while a literal is row-free:
+
+```text
+Γ ⊢ .amount : Expr row { amount : A | ρ } A
+Γ ⊢ 3        : Expr const {} int
+```
+
+Scalar operations combine expressions pointwise over the same row. Their phases
+combine only when the phase join is defined; this admits constants with row
+expressions and aggregate expressions with aggregate expressions, but rejects
+mixing a row-level value into an aggregate. A schematic binary operation is:
+
+```text
+(⊗) : Expr p r A → Expr q r B → Expr (p ⊔ q) r C
+```
+
+where `p ⊔ q` is a partial join. This is Reader-like because fields read a shared
+row environment, but it is not a Reader monad: there is no general bind that
+flattens a function returning another `Expr`. Literals are lifted at expression
+positions, and `&` is ordinary reverse application (`x & f = f x`), not bind.
+These rules let `.amount + .tax` work without writing `r => ...` while keeping
+the row dependency explicit in the inferred type.
+
+Keep three mechanisms distinct when reasoning about this implicit lifting:
+
+1. `.amount` introduces an open row requirement; it does not insert a row lambda.
+2. A scalar literal can enter an expression position as a row-free `const`
+   expression, then be used at a compatible phase.
+3. A scalar operation combines its expression operands pointwise, requiring one
+   shared row and a defined phase join.
+
+Do not treat a failed function application as a request to lift the function
+implicitly. A scalar function, an aggregate, and a query stage have different
+semantics even when their surface types look similar. The full rules and their
+boundaries are specified in [`research/EFFECT-SYSTEM.md`](research/EFFECT-SYSTEM.md).
+
+The SQL library is deliberately not part of the semantic core. The parser,
+lambdas, application, records, row inference, and phase checking define the
+language; `prelude/core.cagara` adds only general function combinators. Query
+stages, SQL operators, aggregates, windows, null helpers, and domain functions
+are ordinary definitions in `prelude/std.cagara`, with compiler primitives only
+at the SQL boundary.
 
 ## 1. The pipeline
 

@@ -23,7 +23,7 @@ is right (and the record is kept unedited as evidence of what was believed earli
 
 | specification | what it defines |
 |---|---|
-| [`EFFECT-SYSTEM.md`](EFFECT-SYSTEM.md) | the calculus itself: kinds, the graded monad over `Expr`, `Phase` as an effect grade with its subeffecting order, the four families of implicit coercion, rows as a closed function set, qualified types |
+| [`EFFECT-SYSTEM.md`](EFFECT-SYSTEM.md) | the calculus itself: kinds, the applicative/pointwise effect-indexed calculus over `Expr`, `Phase` as an effect grade with its subeffecting order, the four families of implicit coercion, rows as a closed function set, qualified types |
 | [`TYPE-SYSTEM-SPEC.md`](TYPE-SYSTEM-SPEC.md) | how the implementation realises it: every rule traced to a line, plus where the two diverge |
 
 When the two specifications disagree, `EFFECT-SYSTEM.md` is the definition and

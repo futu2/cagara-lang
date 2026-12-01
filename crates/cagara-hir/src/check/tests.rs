@@ -1278,12 +1278,34 @@ fn phase_errors() {
     .contains("ungrouped"));
     assert!(err("q = users & agg { x = .age + sum .age }\n", "q").contains("ungrouped"));
     assert!(err("q = users & where (count >= 1)\n", "q").contains("aggregate"));
+    let where_aggregate = err(
+        "orders : query { amount = float, id = int } = table \"public\" \"orders\"\n\
+         q = orders & where ((sum .amount ?? 0.0) > 100.0)\n",
+        "q",
+    );
+    assert!(
+        where_aggregate.contains("`where` cannot filter on an aggregate")
+            && where_aggregate.contains("filter the output of an `agg` stage"),
+        "{where_aggregate}"
+    );
     assert!(err("q = users & select { n = count }\n", "q").contains("belong in `agg`"));
-    assert!(err(
+    let where_window = err(
         "q = users & where (rowNumber { order = [asc .id] } <= 3)\n",
-        "q"
-    )
-    .contains("window"));
+        "q",
+    );
+    assert!(
+        where_window.contains("`where` cannot filter on a window function")
+            && where_window.contains("`select` it first, then filter the new column"),
+        "{where_window}"
+    );
+    let where_true_window = err(
+        "q = users & whereTrue (just (rowNumber { order = [asc .id] } <= 3))\n",
+        "q",
+    );
+    assert!(
+        where_true_window.contains("`where` cannot filter on a window function"),
+        "{where_true_window}"
+    );
     assert!(err(
         "q = users & select { r = rowNumber { order = [sum .id] } }\n",
         "q"
@@ -1833,6 +1855,27 @@ fn user_overloads() {
 }
 
 #[test]
+fn residual_overloads_have_a_readable_result_type_and_stay_polymorphic() {
+    let src = "above = cutoff => .amount > cutoff\n\
+               large = above 100.0\n\
+               nullableOrders : query { amount = maybe float } = table \"public\" \"nullable_orders\"\n\
+               nullableLarge = nullableOrders & whereTrue (above (just 100.0))\n";
+
+    let above = ty(src, "above");
+    assert!(above.contains("unresolved overload `_>_`"), "{above}");
+    assert!(
+        above.starts_with("expr { amount = ?a | ?b } ?a -> expr { amount = ?a | ?b } ?c"),
+        "field access should retain one shared open row: {above}"
+    );
+    assert!(
+        above.contains("possible scalar results: bool | maybe bool"),
+        "{above}"
+    );
+    assert_eq!(ty(src, "large"), "expr { amount = float | ?a } bool");
+    assert_eq!(ty(src, "nullableLarge"), "query { amount = maybe float }");
+}
+
+#[test]
 fn overloads_need_signatures() {
     let ws = Workspace::from_source("f = 1\nf = 2\n");
     assert!(
@@ -2349,7 +2392,15 @@ fn unused_definitions_still_report_impossible_overloads() {
     // A helper that *can* be instantiated keeps its open overloads, and stays
     // usable at more than one type.
     let poly = "twice = x => x + x\n";
-    assert_eq!(ty(poly, "twice"), "expr ?a ?b -> expr ?a ?b");
+    let twice = ty(poly, "twice");
+    assert!(twice.starts_with("expr ?a ?b -> expr ?a ?b"), "{twice}");
+    assert!(
+        twice.contains("unresolved overload `_+_`")
+            && twice.contains("possible scalar results:")
+            && twice.contains("int")
+            && twice.contains("float"),
+        "{twice}"
+    );
     ty(
         &format!("{poly}q = users & select {{ a = twice .age }}\n"),
         "q",

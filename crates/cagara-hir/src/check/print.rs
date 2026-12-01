@@ -13,12 +13,115 @@ impl<'w> Checker<'w> {
         Printer::default().ty(&t, 0)
     }
 
-    pub(crate) fn show_scheme(&self, s: &Scheme) -> String {
+    pub(crate) fn show_scheme(&mut self, s: &Scheme) -> String {
         let mut p = Printer {
             gens: s.gens.iter().map(|g| g.name.clone()).collect(),
             ..Printer::default()
         };
-        p.ty(&s.ty, 0)
+        let ty = p.ty(&s.ty, 0);
+        // A note is useful when the inferred scalar result itself is still
+        // open. If the enclosing type already settled it (for example a
+        // comparison inferred as `bool`), listing an alternative candidate
+        // result would contradict the type the scheme actually exports.
+        if !scheme_result_has_open_value(&s.ty) {
+            return ty;
+        }
+        let mut notes = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for constraint in &s.cons {
+            let Cons::Overload {
+                name,
+                module,
+                cands,
+                target,
+                ..
+            } = constraint
+            else {
+                continue;
+            };
+            // The residual constraint stores candidate ids plus the common
+            // shape. Filter against that shape so the note reflects only
+            // candidates that can still satisfy this scheme.
+            let target = self.inst(target, &mut HashMap::new(), &s.gens);
+            let fitting = self.fitting(*module, cands, &target);
+            let mut results = Vec::new();
+            let mut all_expr_results = true;
+            for candidate in fitting {
+                let scheme = self.cand_scheme(*module, candidate);
+                let mut result = &scheme.ty;
+                while let Ty::Fun(_, next) = result {
+                    result = next;
+                }
+                let scalar = match result {
+                    Ty::Con("expr", args) if args.len() == 3 => &args[2],
+                    other => {
+                        all_expr_results = false;
+                        other
+                    }
+                };
+                let mut candidate_printer = Printer {
+                    gens: scheme.gens.iter().map(|g| g.name.clone()).collect(),
+                    ..Printer::default()
+                };
+                let rendered = candidate_printer.ty(scalar, 0);
+                if !results.contains(&rendered) {
+                    results.push(rendered);
+                }
+            }
+            // A residual overload with one observable result type does not
+            // explain an otherwise-open result variable, so it is not useful
+            // noise in a type report. More than one result is exactly the
+            // information a reader needs to understand the open scheme.
+            if results.len() < 2 {
+                continue;
+            }
+            let alternatives = results.join(" | ");
+            let label = if all_expr_results {
+                "possible scalar results"
+            } else {
+                "possible results"
+            };
+            if seen.insert((name.clone(), alternatives.clone())) {
+                notes.push(format!(
+                    "unresolved overload `{name}`; {label}: {alternatives}"
+                ));
+            }
+        }
+        if notes.is_empty() {
+            ty
+        } else {
+            format!("{ty} [{}]", notes.join("; "))
+        }
+    }
+}
+
+/// Whether the final result has an unresolved scalar value slot.
+///
+/// The row and phase indices of `Expr` are intentionally open in many useful
+/// schemes; those do not make the operator's scalar result unclear. Only the
+/// value position determines whether listing residual overload results helps.
+fn scheme_result_has_open_value(t: &Ty) -> bool {
+    let mut result = t;
+    while let Ty::Fun(_, next) = result {
+        result = next;
+    }
+    match result {
+        Ty::Con("expr", args) if args.len() == 3 => contains_open_type(&args[2]),
+        other => contains_open_type(other),
+    }
+}
+
+fn contains_open_type(t: &Ty) -> bool {
+    match t {
+        Ty::Var(_) | Ty::Rigid(..) | Ty::Gen(_) => true,
+        Ty::Con(_, args) => args.iter().any(contains_open_type),
+        Ty::Fun(a, b) => contains_open_type(a) || contains_open_type(b),
+        Ty::Row(fields, tail) => {
+            fields.iter().any(|(_, value)| contains_open_type(value)) || contains_open_type(tail)
+        }
+        Ty::MapKey(mapper, row) => contains_open_type(mapper) || contains_open_type(row),
+        Ty::Stuck(_, args) => args.iter().any(contains_open_type),
+        Ty::KeyAffix(..) | Ty::Sym(_) | Ty::Nat(_) | Ty::Empty | Ty::Poly(..) => false,
     }
 }
 

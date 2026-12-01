@@ -1,12 +1,4 @@
-//! The prelude is two files, and the split means something.
-//!
-//! `core.cagara` holds what the language itself needs — the pipeline, the
-//! stages, the joins, the aggregates and windows, the operators, null handling.
-//! `std.cagara` holds what a *query* reaches for — strings, math, casts, dates.
-//! The checker sees one module (the two are concatenated), so this is a fact
-//! about where a definition lives rather than about how it resolves; the point
-//! of pinning it here is that the boundary decides what a minimal embedding
-//! would have to keep.
+//! The prelude split keeps a small functional base apart from the SQL library.
 
 use std::collections::BTreeSet;
 
@@ -17,7 +9,7 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// Every name a file defines, in order of first appearance, overloads deduped.
+/// Every name a file defines, with overloads deduplicated.
 fn names(src: &str) -> BTreeSet<String> {
     src.lines()
         .filter(|l| !l.starts_with(' ') && !l.starts_with('\t'))
@@ -28,29 +20,29 @@ fn names(src: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn core_holds_the_language_and_std_holds_the_helpers() {
+fn core_is_only_general_function_combinators() {
     let core = read("core.cagara");
     let std = read("std.cagara");
-
     let core_names = names(&core);
     let std_names = names(&std);
-    assert!(!core_names.is_empty() && !std_names.is_empty());
 
-    // The two files partition the prelude: a name is defined in exactly one.
-    let both: Vec<&String> = core_names.intersection(&std_names).collect();
-    assert!(both.is_empty(), "defined in both files: {both:?}");
+    let expected = ["_&_", "_$_", "_>>>_", "_<<<_", "id"]
+        .into_iter()
+        .map(str::to_string)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(core_names, expected, "core should stay intentionally small");
 
-    // What the language cannot do without is in core.
+    // SQL and query vocabulary belongs to the standard prelude, including its
+    // primitive-backed boundary definitions and the stage shorthands.
     for name in [
-        "_&_",
         "table",
         "where",
+        "whereTrue",
         "select",
+        "update",
         "agg",
         "order",
         "innerJoin",
-        // `join` is SQL's name for `innerJoin`, and `crossJoin` is the cartesian
-        // product; both are part of the join family rather than query helpers.
         "join",
         "crossJoin",
         "union",
@@ -59,18 +51,13 @@ fn core_holds_the_language_and_std_holds_the_helpers() {
         "sum",
         "rowNumber",
         "rows",
+        "_&?_",
         "_==_",
         "_+_",
         "coalesce",
         "_??_",
         "just",
         "isNull",
-    ] {
-        assert!(core_names.contains(name), "`{name}` belongs in core");
-    }
-
-    // What a query reaches for is in std.
-    for name in [
         "upper",
         "trim",
         "abs",
@@ -92,22 +79,22 @@ fn core_holds_the_language_and_std_holds_the_helpers() {
         assert!(std_names.contains(name), "`{name}` belongs in std");
     }
 
-    // Core is primitive-heavy, std is defined in the language: a `primitive`
-    // in std would mean the compiler knows a name a library should own.
+    let both: Vec<&String> = core_names.intersection(&std_names).collect();
+    assert!(both.is_empty(), "defined in both files: {both:?}");
     assert!(
-        !std.contains("primitive \""),
-        "std must be written in the language, not in primitives"
+        !core.contains("primitive \"") && !core.contains("sql \""),
+        "core contains no SQL implementation surface"
     );
     assert!(
-        core.matches("primitive \"").count() > 30,
-        "core is where the primitives live"
+        std.matches("primitive \"").count() > 30,
+        "the SQL prelude owns the compiler boundary"
     );
 }
 
 #[test]
-fn the_prelude_the_checker_loads_is_both_files() {
-    // `PRELUDE_SRC` is `core.cagara` then `std.cagara`; the order is what lets
-    // std refer to core without a forward reference.
+fn the_checker_loads_core_then_the_standard_prelude() {
+    // `PRELUDE_SRC` is `core.cagara` then `std.cagara`; std can use the
+    // combinators, and parsing sees one module with every library definition.
     let joined = cagara_hir::workspace::PRELUDE_SRC;
     let core = read("core.cagara");
     let std = read("std.cagara");
@@ -117,6 +104,6 @@ fn the_prelude_the_checker_loads_is_both_files() {
     );
     assert!(
         joined.trim_end().ends_with(std.trim_end()),
-        "and ends with std"
+        "and ends with the standard library"
     );
 }

@@ -627,7 +627,13 @@ apply2 : (??a -> ??a) -> ?a -> ?b         -- 语义错误
 | `k => a => (k a) & (k a)` | ❌ 无限类型 |
 
 类别是对的。缺陷是消息不可操作：它展示方程 `(?a -> ?b)`，而那个变量在源码里
-没出现。已改为说明**程序做了什么**。
+没出现。已改为说明**程序做了什么**：
+
+```text
+this expression has no type: … An expression cannot be both a value and a
+function of that value — check for a value applied to itself (`g g`), or for
+`&`'s second operand (which must be a function, `x & f`) being a value
+```
 
 ### 11.5 `1 + sum .a` 是消息顺序缺陷 —— 错
 

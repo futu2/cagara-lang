@@ -1741,6 +1741,30 @@ impl<'w> Checker<'w> {
             ExprKind::Ascribe { expr, ty } => {
                 let want = self.annotation(ty).map_err(at(e.span))?;
                 let inner = self.infer(env, expr)?;
+                // An ascription to a bare type **erases** the expression wrapper:
+                // that is what makes `(x : int)` usable as a plain value, and it is
+                // why the SQL of `(1 : int)` is `1`. The erasure is legitimate only
+                // when the expression reads no row — the condition `coerce`'s
+                // (Drop) arm applies (`EFFECT-SYSTEM.md` §5.3). Ascribing to
+                // `expr ?r t` erases nothing, so `(.a : int)` inside a `select` is
+                // unaffected: there the row comes from the stage and the result
+                // keeps the `expr` shape.
+                //
+                // Without the check, `(x : int)` where `x : expr { a = int } int`
+                // gave a plain `int` to an expression whose SQL still reads `a`:
+                // the type said `v = int` while the value depended on the row.
+                if !matches!(self.resolve(&want), Ty::Con("expr", _)) {
+                    if let Ty::Con("expr", args) = self.resolve(&inner) {
+                        if args.len() == 3 && !self.is_row_free(&args) {
+                            return Err(at(e.span)(Fail::from(
+                                "an ascription to a bare type erases the expression, and this \
+                                 one reads a row — its value depends on which row it is read \
+                                 from. Ascribe it to `expr ?r t` to keep that, or write it as \
+                                 the field of a `select`",
+                            )));
+                        }
+                    }
+                }
                 self.pending.push((
                     Cons::Ascribe {
                         inner,

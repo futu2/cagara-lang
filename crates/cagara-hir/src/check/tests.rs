@@ -1714,13 +1714,19 @@ fn a_printed_type_is_writable() {
     }
 }
 
-/// `(e : ty)` checks the expression against the type instead of inferring it./// `(e : ty)` checks the expression against the type instead of inferring it.
+/// `(e : ty)` checks the expression against the type instead of inferring it.
 ///
 /// Inference had no escape hatch below a definition: a definition and a lambda
 /// parameter could be annotated, a sub-expression could not. The annotation
 /// constrains the *value's* type — not the row or the phase, which are properties
 /// of where the expression was written — and it erases: the SQL is the
 /// expression's own.
+///
+/// Erasing is sound only when there is nothing to erase: an expression that reads
+/// a row has no plain type, so **ascribing one to a bare type is refused**
+/// (`an_ascription_to_a_bare_type_does_not_drop_a_row`). Inside a `select` the
+/// ordinary `(.a : int)` still works — the result there keeps the `expr` shape and
+/// the row comes from the stage.
 #[test]
 fn a_type_ascription_constrains_and_erases() {
     let src = "t : query { a = int, s = string } = table \"p\" \"t\"\n\
@@ -1741,6 +1747,39 @@ fn a_type_ascription_constrains_and_erases() {
 
     // A scalar definition is where an annotation is most useful: there is no
     // row to supply the type.
+    assert_eq!(ty("x : int = (5 : int)\n", "x"), "int");
+}
+
+/// An ascription to a bare type erases the expression, so it may not hide a row.
+///
+/// `(x : int)` where `x : expr { a = int } int` used to produce a plain `int`
+/// while the generated SQL still read `a`: the type said the value was a scalar
+/// and the value depended on the row. This is the same condition `coerce`'s
+/// (Drop) arm applies — `EFFECT-SYSTEM.md` §5.3 — enforced on the other path that
+/// erases, the ascription's own type.
+#[test]
+fn an_ascription_to_a_bare_type_does_not_drop_a_row() {
+    // Refused, and the message names both ways to keep the row.
+    let e = ty_err(
+        "u : query { a = int } = table \"s\" \"u\"\n\
+         g = (x : expr { a = int } int) => (x : int)\n",
+        "g",
+    )
+    .expect("a row-reading expression has no bare type");
+    assert!(e.contains("reads a row"), "{e}");
+    assert!(e.contains("expr ?r t"), "{e}");
+    // The ordinary use is untouched: in a `select` field the result keeps its
+    // `expr` shape, so the ascription erases nothing.
+    assert_eq!(
+        ty(
+            "t : query { a = int } = table \"p\" \"t\"\n\
+             q = t & select { x = (.a : int) }\n",
+            "q"
+        ),
+        "query { x = int }"
+    );
+    // And a genuinely row-free expression still erases.
+    assert_eq!(ty("x : int = (1 + 1 : int)\n", "x"), "int");
     assert_eq!(ty("x : int = (5 : int)\n", "x"), "int");
 }
 

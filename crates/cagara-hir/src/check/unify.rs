@@ -827,6 +827,29 @@ impl<'w> Checker<'w> {
                 },
             );
         }
+        // Two `??` markers do not unify with each other, and printing both as
+        // `??r` makes the message unreadable: "expected ??r, found ??r" describes
+        // a type as failing to equal itself. `??` is a *marker*, not a variable —
+        // each use site replaces it with a fresh variable, so it has no identity
+        // to match. Say what it is instead of showing it twice.
+        if matches!(a, Ty::Poly(..)) || matches!(e, Ty::Poly(..)) {
+            let what = match (a, e) {
+                (Ty::Poly(_, n), Ty::Poly(_, m)) if n == m => format!("`??{n}` (written twice)"),
+                (Ty::Poly(_, n), Ty::Poly(_, m)) => format!("`??{n}` and `??{m}`"),
+                (Ty::Poly(_, n), _) => format!("`??{n}`"),
+                (_, Ty::Poly(_, m)) => format!("`??{m}`"),
+                _ => unreachable!("guarded on a `Poly` operand"),
+            };
+            return Fail::kinded(
+                crate::workspace::DiagKind::TypeMismatch,
+                format!(
+                    "{what} cannot unify: `??r` is not a type variable but a marker saying \
+                     `each use gets its own row`, so two occurrences are never the same row. \
+                     Write `?r` where one row is meant, and keep `??r` only for a parameter \
+                     that must read a different row at each use"
+                ),
+            );
+        }
         let join = |t: &Ty| matches!(t, Ty::Con("join", _));
         let plain = |t: &Ty| matches!(t, Ty::Row(..) | Ty::Empty);
         if (join(a) && plain(e)) || (plain(a) && join(e)) {

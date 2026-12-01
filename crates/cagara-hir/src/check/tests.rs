@@ -4730,6 +4730,27 @@ fn a_let_can_bind_several_names() {
     );
 }
 
+/// Two `??` markers are never the same row, and the message must say so.
+///
+/// `??r` is a marker — "each use gets its own row" — not a variable with an
+/// identity, so two occurrences cannot unify even when they are spelled
+/// identically. Printing both sides showed `expected ??r, found ??r`, which
+/// describes a type failing to equal itself. The message is
+/// `EFFECT-SYSTEM.md` §7.4's one remaining requirement on the implementation.
+#[test]
+fn two_double_question_rows_are_not_the_same_row() {
+    let e = ty_err("f : expr ??r date -> expr ??r date = x => x\n", "f")
+        .expect("`??r` in the result position cannot be satisfied");
+    assert!(e.contains("written twice"), "{e}");
+    assert!(e.contains("each use gets its own row"), "{e}");
+    // Written with two names, the message names both rather than one of them.
+    let e = ty_err("f : expr ??a date -> expr ??b date = x => x\n", "f")
+        .expect("two different `??` markers are still not a match");
+    assert!(e.contains("`??a`") && e.contains("`??b`"), "{e}");
+    // The advice must be actionable: `?r` is the spelling that does mean one row.
+    assert!(e.contains("`?r`"), "{e}");
+}
+
 /// `??r` is a row-polymorphic variable: each use gets its own row.
 ///
 /// `?r` is one row, shared by every use of the value it types, so a helper taking a

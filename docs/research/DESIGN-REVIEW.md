@@ -1,85 +1,90 @@
-# Cagara 设计评审与改进建议
+# Cagara design review and improvement proposals
 
-> 评审对象：Cagara 0.3.2（仓库 `af11149`，release 二进制 `target/release/cagara`）
-> 评审时间：2026-11-06
-> 方法：5 个并行评审维度（表面语法 / 类型系统 / 工具链 / SQL 后端 / 对标研究）
-> ＋ 作者真实工程 `res/icmidle`（733 个 `.cagara`、6.52M 行、93,910 张表）
-> ＋ 作者自记的 `res/icmidle/CAGARA-BUGS.md`
-> 原始证据：`.cagara-review/01-surface.md`、`02-types.md`、`03-tooling.md`、
-> `04-backend.md`、`05-comparison.md`（共 3,169 行，含每条的可复现命令与原始报错）
+> Subject of review: Cagara 0.3.2 (repository `af11149`, release binary `target/release/cagara`)
+> Review date: 2026-11-06
+> Method: 5 parallel review dimensions (surface syntax / type system / tooling / SQL backend / comparative research)
+> + the author's real project `res/icmidle` (733 `.cagara` files, 6.52M lines, 93,910 tables)
+> + the author's own `res/icmidle/CAGARA-BUGS.md`
+> Raw evidence: `.cagara-review/01-surface.md`, `02-types.md`, `03-tooling.md`,
+> `04-backend.md`, `05-comparison.md` (3,169 lines in total, with a reproducible command and the original error for every item)
 
 ---
 
-## 0. 结论
+## 0. Conclusion
 
-### 0.1 先说评价
+### 0.1 The verdict first
 
-Cagara 的**内核工艺明显高于"设计粗糙"这四个字**：类型化查询、显式可空、
-相（phase）约束、行类型贯穿 pipeline、编译期拒绝未分组字段、Origin 保留、
-诊断给可用列与修法、`fmt` 幂等且有形状校验、`doc` 从推断签名生成、
-`cargo test --workspace` 全绿、性能文档还有 1M 表/增量编译的基准数据。
-这些在同类"SQL 生成器"里是少见的。
+Cagara's **core engineering is clearly above the words "crudely designed"**: typed queries, explicit
+nullability, phase constraints, row types threaded through the pipeline, compile-time rejection of
+ungrouped fields, Origin retained, diagnostics that give the available columns and the fix, `fmt`
+idempotent and with a shape check, `doc` generated from inferred signatures, `cargo test --workspace`
+fully green, and a performance document with benchmarks for 1M tables / incremental compilation.
+These are rare among comparable "SQL generators".
 
-真正的问题不在"实现糙"，而在**三个错位**：
+The real problem is not "sloppy implementation" but **three misalignments**:
 
-1. **表面语言按 Haskell 审美设计，目标用户却更像 SQL / 分析用户。**
-   subject-last、`&`、`$`、`>>>`、`<>` 表示拼接、`.<x`/`.>x`、符号简写、
-   固定长 key 列表……这是一套自洽的函数式方言，但把学习成本转移给了
-   "每天写报表的人"；同一件事还存在两种写法（具名 stage 与符号）。
-2. **类型系统证明的东西，和 SQL 实际保证的东西之间有缝。**
-   除法/取模被当成全函数（SQL 里是偏函数、还会溢出）、`toDecimal` 只是
-   SQL 侧 CAST 而语言类型仍是 `float`、方言"能生成"被当成"能运行"、
-   排序键被强制非空导致 `NULLS LAST` 机制空转。
-3. **它是编译器，不是日常工具。**
-   表结构靠外部 Python 脚本从 `tables.jsonl` 生成；没有项目清单/目录级
-   `check`/机器可读输出/持久缓存/执行回路；LSP 只发布 root 文件诊断
-   （`crates/cagara-lsp/src/analysis.rs:30`），真实工程里会出现
-   "编辑器全绿、CI 红"；9.4 MB 的单模块让一次 CLI 编译 ≈1.35 s / 236 MB。
+1. **The surface language is designed to Haskell taste, while the target users look more like SQL /
+   analytics users.** subject-last, `&`, `$`, `>>>`, `<>` for concatenation, `.<x`/`.>x`, symbolic
+   shorthands, fixed-length key lists… This is a self-consistent functional dialect, but it shifts the
+   learning cost onto "the person who writes reports every day"; and the same thing has two spellings
+   (named stages and symbols).
+2. **There is a gap between what the type system proves and what SQL actually guarantees.**
+   Division/modulo are treated as total functions (in SQL they are partial, and they also overflow),
+   `toDecimal` only changes the SQL-side CAST while the language type stays `float`, "the dialect can
+   generate it" is taken for "it can run", and sort keys are forced non-null, so the `NULLS LAST`
+   mechanism spins idle.
+3. **It is a compiler, not an everyday tool.**
+   Table schemas come from an external Python script generated from `tables.jsonl`; there is no
+   project manifest / directory-level `check` / machine-readable output / persistent cache / execution
+   loop; the LSP publishes diagnostics for the root file only
+   (`crates/cagara-lsp/src/analysis.rs:30`), so a real project gets "editor all green, CI red"; a
+   9.4 MB single module makes one CLI compile ≈1.35 s / 236 MB.
 
-### 0.2 最危险的 6 个静默错误（不是"丑"，是"错数"）
+### 0.2 The six most dangerous silent errors (not "ugly", but "wrong numbers")
 
-| # | 问题 | 现状 |
+| # | Problem | Current state |
 |---|---|---|
-| 1 | join 同名列静默"左胜" | 右表同名列**永久不可达**，无 warning，`--types` 也看不出 |
-| 2 | `limit` 后接 `offset` | 恒返回 0 行；`docs/LEARN.md:696` 与 `CAGARA.md` §5.5 的官方示例本身就是错的 |
-| 3 | nullable join 键 | 自然写法报 `kind mismatch`；唯一能跑的 `coalesce 0` 写法会**错配**真实 0 键行 |
-| 4 | 未知类型名 | `amount = decimal` 静默变成自由类型变量；同一列可被三个定义读成 `int`/`string`/`float` 全部通过 |
-| 5 | `/`、`%`、整数 `+` | 类型说 `int`，SQLite 实测除零得 `NULL`、`INT64_MAX+1` 溢出成 `REAL` |
-| 6 | 未验证方言 | `--dialect oracle` 生成 `DATE_TRUNC(...)`（Oracle 无此函数）、`--dialect hive` 生成裸 `OFFSET`，CLI 零警告 |
+| 1 | a same-named join column silently "keeps the left" | the right table's same-named column is **permanently unreachable**, with no warning, and `--types` does not show it either [Superseded: a colliding join column is now kept and renamed `right_<name>`, so both sides stay readable. See EFFECT-SYSTEM.md §7.1.] |
+| 2 | `limit` followed by `offset` | always returns 0 rows; the official examples in `docs/LEARN.md:696` and `CAGARA.md` §5.5 are themselves wrong |
+| 3 | nullable join key | the natural spelling reports `kind mismatch`; the only workable spelling, `coalesce 0`, **mismatches** real rows whose key is 0 |
+| 4 | unknown type name | `amount = decimal` silently becomes a free type variable; the same column can be read as `int`/`string`/`float` by three definitions and all pass |
+| 5 | `/`, `%`, integer `+` | the type says `int`; measured on SQLite, division by zero yields `NULL` and `INT64_MAX+1` overflows to `REAL` |
+| 6 | unverified dialects | `--dialect oracle` generates `DATE_TRUNC(...)` (Oracle has no such function), `--dialect hive` generates a bare `OFFSET`, and the CLI warns about nothing |
 
-### 0.3 建议的总方向
+### 0.3 The recommended overall direction
 
-**保持内核（HM + 行类型 + 可空 + phase + arena），收敛表面（只留一套具名
-stage 写法），补齐工作流（schema 来源、项目命令、执行回路），把所有静默
-错误改成编译错误，再把 `sql` 后端从"生成字符串"升级成"带结构化错误和
-方言分级的目标"。** 下面按"会错数 → 每天摩擦 → 表达力 → 工具链 → 架构"
-排序，每条都给证据、改法与成本（S ≈ 小时级，M ≈ 数天，L ≈ 数周）。
+**Keep the core (HM + row types + nullability + phase + arena), converge the surface (leave only one
+named-stage spelling), fill in the workflow (schema source, project commands, execution loop), turn
+every silent error into a compile error, and then upgrade the `sql` backend from "generating strings"
+to "a target with structured errors and dialect gradings".** Below, the ordering is "wrong numbers →
+daily friction → expressiveness → tooling → architecture", and every item gives the evidence, the fix
+and the cost (S ≈ hours, M ≈ days, L ≈ weeks).
 
 ---
 
-## 1. 先划清：这些设计值得保留，不要为了"简洁"动它们
+## 1. First, draw the line: these designs are worth keeping; do not touch them for the sake of "concision"
 
-| 设计 | 为什么值得保留 |
+| Design | Why it is worth keeping |
 |---|---|
-| `&` 管道 + query 是值 | 可命名、可组合、可单测；比 SQL 子句嵌套更接近人的阅读顺序；事故可以在定义边界定位 |
-| stage 即函数（subject-last） | 这是 `where (.x > 1)` 能变成可复用函数、`&` 能成立的原因；不要改成"关键字 + 特殊语法"，否则预置库没法用 Cagara 写 |
-| `maybe` 默认非空 + 字段级可空 | 对 SQL 三值逻辑的正面回答；左连接后"哪些列可能 NULL"在类型里，而不是靠记 |
-| phase 系统（聚合/窗口不嵌套、谓词非空） | 把一整类运行期错误变成编译期错误；这是 Cagara 最独特的价值 |
-| 行类型贯穿 + 编译期拒绝未分组字段 | 报表最常见的错误（漏 `GROUP BY`、拼错列）在这里不成立 |
-| `sql` 模板必须带签名 | 逃生口有类型边界，预置库可以完全用 Cagara 写；比"任意字符串拼接"安全得多 |
-| 诊断给 `available:`/修法、`fmt` 幂等、`doc` 从签名生成 | 已达到开源语言里中上水位；是真实可用性的基础 |
-| typed core → arena → erase → SQL 的分层与 `Origin` 保留 | 语义与后端解耦，增量/编辑器/多方言都能复用；**不建议重写** |
+| `&` pipeline + query as a value | nameable, composable, unit-testable; closer to a human reading order than nested SQL clauses; an incident can be located at the definition boundary |
+| a stage is a function (subject-last) | this is why `where (.x > 1)` can become a reusable function and why `&` works; do not change it into "keyword + special syntax", or the prelude could not be written in Cagara |
+| `maybe` non-null by default + field-level nullability | a direct answer to SQL's three-valued logic; after a left join, "which columns may be NULL" is in the type rather than in memory |
+| the phase system (aggregates/windows do not nest; predicates are non-null) | turns a whole class of runtime errors into compile-time errors; this is Cagara's most distinctive value |
+| row types threaded through + compile-time rejection of ungrouped fields | the most common reporting errors (a missing `GROUP BY`, a misspelt column) do not exist here |
+| `sql` templates must carry a signature | the escape hatch has a typed boundary, so the prelude can be written entirely in Cagara; far safer than "concatenating arbitrary strings" |
+| diagnostics give `available:`/fixes, `fmt` is idempotent, `doc` comes from the signature | already mid-to-upper level among open-source languages; this is the basis of real usability |
+| typed core → arena → erase → SQL layering, with `Origin` retained | semantics decoupled from the backend; incremental/editor/multi-dialect work all reuse it; **do not rewrite** |
 
-一句话：**复杂度大多花在刀刃上；要砍的是"第二套写法"和"没有产品化的外围"，
-不是类型系统本身。**
+In one sentence: **most of the complexity is spent where it matters; what should be cut is the
+"second spelling" and the un-productised periphery, not the type system itself.**
 
 ---
 
-## 2. P0：会静默出错，应该当 bug 修（而不是当"设计取舍"）
+## 2. P0: it goes wrong silently, and should be fixed as a bug (not treated as a "design trade-off")
 
-### P0-1 join 同名列静默丢弃右侧列
+### P0-1 a same-named join column silently drops the right-hand column
 
-现状（实测，三表 join，`users` 与 `merchants` 都有 `name`）：
+Current state (measured, three-table join, both `users` and `merchants` have `name`):
 
 ```cagara
 main =
@@ -89,7 +94,7 @@ main =
   & select { .id, name = .name, .amount }
 ```
 
-生成：
+Generates:
 
 ```sql
 SELECT t1.id, t2.name, t1.amount
@@ -98,605 +103,661 @@ INNER JOIN public.users    AS t2 ON t1.user_id = t2.id
 INNER JOIN public.merchants AS t3 ON t1.merchant_id = t3.id;
 ```
 
-`t3` 参与 join，但 `t3.name` 一列都没进 SELECT；`--types` 只显示一个
-`name = string`。想显式取右侧会被拒绝（`.<x`/`.>x` 只能出现在 join 谓词），
-于是**右侧列在语言层面不可达**。这是最容易造成"数错了还不知道"的一类问题。
+`t3` takes part in the join, but not one `t3.name` column reaches the SELECT; `--types` shows only one
+`name = string`. Asking for the right side explicitly is refused (`.<x`/`.>x` may appear only in the
+join predicate), so **the right-hand column is unreachable at the language level**. This is the class
+of problem most likely to produce "the numbers are wrong and you do not know it". [Superseded: a
+colliding join column is now kept and renamed `right_<name>` by `rules::join_columns`, so both sides
+stay readable. See EFFECT-SYSTEM.md §7.1.]
 
-**改法（分两层）：**
+**Fixes (two layers):**
 
-1. **短期（S）**：join 输出出现同名列 → 编译错误，错误信息给出两个改法：
+1. **Short term (S)**: a same-named column in the join output → compile error, with two fixes in the
+   message:
    ```text
    error: join outputs two columns named `name`: one from `users`, one from `merchants`.
      rename before joining:  & select { user_name = .name, ... } & innerJoin ...
      or keep both:           users.name / merchants.name
    ```
-   至少让静默变显式。
-2. **中期（L）**：join 重新建模为"别名 × 命名空间 × 基数 × 显式摊平"：
+   At least make the silence explicit.
+2. **Medium term (L)**: remodel the join as "alias × namespace × cardinality × explicit flattening":
    ```cagara
    from orders as o
    |> join users as u on o.user_id == u.id
    |> join merchants as m on o.merchant_id == m.id
    |> select { o.id, u.name, m.name, o.amount }
    ```
-   `m.name`/`u.name` 是不同名字，冲突消失；需要单行输出时显式 `select { ... }`
-   摊平。参考 Malloy 的 `join_one`/`join_many` + 命名空间、PRQL 的
-   `p = positions` + `this/that`。这条是破坏性改动，但属于"现在改成本最低"。
+   `m.name`/`u.name` are different names, so the conflict disappears; when a single flat row is
+   wanted, an explicit `select { ... }` flattens it. Compare Malloy's `join_one`/`join_many` +
+   namespaces, and PRQL's `p = positions` + `this/that`. This is a breaking change, but it is
+   "cheapest to do now".
 
-### P0-2 `limit`/`offset` 的 pipeline 语义 ≠ SQL 语义，且文档示例是错的
+### P0-2 the pipeline semantics of `limit`/`offset` ≠ SQL semantics, and the documentation examples are wrong
 
-现状：
+Current state:
 
 ```cagara
 page2 = orders & order [asc .id] & limit 20 & offset 20   # docs/LEARN.md:696
 ```
 
-实际语义是"先取 20 行，再跳过 20 行"= **0 行**；生成的 SQL 是
+The actual semantics is "take 20 rows first, then skip 20" = **0 rows**; the generated SQL is
 
 ```sql
 SELECT ... FROM (SELECT ... ORDER BY id LIMIT 20) AS t1
 ORDER BY id OFFSET 20;
 ```
 
-SQL 用户理解的 `LIMIT 20 OFFSET 20` 是"跳 20 取 20"= 20 行。`CAGARA.md`
-§5.5 的例子（`limit 20 & offset 40`）同样恒空。这是**文档级 + 语言级**双重陷阱。
+An SQL user reads `LIMIT 20 OFFSET 20` as "skip 20, take 20" = 20 rows. `CAGARA.md` §5.5's example
+(`limit 20 & offset 40`) is likewise always empty. This is a trap at **both the documentation level
+and the language level**.
 
-**改法：**
+**Fixes:**
 
-1. **立刻（S）**：改文档两处示例为 `offset 20 & limit 20`；并加一条明显警告：
-   "stage 按顺序执行，`limit` 在前会截断 `offset` 的来源"。
-2. **短期（S）**：对"`limit` 后面紧邻 `offset`"给出诊断：
+1. **Immediately (S)**: change the two documentation examples to `offset 20 & limit 20`; and add a
+   conspicuous warning: "stages run in order; a `limit` in front truncates the source of the `offset`".
+2. **Short term (S)**: diagnose "`limit` immediately followed by `offset`":
    `offset after limit is almost always a mistake; write offset then limit, or use page`.
-3. **中期（S–M）**：加单一 `page { size = 20, offset = 20 }` stage（或
-   `take 20 skip 20`，`skip` 先作用于行），把两个 stage 融合成一个 Rel 节点，
-   SQL 直接出 `LIMIT 20 OFFSET 20`。顺便修掉现在"内外两层 ORDER BY"的冗余形状。
+3. **Medium term (S–M)**: add a single `page { size = 20, offset = 20 }` stage (or `take 20 skip 20`,
+   with `skip` acting on rows first), fusing the two stages into one Rel node, so the SQL is directly
+   `LIMIT 20 OFFSET 20`. While there, also fix the current redundant shape with "an inner and an
+   outer ORDER BY".
 
-### P0-3 nullable join 键：自然写法报错，唯一可行写法是错的
+### P0-3 nullable join key: the natural spelling errors, and the only workable spelling is wrong
 
-三层 left join，第二层的键是第一层外连接的可空列：
+Three levels of left join, where the second level's key is a nullable column of the first level's
+outer join:
 
 ```cagara
-t1 = a & leftJoin b (.<id == .>aid)       # aid 变为 maybe int
+t1 = a & leftJoin b (.<id == .>aid)       # aid becomes maybe int
 main = t1 & leftJoin c (.<aid == .>bid)
 ```
 
-报：
+Reports:
 
 ```text
 error: left join input: field `aid`: expected a non-null value, found a `maybe`;
        use `x ?? default` ...
 ```
 
-按提示写成 `.<aid ?? 0 == .>bid` 后，SQL 是：
+Written as the hint suggests, `.<aid ?? 0 == .>bid`, the SQL is:
 
 ```sql
 LEFT JOIN s.c AS t3 ON COALESCE(t2.aid, 0) = t3.bid
 ```
 
-这会把 `bid = 0` 的真实行错误匹配到 NULL 扩展行上，**静默错结果**。
-正确语义其实是 SQL 自己的语义：`NULL = anything` 不匹配，即
-`ON t2.aid = t3.bid` 就是对的。类型系统不应把 join 谓词的 `=` 当成普通
-表达式 `==`。
+This matches real rows with `bid = 0` to the NULL-extended row, **silently producing a wrong result**.
+The correct semantics is SQL's own: `NULL = anything` does not match, i.e. `ON t2.aid = t3.bid` is
+already right. The type system should not treat the `=` of a join predicate as an ordinary
+expression `==`.
 
-**改法（S–M，收益很大）：**
+**Fixes (S–M, high payoff):**
 
-1. join 谓词的 `==` 允许 `maybe` 操作数，直接生成普通 `=`，并在文档写明
-   "NULL 永不匹配（SQL 语义）"；需要 NULL=NULL 语义时显式 `eqMaybe`。
-2. 保留普通表达式 `==` 的非空要求（这是对的）。
-3. 错误信息里给 `eqMaybe` 与"join 键按 SQL 语义比较"两个提示，而不是
-   一律建议 `coalesce`（在 join 键上建议 `coalesce` 本身就是错的）。
+1. the join predicate's `==` should allow `maybe` operands, generate a plain `=` and say in the
+   documentation that "NULL never matches (SQL semantics)"; when NULL=NULL semantics is wanted, use
+   `eqMaybe` explicitly.
+2. keep the non-null requirement for the ordinary expression `==` (that is right).
+3. in the error message give the two hints — `eqMaybe` and "join keys compare with SQL semantics" —
+   instead of always suggesting `coalesce` (suggesting `coalesce` on a join key is itself wrong).
 
-### P0-4 未知类型名静默变成自由类型变量
+### P0-4 an unknown type name silently becomes a free type variable
 
 ```cagara
-orders : query { amount = decimal } = table "public" "orders"   # 0 报错
+orders : query { amount = decimal } = table "public" "orders"   # 0 is an error
 ```
 
-`decimal` 不在 `CONS` 里，`crates/cagara-hir/src/check/infer.rs` 会
-`rigid()` 它，于是它成了"每个使用处重新实例化的自由变量"。后果：
-`--types` 原样打印 `amount = decimal`；同一列可以被三个定义分别读成
-`int`/`string`/`float` 且全部通过（`upper .amount` 会发出 `UPPER(amount)`）。
-因为表签名是唯一 schema 来源、又没有内省校验，这类拼写错误**永远到运行期**。
-`docs/PLAN.md` 已把它列为"需要语言变更"的边界，但它的危害值得提前处理。
+`decimal` is not in `CONS`, so `crates/cagara-hir/src/check/infer.rs` `rigid()`s it, and it becomes
+"a free variable re-instantiated at every use". Consequences: `--types` prints `amount = decimal`
+verbatim; the same column can be read as `int`/`string`/`float` by three definitions and all pass
+(`upper .amount` emits `UPPER(amount)`). Because the table signature is the only schema source and
+there is no introspection check, this kind of typo **always reaches runtime**. `docs/PLAN.md` already
+lists it as a boundary that "needs a language change", but its harm is worth handling early.
 
-**改法：**
+**Fixes:**
 
-1. **短期（S）**：签名里未定义的类型名 → 编译错误，附 `did you mean int /
-   float / string / bool / date / timestamp / decimal?` 与已知类型列表。
-   单字母或 `a`–`z` 的合法类型变量单独放行（沿用现有约定），其余必须报错。
-2. **中期（M）**：显式 `forall a.` 绑定，或只允许约定好的变量命名集合；
-   同时给 `symbol k`/`valueLabel w` 一个可见的说明，避免它们泄漏到用户签名。
+1. **Short term (S)**: an undefined type name in a signature → compile error, with `did you mean int /
+   float / string / bool / date / timestamp / decimal?` and the list of known types. Single-letter or
+   `a`–`z` legal type variables pass on their own (following the existing convention); everything else
+   must error.
+2. **Medium term (M)**: explicit `forall a.` binding, or allow only an agreed set of variable namings;
+   at the same time give `symbol k`/`valueLabel w` a visible explanation so they do not leak into user
+   signatures.
 
-### P0-5 除法/取模/溢出：类型系统在 SQL 语义上撒了谎
+### P0-5 division/modulo/overflow: the type system lies about SQL semantics
 
 ```cagara
 main = t & select { d = .a / .b, m = .a % .b }   # d : int
 ```
 
-SQLite 实测：`7/0` → `NULL`，`7%0` → `NULL`，`INT64_MAX+1` → `9.22e18`（REAL）。
-T-SQL 版本还会生成 `a / NULLIF(b, 0)`，主动把除零变成 NULL；Postgres 则
-报错。类型系统说 `int`，后续 `where (.d > 0)` 会静默丢行，且无法 `coalesce`
-（它不是 `maybe`）。
+Measured on SQLite: `7/0` → `NULL`, `7%0` → `NULL`, `INT64_MAX+1` → `9.22e18` (REAL). The T-SQL
+version also generates `a / NULLIF(b, 0)`, actively turning division by zero into NULL; Postgres
+errors instead. The type system says `int`, so a later `where (.d > 0)` silently drops rows, and it
+cannot be `coalesce`d (it is not `maybe`).
 
-**改法（S–M）：**
+**Fixes (S–M):**
 
-1. `/`、`%` 的结果改为 `maybe int`（或在类型里显式区分 `div`/`mod`），
-   后端统一生成 `NULLIF(b, 0)`，让"除零"成为显式可处理值；`float` 除法同理
-   需要方言一致的策略（PG 报错 vs MySQL NULL/Inf）。
-2. 提供 `divUnsafe` / `modUnsafe` 给"确定非零"的热路径，文档写清风险。
-3. `engines.rs` 增加除零、负零、`INT64_MAX+1`、`abs(INT_MIN)` 等用例；
-   目前 live-engine 测试只覆盖 SQLite/DuckDB，且 optimize 路径 0 覆盖。
-4. 整数溢出无法在类型里完全表达；至少文档不要承诺"`int` 是精确的"，并在
-   方言矩阵里标注每个引擎的行为。若目标里有 Postgres/MySQL，溢出是报错，
-   静默出错的风险主要来自 SQLite，引擎测试能把它锁住。
+1. make the result of `/`, `%` be `maybe int` (or distinguish `div`/`mod` in the type explicitly), and
+   have the backend generate `NULLIF(b, 0)` uniformly, so "division by zero" becomes an explicitly
+   handleable value; `float` division likewise needs a dialect-consistent policy (PG errors vs MySQL
+   NULL/Inf).
+2. provide `divUnsafe` / `modUnsafe` for the hot path where "non-zero is certain", and write the risk
+   down in the documentation.
+3. add cases for division by zero, negative zero, `INT64_MAX+1`, `abs(INT_MIN)` and so on to
+   `engines.rs`; at present the live-engine tests cover only SQLite/DuckDB, and the optimize path has
+   0 coverage.
+4. integer overflow cannot be fully expressed in the type; at least do not promise in the
+   documentation that "`int` is exact", and mark each engine's behaviour in the dialect matrix. If
+   Postgres/MySQL are among the targets, overflow is an error there, and the silent-error risk comes
+   mainly from SQLite, which engine tests can lock down.
 
-### P0-6 LSP 与 CLI 的诊断口径不一致
+### P0-6 the LSP and the CLI disagree about diagnostics
 
-`crates/cagara-lsp/src/analysis.rs:30` 只保留 root 文件的诊断：
+`crates/cagara-lsp/src/analysis.rs:30` keeps only the root file's diagnostics:
 
 ```rust
 for d in compilation_diagnostics.iter().filter(|d| d.path == root) {
 ```
 
-实测：`proj/sub/q2.cagara` import 的 `schema_bad.cagara` 有错，CLI `exit 1`
-并打印 `schema_bad.cagara:2:5: error: unknown name 'nope'`；同一工程用 LSP
-打开 `q2.cagara` 时 `publishDiagnostics` 为 `[]`。在 733 个文件互相 import
-的真实工程里，这就是"编辑器全绿、CI 红"。
+Measured: `schema_bad.cagara`, imported by `proj/sub/q2.cagara`, has an error; the CLI `exit 1`s and
+prints `schema_bad.cagara:2:5: error: unknown name 'nope'`; when the same project opens `q2.cagara`
+in the LSP, `publishDiagnostics` is `[]`. In a real project of 733 mutually importing files, that is
+"editor all green, CI red".
 
-**改法（S）：** 发布 root 可达闭包内的全部诊断（LSP 协议本身支持跨文件
-URI），并按文件分组；同时把"当前文件 vs 工作区"分开关，避免一次刷屏。
+**Fix (S):** publish every diagnostic in the root's reachable closure (the LSP protocol itself
+supports cross-file URIs) and group them by file; also separate "current file vs workspace" into two
+switches, so one pass does not flood the screen.
 
-### P0-7 方言覆盖把"能生成"当成"能运行"
+### P0-7 dialect coverage treats "can generate" as "can run"
 
-`--dialect` 接受任何 `sqlglot-rust` 认识的方言名。实测：
+`--dialect` accepts any dialect name `sqlglot-rust` knows. Measured:
 
-| 方言 | 生成 | 问题 |
+| dialect | generates | problem |
 |---|---|---|
-| `oracle` | `DATE_TRUNC('MONTH', occurred_at)` | Oracle 无 `DATE_TRUNC` |
-| `hive` | `... LIMIT 20 OFFSET 20` | Hive（旧版本）无 `OFFSET` |
-| `clickhouse` | ANSI/Postgres 回退 | 0 条测试断言 |
+| `oracle` | `DATE_TRUNC('MONTH', occurred_at)` | Oracle has no `DATE_TRUNC` |
+| `hive` | `... LIMIT 20 OFFSET 20` | Hive (older versions) has no `OFFSET` |
+| `clickhouse` | the ANSI/Postgres fallback | 0 tests assert anything |
 
-`docs/SQL-DIALECTS.md` 已经诚实分层（executed / rewritten / sqlglot-only），
-但 CLI 没有把"sqlglot-only"告诉用户。`validate_dialect_support` 只证明
-sqlglot 认识语法，不证明目标引擎能执行。
+`docs/SQL-DIALECTS.md` already layers honestly (executed / rewritten / sqlglot-only), but the CLI does
+not tell the user about "sqlglot-only". `validate_dialect_support` only proves that sqlglot recognises
+the syntax; it does not prove that the target engine can execute it.
 
-**改法（S–M）：**
+**Fixes (S–M):**
 
-1. CLI 引入方言分级：`verified`（有引擎测试）/`rewritten`（有 intrinsic 重写）
-   /`generated-only`。选到第三类时 stderr 打一行醒目警告，或要求
-   `--allow-unverified`；不要静默。
-2. 把 `oracle`/`hive`/`clickhouse` 降级，或补 intrinsic 与引擎测试；
-   CI 至少对"声称 verified"的方言跑容器/临时实例。
-3. `ansi` 这个名字不副实：默认输出含 `DATE_TRUNC`、`LIMIT`、`NULLS LAST`，
-   不是 ANSI。建议改叫 `generic`/`postgres`，并把真正的 ANSI 输出作为单独目标。
+1. introduce dialect grading in the CLI: `verified` (has engine tests) / `rewritten` (has an intrinsic
+   rewrite) / `generated-only`. When the third class is selected, print a conspicuous warning line to
+   stderr, or require `--allow-unverified`; do not stay silent.
+2. downgrade `oracle`/`hive`/`clickhouse`, or add intrinsics and engine tests; CI should at least run a
+   container/temporary instance for every dialect that claims to be verified.
+3. the name `ansi` is a misnomer: the default output contains `DATE_TRUNC`, `LIMIT`, `NULLS LAST`, and
+   is not ANSI. Suggest renaming it to `generic`/`postgres`, and making genuinely ANSI output a
+   separate target.
 
-### P0-8 `lpad`/`rpad` 的文档与模板矛盾（并且 `sql` 模板不检查参数语义）
+### P0-8 `lpad`/`rpad`: the documentation and the template contradict each other (and `sql` templates do not check argument semantics)
 
-文档（`docs/LEARN.md:1451`、`CAGARA.md:1110`、`prelude.cagara:614`）说
-`lpad n fill s` → `LPAD(s, n, fill)`；模板是：
+The documentation (`docs/LEARN.md:1451`, `CAGARA.md:1110`, `prelude.cagara:614`) says
+`lpad n fill s` → `LPAD(s, n, fill)`; the template is:
 
 ```cagara
 lpad : expr r int -> expr r string -> expr r string -> expr r string = sql "LPAD($2, $1, $3)"
 ```
 
-即实际参数序是 `width, subject, fill`，与文档的 `width, fill, subject` 相反。
-实测 `lpad 10 (toString .n) "0"` 才得到 `LPAD(n, 10, '0')`，而按文档写
-`lpad 10 "0" (toString .n)` 会得到 `LPAD('0', 10, n)`。`res/icmidle` 的移植
-已经按实现顺序改了 5 处调用，说明这不是理论问题。
+I.e. the actual argument order is `width, subject, fill`, the reverse of the documentation's
+`width, fill, subject`. Measured, `lpad 10 (toString .n) "0"` is what yields `LPAD(n, 10, '0')`,
+whereas writing `lpad 10 "0" (toString .n)` as the documentation says yields `LPAD('0', 10, n)`. The
+port in `res/icmidle` already changed 5 call sites to the implementation's order, which shows this is
+not a theoretical problem. [Superseded: the prelude is now `prelude/core.cagara` plus
+`prelude/std.cagara`, and `std.cagara`'s `lpad` template is `CAGARA_LPAD($1, $2, $3)` — width, fill,
+subject — agreeing with the documentation. See `docs/LEARN.md`, "The prelude at a glance".]
 
-**改法（S）：**
+**Fixes (S):**
 
-1. 对齐二者：按 subject-last 原则，模板应改为 `LPAD($3, $1, $2)`；
-   若要保留现有调用，提供 `lpadTo width subject fill` 过渡并弃用旧序。
-2. 给 `sql` 模板加一类轻量测试：文档里的示例调用必须与生成的 SQL 对照
-   （现在 `sql` body 不被检查，签名只能约束类型、约束不了参数顺序）。
-3. 这条也说明 `sql` 逃生口"半透膜"：需要 `raw`/`dialect-specific` 模式，
-   否则方言专属函数在 sqlglot 重写后仍可能被改写/丢语义。
+1. align the two: by the subject-last principle the template should become `LPAD($3, $1, $2)`; if the
+   existing calls are to be kept, provide `lpadTo width subject fill` as a transition and deprecate
+   the old order.
+2. add a class of lightweight tests to `sql` templates: the example calls in the documentation must be
+   checked against the generated SQL (today the `sql` body is not checked; the signature can constrain
+   types but not argument order).
+3. this also shows that the `sql` escape hatch is a "semi-permeable membrane": it needs
+   `raw`/`dialect-specific` modes, otherwise dialect-specific functions can still be rewritten or lose
+   their semantics in sqlglot's rewrites.
 
-> **复核说明**：`CAGARA-BUGS.md` 第 6 条 `dayOfWeek` 方言不一致，在目前能
-> 核对的映射下不成立——`ansi`/`postgres` 生成 `EXTRACT(DOW)`（Postgres 语义 0=Sunday），
-> `sqlite` 用 `STRFTIME('%w')`（0=Sunday），Trino/Spark/MySQL 都有正确的
-> `%7`/`-1` 修正，TSQL 还处理了 `@@DATEFIRST`。这条应从 bug 清单删除或重测；
-> 它提醒：那份 bug 清单本身也需要 triage，避免后人追错问题。
+> **Review note**: item 6 of `CAGARA-BUGS.md`, the `dayOfWeek` dialect inconsistency, does not hold
+> under the mappings that can be checked today — `ansi`/`postgres` generate `EXTRACT(DOW)` (Postgres
+> semantics, 0=Sunday), `sqlite` uses `STRFTIME('%w')` (0=Sunday), Trino/Spark/MySQL all have the
+> correct `%7`/`-1` corrections, and TSQL even handles `@@DATEFIRST`. This item should be removed from
+> the bug list or retested; it is a reminder that the bug list itself needs triage, so that later
+> readers do not chase a wrong problem.
 
 ---
 
-## 3. P1：每天都会遇到，有绕法但绕得难受
+## 3. P1: encountered every day; there are workarounds, but painful ones
 
-### 3.1 表面语法：两套写法 + 一套 Haskell 记忆
+### 3.1 Surface syntax: two spellings + a set of Haskell memories
 
-**符号简写家族**（`&? &= &+ &* &. &- &| &! &^ &~` 与 `? <? ?> <?>`）
-是净负担：
+**The symbolic shorthand family** (`&? &= &+ &* &. &- &| &! &^ &~` and `? <? ?> <?>`) is a net
+burden:
 
-- 文档自己承认"符号无法从名字推断，这张表是它们被列出的唯一地方"
-  （`docs/LEARN.md:197`），且 `&^` 曾连续多个版本被文档写成 `offset`。
-- `&=`（替换整行）与 `&+`（合并/追加）只差一个字符，语义相反；`update`
-  改名还会静默产生 `age` + `age AS years` 两列（没有 `rename`）。
-- 实测 `&^ 10` 只报 `expected query { id = int }, found int`，不提示
-  "`&^` 是 intersect，`offset` 没有简写"。
-- 同一份报表在 `examples/report.cagara` 里写了两遍（长名版 + 简写版），
-  这本身就是"两套写法"的成本证据。
+- the documentation itself admits that "symbols cannot be inferred from names; this table is the only
+  place they are listed" (`docs/LEARN.md:197`), and `&^` was written as `offset` in the documentation
+  for several versions in a row.
+- `&=` (replace the whole row) and `&+` (merge/append) differ by one character and mean opposites;
+  renaming with `update` also silently produces two columns, `age` and `age AS years` (there is no
+  `rename`).
+- measured, `&^ 10` reports only `expected query { id = int }, found int`, with no hint that "`&^` is
+  intersect; `offset` has no shorthand".
+- the same report is written twice in `examples/report.cagara` (a long-name version + a shorthand
+  version), which is itself the cost evidence for "two spellings".
 
-**建议（S，破坏性但值得）：** 具名 stage 是唯一正式写法；符号简写先标
-deprecated（`fmt --canonical` 自动迁移），一个 minor 后删除。保留 `&`
-作为管道（或加 `|>` 别名），join 的符号族一起删。参考 PRQL：每行一个具名
-transform 同样紧凑，却不需要查表。
+**Proposal (S, breaking but worth it):** the named stage is the only official spelling; the symbolic
+shorthands are marked deprecated first (`fmt --canonical` migrates automatically) and removed one
+minor later. Keep `&` as the pipeline (or add a `|>` alias), and delete the join symbol family along
+with them. Compare PRQL: one named transform per line is just as compact, without a lookup table.
 
-**`select` / `update` 的命名**：`select` 是"替换整行"（projection），
-`update` 是"合并列"（extend/derive）。对 SQL 用户，`update` 是 DML，直觉
-完全不同。建议改名 `project`/`extend`（或 `select`/`derive`），并把
-"rename" 做成独立 stage：
+**Naming of `select` / `update`**: `select` is "replace the whole row" (projection), and `update` is
+"merge columns" (extend/derive). For SQL users `update` is DML, an entirely different intuition.
+Suggest renaming them `project`/`extend` (or `select`/`derive`), and making "rename" an independent
+stage:
 
 ```cagara
-# 现在：保留 age，又追加 years（静默双列）
+# now: age is kept and years is appended (silently two columns)
 q & update { years = .age }
-# 建议：
+# proposed:
 q & rename { years = .age }
-q & extend { years = .age }     # 显式：age 仍在
+q & extend { years = .age }     # explicit: age is still there
 ```
 
-**`<>` 是字符串拼接，而 SQL 用户读作"不等于"**：实测
-`where (.plan <> "free")` 报 `expected bool, found string`，不提示用 `!=`。
-建议把拼接改成 `++`/`||` 之一，`<>` 与 `!=` 统一为不等（或删除 `<>`）；
-这是最容易让 SQL 老手写错的一处。
+**`<>` is string concatenation, while SQL users read it as "not equal"**: measured,
+`where (.plan <> "free")` reports `expected bool, found string`, with no hint to use `!=`. Suggest
+changing concatenation to one of `++`/`||` and unifying `<>` and `!=` as not-equal (or dropping
+`<>`); this is the place most likely to trip an SQL veteran.
 
-**`case`**：分隔符是 `;` 不是 `,`，必须字面量 `true =>` 兜底；条件以名字
-结尾时会贪婪吞成 lambda——实测 `case { x > start && x < finish => true; ... }`
-报 `expected => between a case's condition and its value`。建议改为
-`case { cond -> value; ...; else -> default }`（或强制每条 condition 加括号，
-`fmt` 自动加），至少错误信息要教人。
+**`case`**: the separator is `;` rather than `,`, and a literal `true =>` fallback is mandatory; when
+a condition ends with a name it greedily swallows it as a lambda — measured,
+`case { x > start && x < finish => true; ... }` reports `expected => between a case's condition and
+its value`. Suggest changing it to `case { cond -> value; ...; else -> default }` (or forcing
+parentheses around each condition, added automatically by `fmt`); at the very least the error message
+should teach.
 
-**`[..]` 是"固定 key 列表"不是通用列表**：`[1, 2.0]` 是类型错误、不能
-`map`/拼接、只在 order/spec/inList 位置有效。这个"半个列表"是设计毛边。
-要么做真列表（成本高），要么换语法：`order asc .x, desc .y`、`partition by .x`，
-把 `inList [..]` 变成 `in (..)` 关键字；不要让它看起来像 Haskell 列表。
+**`[..]` is a "fixed key list", not a general list**: `[1, 2.0]` is a type error, it cannot be
+`map`ped/concatenated, and it is valid only in the order/spec/inList positions. This "half a list" is
+a design rough edge. Either make it a real list (costly) or change the syntax:
+`order asc .x, desc .y`, `partition by .x`, turning `inList [..]` into the `in (..)` keyword; do not
+let it look like a Haskell list.
 
-**中文列名 / 带空格列名不可书写**（P0 对中文团队）：实测
-`query { 总金额 = float }` 与 `` .`total amount` `` 都是语法错误；表名可以
-（它是字符串），列名不行。真实工程用 `## 网点号` 把中文放进注释——但
-"注释里的列名"不能参与补全/跳转/错误信息。建议：标识符允许 Unicode
-与反引号引用，后端按方言引用；这是很多中文数据团队能否采用的前置条件。
+**Chinese column names / column names with spaces cannot be written** (P0 for Chinese-speaking
+teams): measured, a query type that declares a column whose name is Chinese (a `query { ... }` field
+with a Chinese identifier) and a backtick-quoted reference such as `` .`total amount` `` are both
+syntax errors; table names may be (they are strings), column names may not. A real project puts
+Chinese into comments with `##` followed by the Chinese column name — but "a column name in a
+comment" cannot take part in completion/go-to-definition/error messages. Suggest: allow Unicode in
+identifiers and backtick quoting, with the backend quoting per dialect; this is a precondition for
+many Chinese data teams to adopt it.
 
-**其它小而真实的毛边：**
+**Other small but real rough edges:**
 
-| 问题 | 现状/证据 | 建议 |
+| problem | current state/evidence | suggestion |
 |---|---|---|
-| 无块注释 | 只能每行 `#`，关掉一段 pipeline 很痛苦 | 加 `{- ... -}` |
-| 日期字面量 | `"2024-01-01"` 的加宽取决于上下文是否有唯一期望类型；`addDays 7 "..."` 报 overload 错误 | `date"..."`/`timestamp"..."` 字面量；`addDays` 接受字面量 |
-| 日期分桶 | 只有 `truncMonth` 等；`group (month .ts)` 编译通过但按 `EXTRACT(MONTH)` 分组，**跨年同月静默合并** | `dateTrunc("month", x)`/`datePart`；对 `group (month ...)` 加 warning |
-| 无 NULLS FIRST | `order [asc .v]` 对 `maybe` 直接报错，且 `asc/desc` 无法控制 null 顺序 | 允许 nullable 排序键 + `nullsFirst`/`nullsLast` 修饰 |
-| 顶层常量不能计算 | `x : int = 40 + 2` 报 `expected int, found expr a b`；只有字面量能当常量 | 允许纯常量表达式（给 `expr r a` 一个无行占位）或文档明确 |
-| `--only` 与 scalar | `--only x` 对 `x : int = 42` 报 "no query definition named x"，与 CAGARA 文档"任意类型"不符 | 统一行为或改文档 |
-| doc 注释贴行 | `##` 与定义之间隔一行普通注释就静默脱落，`doc --check` 才提示 | 允许空行/普通注释；或 `doc --check` 进 CI |
+| no block comments | only per-line `#`; turning off a stretch of pipeline is painful | add `{- ... -}` |
+| date literals | the widening of `"2024-01-01"` depends on whether the context has a unique expected type; `addDays 7 "..."` reports an overload error | `date"..."`/`timestamp"..."` literals; `addDays` accepts a literal |
+| date bucketing | only `truncMonth` and friends; `group (month .ts)` compiles but groups by `EXTRACT(MONTH)`, **silently merging the same month across years** | `dateTrunc("month", x)`/`datePart`; warn on `group (month ...)` |
+| no NULLS FIRST | `order [asc .v]` errors outright on `maybe`, and `asc/desc` cannot control null order | allow nullable sort keys + `nullsFirst`/`nullsLast` modifiers |
+| top-level constants cannot compute | `x : int = 40 + 2` reports `expected int, found expr a b`; only literals can be constants | allow pure constant expressions (give `expr r a` a row-free placeholder) or state it in the documentation |
+| `--only` and scalars | `--only x` on `x : int = 42` reports "no query definition named x", contradicting CAGARA's documentation of "any type" | unify behaviour or change the documentation |
+| doc comments must be adjacent | one ordinary comment line between `##` and the definition silently drops it; only `doc --check` reports it | allow blank lines/ordinary comments; or put `doc --check` in CI |
 
-### 3.2 类型与可空性：方向对，糖严重不足
+### 3.2 Types and nullability: the direction is right, the sugar is badly lacking
 
-**"coalesce 税"**：同一张报表，inner join 版 0 处 null 管道，left join 版
-十几处 null 管道（`02-types.md` 对同一报表的逐项统计）。`res/icmidle/src`
-4,207 行里有 104 个 `coalesce`、
-54 个 `leftJoin`，约每 40 行一个。根因是 `sum`/`avg`/`min`/`max` 在所有
-输入上都返回 `maybe`，以及 outer join 后列级 `maybe` 没有收窄。
+**The "coalesce tax"**: on the same report, the inner-join version has 0 null pipes and the left-join
+version has a dozen (`02-types.md` counts the same report item by item). In the 4,207 lines of
+`res/icmidle/src` there are 104 `coalesce`s and 54 `leftJoin`s, roughly one per 40 lines. The root
+cause is that `sum`/`avg`/`min`/`max` return `maybe` on every input, and that a column-level `maybe`
+after an outer join is not narrowed.
 
-分层建议：
+Layered proposal:
 
-1. **聚合精度（S–M）**：`agg` 的每个分组至少一行；若聚合输入是非空列，
-   `sum`/`avg`/`min`/`max` 在该分组内**不可能为 NULL**。现在
-   `sum .amount`（`amount` 非空）仍返回 `maybe`，迫使
-   `coalesce 0.0 (sum .amount)`。给非空输入一个非空重载，或在 `agg` 内
-   消掉 `maybe`，能直接删掉报表里最大的一块噪音。
-2. **流敏感收窄（M）**：`where (isNotNull .x)` 之后，同一 pipeline 内的
-   `.x` 应视为非空（同理 `whereTrue`、`ifThenElse` 分支）。现在收了也白收。
-3. **分支合并（S）**：`ifThenElse p 0 .b`（一支非空、一支 `maybe`）报错，
-   必须两边都 `just`。应允许"非空提升为 maybe"（`a` 与 `maybe a` 在各分支
-   统一到 `maybe a`），这是 HM 无子类型导致的多余摩擦。
-4. **命名清理（S）**：`countOf` 要求非空、`countOfMaybe` 是显式可空版，
-   命名分裂；`nothing` 会让定义类型不闭合（`x = nothing` 推出自由 `maybe a`）。
-   建议统一 `countOf : expr r (maybe a) -> int`（SQL 本来就跳过 NULL），
-   或提供 `countNonNull`；`nothing` 必须有期望类型，否则报错。
-5. **可空 join 键**：见 P0-3，优先修。
+1. **aggregate precision (S–M)**: every group of an `agg` has at least one row; if the aggregate's
+   input is a non-null column, `sum`/`avg`/`min`/`max` **cannot be NULL** within that group. Today
+   `sum .amount` (with `amount` non-null) still returns `maybe`, forcing
+   `coalesce 0.0 (sum .amount)`. Give non-null input a non-null overload, or eliminate the `maybe`
+   inside `agg`; that alone removes the largest block of noise from reports.
+2. **flow-sensitive narrowing (M)**: after `where (isNotNull .x)`, `.x` within the same pipeline
+   should be treated as non-null (likewise `whereTrue`, and the branches of `ifThenElse`). Today the
+   narrowing buys nothing.
+3. **branch merging (S)**: `ifThenElse p 0 .b` (one branch non-null, one `maybe`) errors, and both
+   sides must be `just`ed. It should allow "a non-null lifts to a maybe" (`a` and `maybe a` unify to
+   `maybe a` in each branch); this is the needless friction caused by HM having no subtyping.
+4. **naming cleanup (S)**: `countOf` requires non-null and `countOfMaybe` is the explicit nullable
+   version — a split naming; `nothing` leaves a definition's type open (`x = nothing` infers a free
+   `maybe a`). Suggest unifying on `countOf : expr r (maybe a) -> int` (SQL skips NULLs anyway), or
+   providing `countNonNull`; `nothing` must have an expected type, otherwise error.
+5. **nullable join keys**: see P0-3; fix first.
 
-**参数化查询的两个组合 bug（P0/P1 级，直接塑造了真实工程的写法）**：
+**Two composition bugs of parameterised queries (P0/P1 level, which directly shape how the real
+project is written)**:
 
-- **同一个 lambda 参数出现在 join 两侧时，一侧的列会丢失**：
+- **When the same lambda parameter appears on both sides of a join, one side's columns are lost**:
 
   ```cagara
   x = pd => a & where (.pt_dt == pd)
   y = pd => b & where (.pt_dt == pd)
   j = pd => x pd & leftJoin (y pd) (.<k == .>k2)
-  # error: no column `k`; available: pt_dt, k2, name   ← 左侧整行没了
+  # error: no column `k`; available: pt_dt, k2, name   <- the whole left row is gone
   ```
 
-  报告里这条"shapes every ported module"：`innerJoin`/`leftJoin`/`fullJoin`/
-  `semiJoin`/`antiJoin` 与集合运算都会中招。绕法是"把 query 作为参数传入"，
-  于是真实代码写成 `average_balances_of deposit.edw_..._balances (branch_organs d) (active_customers d)`
-  而不是 `average_balances_of d`。这是可复用性上的硬伤。
-- **定义内用了自己的参数、又经过 projection 后，参数不再可见**：
+  This item in the report "shapes every ported module": `innerJoin`/`leftJoin`/`fullJoin`/
+  `semiJoin`/`antiJoin` and the set operations all fall into it. The workaround is "pass the query in
+  as a parameter", so real code is written
+  `average_balances_of deposit.edw_..._balances (branch_organs d) (active_customers d)` instead of
+  `average_balances_of d`. This is a hard wound in reusability.
+- **When a definition uses its own parameter and then passes a projection, the parameter is no longer
+  visible**:
 
   ```cagara
   f = pd => a & where (.k == pd) & select { k2 = .k } & where (.k2 >= pd)
   # error: no column `k2`; available: k, status
   ```
 
-  绕法是把参数提前过滤、或重新从源表取。这同样限制"参数化定义"的写法。
+  The workaround is to filter ahead with the parameter, or to fetch from the source table again. This
+  likewise constrains how "parameterised definitions" can be written.
 
-这两条属于类型/解析层的实现缺陷（参数的类型绑定在声明行上，不随 stage
-行变化），不是"应不应该有"的设计问题。建议优先修：参数引入时应当是
-row-polymorphic/按当前位置实例化，而不是固定成声明时的行；否则"可复用
-stage"这个卖点会持续漏气。
+These two are implementation defects in the type/resolution layer (the parameter's type is bound at
+the declaration line and does not change with the stage lines), not a design question of "whether they
+should exist". Fix first: a parameter should be introduced row-polymorphically / instantiated at its
+current position, rather than fixed to the row at the declaration; otherwise the selling point of
+"reusable stages" will keep leaking.
 
-**类型语法/诊断**：
+**Type syntax/diagnostics**:
 
-- 打印出来的类型不可回写（`removeKey(k, r)` / `mapValue(a, ...)` 不在
-  签名语言里），`--types` 的行顺序与 SQL 列顺序不一致。
-- 诊断泄漏内部机制：`kind mismatch: cannot unify Type with Row`、
-  `type is too deeply nested to unify; a keyMap term may reduce in a cycle`
-  （合法程序也能触发，见报告例）、`symbol`/`valueLabel` 出现在用户签名里。
-  建议：错误信息只写用户语言（"join 谓词漏了一侧的 `.`"），内部类型名
-  只在 `--debug-types` 下出现。
-- 没有用户类型/别名/枚举：`status` 是裸 `string`，join 键都是 `int`，
-  拼错/传错列不会报错。建议按性价比加：行类型别名（`type Orders = {...}`）
-  → 枚举/域类型（`plan : enum`）→ decimal/interval。不要加泛型/type class。
+- the printed types cannot be written back (`removeKey(k, r)` / `mapValue(a, ...)` are not in the
+  signature language), and the line order of `--types` does not match the SQL column order.
+- diagnostics leak internal machinery: `kind mismatch: cannot unify Type with Row`,
+  `type is too deeply nested to unify; a keyMap term may reduce in a cycle` (which a legal program can
+  also trigger; see the report's example), `symbol`/`valueLabel` appearing in user signatures.
+  Suggest: error messages use only the user's language ("the join predicate is missing a `.` on one
+  side"), and internal type names appear only under `--debug-types`.
+- no user types/aliases/enums: `status` is a bare `string`, join keys are `int`, and a
+  misspelt/mispassed column does not error. Suggest adding, in cost-benefit order: row type aliases
+  (`type Orders = {...}`) → enum/domain types (`plan : enum`) → decimal/interval. Do not add
+  generics/type classes.
 
-### 3.3 表达力缺口：按"日常报表真正写不出来"排序
+### 3.3 Expressiveness gaps: ordered by "what everyday reports genuinely cannot write"
 
-先修正一个常见假设：**"相关子查询/EXISTS 写不出来"不成立**——
-`semiJoin`/`antiJoin` 已经生成相关 `NOT EXISTS`，`rowNumber + where` 能写
-top-N per group，`sumOver` 能写占比/累计。真正缺的是下面这些：
+First correct a common assumption: **"correlated subqueries/EXISTS cannot be written" does not
+hold** — `semiJoin`/`antiJoin` already generate correlated `NOT EXISTS`, `rowNumber + where` writes
+top-N per group, and `sumOver` writes shares/running totals. What is genuinely missing is the
+following:
 
-| 缺口 | 现状 | 建议（成本） |
+| gap | current state | suggestion (cost) |
 |---|---|---|
-| `HAVING` | 聚合后 `where` **100% 派生表**（`crates/cagara-sql/src/lower.rs:346` 有意为之）；只用于过滤的聚合列也被迫物化 | 加 `having` stage（显式、可读），并在 Rel→Rel pass 里折叠；与 `where` 的差异写清（S–M） |
-| 分页 | 见 P0-2 | 单一 `page`/`take&skip`（S） |
-| `GROUPING SETS`/`ROLLUP`/`CUBE` | 完全没有；报表常用的"小计/合计"写不出 | 加 `agg` 的 grouping-set 形式（L） |
-| `DISTINCT ON` / top-1 per group | 要两层 stage | 加 `distinctOn` 或 `take 1` per group 糖（M） |
-| 精确 decimal | `toDecimal 18 2` 只改 SQL CAST，语言类型仍是 `float`，还能与 double 混算 | 加 `decimal(precision, scale)` 标量类型；至少让 decimal 值不能静默参与 float 运算（M） |
-| 绑定参数 | 完全没有；真实工程用 `${user_input_date}$` 文本占位，靠宿主替换 | 加 `?`/`:name` 参数与 `--param name=value`，输出 `$1`/`?`；这同时解决注入与复用（M） |
-| 常用聚合/函数 | 无 `median`、`stddev`、`string_agg`、`array_agg`、`bool_and/or`、`split`、`regexp_*`、`json` 访问、`interval` | 按使用频率补 prelude；`sql` 模板目前只能做"整个定义体"，内联表达式需要额外签名，建议支持内联 `sql`（M） |
-| `FILTER (WHERE ...)` | 预置库用 `CASE` 模拟，结果正确但 SQL 冗长 | 有方言支持时生成真 `FILTER`（M，可选） |
-| 集合运算按名对齐 | 要求名字+顺序+类型完全一致；顺序不同只报"must have the same columns" | 名字相同、顺序不同时自动按名对齐；`unionByName` 显式版（S） |
-| 递归 CTE / LATERAL | 不支持（递归可用 200 层展开绕，且 200 层就撞 budget） | `PLAN.md` 已列；按需再评估（L） |
-| `NULLS FIRST` | 不支持，且排序键强制非空，`NULLS LAST` 路径实际空转（`docs/CORE.md` 的承诺用不上） | 允许 nullable 排序键 + 修饰符（S） |
+| `HAVING` | an `where` after an aggregate **100% becomes a derived table** (`crates/cagara-sql/src/lower.rs:346`, deliberately); aggregate columns used only for filtering are materialised too | add a `having` stage (explicit, readable) and fold it in a Rel→Rel pass; write down how it differs from `where` (S–M) |
+| pagination | see P0-2 | a single `page`/`take&skip` (S) |
+| `GROUPING SETS`/`ROLLUP`/`CUBE` | entirely absent; the "subtotal/total" that reports commonly use cannot be written | add the grouping-set form of `agg` (L) |
+| `DISTINCT ON` / top-1 per group | needs two layers of stages | add `distinctOn` or `take 1` per group sugar (M) |
+| exact decimal | `toDecimal 18 2` only changes the SQL CAST, the language type is still `float`, and it can still be mixed with doubles | add a `decimal(precision, scale)` scalar type; at minimum, stop decimal values silently taking part in float arithmetic (M) |
+| bound parameters | entirely absent; the real project uses the text placeholder `${user_input_date}$` and relies on the host to substitute | add `?`/`:name` parameters and `--param name=value`, emitting `$1`/`?`; this solves both injection and reuse (M) |
+| common aggregates/functions | no `median`, `stddev`, `string_agg`, `array_agg`, `bool_and/or`, `split`, `regexp_*`, `json` access, `interval` | add them to the prelude by frequency of use; `sql` templates can currently only be "a whole definition body", and an inline expression needs an extra signature, so suggest supporting inline `sql` (M) |
+| `FILTER (WHERE ...)` | the prelude simulates it with `CASE`; the result is right but the SQL is verbose | emit a real `FILTER` where the dialect supports it (M, optional) |
+| set operations align by name | requires names + order + types to be fully identical; a different order only reports "must have the same columns" | align by name automatically when the names match but the order differs; an explicit `unionByName` version (S) |
+| recursive CTE / LATERAL | unsupported (recursion can be worked around with 200 levels of unfolding, and 200 levels already hits the budget) | already listed in `PLAN.md`; re-evaluate as needed (L) |
+| `NULLS FIRST` | unsupported, and sort keys are forced non-null, so the `NULLS LAST` path is effectively idle (the promise in `docs/CORE.md` is unusable) | allow nullable sort keys + a modifier (S) |
 
-另外两点：
+Two more points:
 
-- **`--optimize` 近乎空转**：12 个探针里只有 `WHERE TRUE` 被删掉；而
-  `docs/LEARN.md:1939` 承诺 constant folding / boolean simplification /
-  pushdown；`engines.rs` 里 optimize 出现 0 次、LSP 不暴露该 flag。
-  建议：要么真正接入差分执行测试再宣传，要么先降级为 `--experimental-optimize`
-  并从 README/LEARN 的承诺里移除。**不要保留"两套可观察 SQL"却没有验证。**
-- **生成 SQL 的冗余形状**：集合运算多包一层 `SELECT ... FROM (...) t3`、
-  分支内保留不可观察的 `ORDER BY`、`limit + where` 重复 `ORDER BY`、
-  semi/anti join 左侧无条件派生。建议把"形状决策"从 `lower.rs` 抽成
-  独立的 `Rel -> Rel` pass（`docs/PLAN.md` 已经提过），`lower.rs` 只做机械
-  输出；这同时是 HAVING、CTE、派生表合并的统一入口。
+- **`--optimize` is nearly idle**: of 12 probes only `WHERE TRUE` was deleted; yet
+  `docs/LEARN.md:1939` promises constant folding / boolean simplification / pushdown; `engines.rs`
+  mentions optimize 0 times and the LSP does not expose the flag. Suggest: either really wire in
+  differential execution tests before advertising it, or downgrade it first to
+  `--experimental-optimize` and remove it from the promises in README/LEARN. **Do not keep "two
+  observable SQL outputs" without verification.**
+- **Redundant shapes in the generated SQL**: set operations wrap an extra
+  `SELECT ... FROM (...) t3`, branches keep an unobservable `ORDER BY`, `limit + where` repeats
+  `ORDER BY`, semi/anti joins derive the left side unconditionally. Suggest extracting "shape
+  decisions" out of `lower.rs` into an independent `Rel -> Rel` pass (`docs/PLAN.md` already mentions
+  it), leaving `lower.rs` to do mechanical output only; that is also the single entry point for
+  HAVING, CTEs and derived-table merging.
 
 ---
 
-## 4. 工具链与项目：从"编译器"补成"日常工具"
+## 4. Toolchain and project: completing "compiler" into "everyday tool"
 
-### 4.1 真实工程暴露的五件事
+### 4.1 The five things the real project exposes
 
-1. **表结构只能手写/外部生成**：`res/icmidle` 的 713 个模块、93,910 张表、
-   3,069,063 个列，是 `tools/convert_tables.py` 从 `tables.jsonl` 生成的；
-   Cagara 没有 catalog/连接/内省/`schema` 命令。生成器只保证"这次生成了"，
-   不保证"和真实库一致"；LSP 也无法从 catalog 补全表/列。
-2. **没有项目级入口**：`cagara proj` → `Is a directory (os error 21)`；
-   没有 `check`/`build`/目录递归/清单；库文件静默 exit 0，"检查通过"与
-   "什么都没做"不可区分；733 个文件只能 `xargs` 循环。
-3. **没有机器可读输出**：编译侧没有 `--json`，SQL 是唯一产物；诊断无
-   `code`/`related`/`fixes`；CI 只能抓 stdout 文本。
-4. **失败仍向 stdout 写 SQL**：main 好、helper 坏时 exit 1 但 stdout 已有
-   `-- main\nSELECT...`，`cagara x.cagara | sqlite3` 会执行半成品。
-5. **冷启动/缓存**：`cagara src/account_information.cagara` = 1.35 s /
-   236 MB；LSP `didOpen` → 首条诊断 = 1.37 s / 381 MB（依赖 9.4 MB 模块），
-   每次保存预览都重付这份成本；CLI 无持久缓存。
+1. **table schemas can only be hand-written/generated externally**: the 713 modules, 93,910 tables
+   and 3,069,063 columns of `res/icmidle` were generated by `tools/convert_tables.py` from
+   `tables.jsonl`; Cagara has no catalog/connection/introspection/`schema` command. The generator only
+   guarantees "it generated this time", not "it agrees with the real database"; the LSP likewise
+   cannot complete tables/columns from a catalog.
+2. **no project-level entry point**: `cagara proj` → `Is a directory (os error 21)`; no
+   `check`/`build`/directory recursion/manifest; a library file silently exits 0, so "check passed"
+   and "did nothing" are indistinguishable; 733 files can only be looped over with `xargs`.
+3. **no machine-readable output**: no `--json` on the compile side; SQL is the only product;
+   diagnostics have no `code`/`related`/`fixes`; CI can only scrape stdout text.
+4. **a failure still writes SQL to stdout**: when main is fine and a helper is broken, the exit is 1
+   but stdout already holds `-- main\nSELECT...`, so `cagara x.cagara | sqlite3` executes half a
+   product.
+5. **cold start/cache**: `cagara src/account_information.cagara` = 1.35 s / 236 MB; LSP `didOpen` →
+   first diagnostic = 1.37 s / 381 MB (depending on the 9.4 MB module), and every save-preview pays
+   that cost again; the CLI has no persistent cache.
 
-### 4.2 建议（按收益/成本排序）
+### 4.2 Proposals (ordered by benefit/cost)
 
-| 建议 | 具体动作 | 成本 |
+| proposal | concrete action | cost |
 |---|---|---|
-| `cagara.toml` + 项目命令 | `paths = ["src/**/*.cagara"]`、`library = ["lib"]`、`dialect`、`fmt.width`；`cagara check [dir]` 递归、按文件汇总、`--json`、`--fail-on-warn`；退出码区分 1 程序错误 / 2 用法 / 3 编译器内部 | M |
-| schema 管线 | `cagara schema --ddl schema.sql` / `--dsn postgres://…` → 生成或更新 schema 模块；`cagara check --schema schema.sql` 校验声明漂移；生成文件带 `#! generated` 标记；LSP 从 schema 模块补全表/列 | M–L |
-| `cagara run` | 先接 DuckDB/SQLite（已经是测试依赖），`--limit`、`--json`、`--param`、`--explain`；让"改—看 SQL—看结果"闭环 | M |
-| 多输出 | `--all`、`--out-dir`、或 manifest 的 `outputs`；现在一个文件只能 print 一个 `main` | S |
-| 失败不留半成品 | 编译成功后才写 stdout；或 `--output` 原子写 | S |
-| `--json` 编译输出 | `{ sql, types, diagnostics: [{code, range, message, fixes}], dialect, deps }`；`doc --json` 已有，保持一致 | S–M |
-| LSP | 发布可达闭包诊断；code action（`coalesce`/`whereTrue`/`isNotNull`/`*Maybe`/`rename`/`prefix`）；import 行 go-to-def；`didChangeConfiguration` 读 dialect/width；缓存/后台索引；SQL 预览统一用项目 dialect | M |
-| fmt 工程化 | 仓库自己的 `.cagara` 有 5 个过不了 `cagara fmt --check`（`corpus/{joins,stages,windows,rows,aggregates}.cagara`），CI 只跑 `cargo fmt`；加 `fmt --diff`、`--check` 进 CI、`cagara.toml` 的 width/indent | S |
-| 缓存 | CLI 端持久化 `(mtime,len)` 解析/检查缓存或常驻 daemon；LSP 已有增量，但冷启动仍全量；至少让一次编译在 100 ms 级 | M–L |
-| doc | `--check` 恒 exit 0，不能做门禁；加 `--fail-on-warn`/覆盖率；跟随 import；`doc -` 的标题与 `<stdin>` 统一 | S |
+| `cagara.toml` + project commands | `paths = ["src/**/*.cagara"]`, `library = ["lib"]`, `dialect`, `fmt.width`; `cagara check [dir]` recurses, summarises per file, `--json`, `--fail-on-warn`; exit codes distinguish 1 program error / 2 usage / 3 compiler internal | M |
+| schema pipeline | `cagara schema --ddl schema.sql` / `--dsn postgres://…` → generate or update a schema module; `cagara check --schema schema.sql` validates declaration drift; generated files carry a `#! generated` marker; the LSP completes tables/columns from the schema module | M–L |
+| `cagara run` | wire up DuckDB/SQLite first (already test dependencies), `--limit`, `--json`, `--param`, `--explain`; close the "edit — see SQL — see result" loop | M |
+| multiple outputs | `--all`, `--out-dir`, or the manifest's `outputs`; today one file can print only one `main` | S |
+| no half-products on failure | write stdout only after compilation succeeds; or atomic writes through `--output` | S |
+| `--json` compile output | `{ sql, types, diagnostics: [{code, range, message, fixes}], dialect, deps }`; `doc --json` already exists, keep them consistent | S–M |
+| LSP | publish reachable-closure diagnostics; code actions (`coalesce`/`whereTrue`/`isNotNull`/`*Maybe`/`rename`/`prefix`); go-to-def on import lines; `didChangeConfiguration` reads dialect/width; cache/background indexing; SQL preview uses the project dialect throughout | M |
+| fmt engineering | the repository's own `.cagara` files have 5 that fail `cagara fmt --check` (`corpus/{joins,stages,windows,rows,aggregates}.cagara`), and CI runs only `cargo fmt`; add `fmt --diff`, put `--check` into CI, and `cagara.toml` width/indent | S |
+| cache | persist a `(mtime,len)` parse/check cache on the CLI side, or a resident daemon; the LSP already has incrementality, but cold start is still full; at least get one compile into the 100 ms range | M–L |
+| doc | `--check` always exits 0, so it cannot be a gate; add `--fail-on-warn`/coverage; follow imports; unify the title of `doc -` with `<stdin>` | S |
 
-### 4.3 编辑器能力水位
+### 4.3 Editor capability level
 
-现有：hover（含跨模块字段注释）、go-to-definition、find-references、
-document symbols、formatting、completion（含 `.`/`.<`/`.>`）、`##` 文档。
-缺少（对日常影响大的）：**quick fix / code action**（诊断已经知道修法，
-却没有一键应用）、rename（列/定义）、signature help、inlay hints、workspace
-symbol、range formatting、配置项。编辑器是这个语言最自然的入口，建议把
-"诊断 → code action"作为下一个 LSP 里程碑；它能直接消灭 coalesce 税、
-`.<`/`.>` 漏写、`<>` 误用等高频错误。
-
----
-
-## 5. 架构、文档与测试（不是重写，是收口）
-
-- **分层是对的，不要拆 crate**：6 crate / 38k LOC 对一个 0.3.2 的编译器
-  是合理规模。真正要动的三处：
-  1. `crates/cagara-sql` 的 API 只有 `compile() -> Result<String, String>`；
-     方言等级、优化开关、错误类别（程序错误 vs 编译器能力缺口）无处表达。
-     建议返回结构化 `BackendError { kind, origin }`，把 HIR 的
-     `Fault::{Program, Compiler}` 延续到 SQL 层；`MySQL fullJoin`、16 层
-     深度这类"能力缺口"应有独立文案与源位置，而不是混在 `error in 'x'`。
-  2. `lower.rs` 混合"形状决策 + SQL 输出"；抽一个 `Rel -> Rel` 的 shape pass
-     （计划里已有）。附带修：`normalize/budget.rs:59` 的
-     `if self.depth >= MAX_DEPTH` 与文案 "more than 200" 差一（实测 199 通过、
-     200 失败）；200 层无环别名链还会报 "internal error … recursion"，
-     并产生 31 条级联诊断。根因聚合 + off-by-one 一起修。
-  3. `check/infer.rs` 2,918 行、`check/tests.rs` 3,195 行，建议按
-     "签名/实例化/重载/行约束"拆文件；`count_rel` 对每个 Rel 做线性扫描 +
-     深比较 + clone 的最坏 O(N²)，大查询可换 interning/指纹桶。
-- **文档重复已经在产生漂移**：README + `CAGARA.md`(1,768) + `LEARN.md`(2,135)
-  + `CORE.md` + `NULLABILITY.md` + `ROW-TYPES.md` + `ARCHITECTURE.md` ≈ 6,700 行，
-  讲同一批事实。已经出现三处不一致：`lpad` 参数序、`limit/offset` 示例、
-  `&^` 历史误写。建议：
-  1. `prelude.cagara` 的 `##` 是唯一函数文档源，用现有 `cagara doc --prelude`
-     生成"函数参考"章节，不再手抄。
-  2. `LEARN.md` 只留"人的教程"，`CAGARA.md` 只留"给 agent 的契约与示例"，
-     两者引用同一份 generated reference；契约里的每一条都对应一个可执行测试。
-  3. 给诊断加稳定 `code`（如 `CG0101 no-column`），文档/测试/LSP 共用。
-- **测试**：`cargo test --workspace` 全绿是好的，但语料只有 8 个 corpus 文件 + 4 个 examples，
-  相对语言表面积偏小；live-engine 只覆盖 SQLite/DuckDB，`--optimize` 0 覆盖。
-  建议：把 `res/icmidle/src` 的报表（匿名化）纳入 corpus；每个方言声称至少
-  一条 engine 测试；`fmt --check` 与 `doc --check` 进 CI；为 prelude 的
-  `sql` 模板加"文档示例 → 生成 SQL"对照测试。
-- **版本/稳定性**：0.3.2 pre-1.0 是改语言的最好窗口。建议明确一条
-  "breaking 政策 + 弃用期"（例如：minor 标 deprecated、下一个 minor 移除），
-  用 `fmt --canonical` 提供自动迁移；否则符号简写这类设计债会永久固化。
+Present: hover (including cross-module field comments), go-to-definition, find-references,
+document symbols, formatting, completion (including `.`/`.<`/`.>`), `##` documentation.
+Missing (with a large daily impact): **quick fix / code action** (diagnostics already know the fix,
+but there is no one-click application), rename (columns/definitions), signature help, inlay hints,
+workspace symbol, range formatting, configuration options. The editor is this language's most natural
+entry point; suggest making "diagnostic → code action" the next LSP milestone; it can directly kill
+the coalesce tax, missing `.<`/`.>`, `<>` misuse and other high-frequency errors.
 
 ---
 
-## 6. 路线图（按风险/收益排序）
+## 5. Architecture, documentation and tests (not a rewrite, a closing of the ranks)
 
-### 阶段 A：0.3.x，"先把错数堵住"（1–2 周，低风险）
-
-- join 同名列 → 编译错误（P0-1 短期）
-- 修 `limit/offset` 文档 + 加诊断；文档示例同步修（P0-2）
-- nullable join 键允许 SQL 语义（P0-3）
-- 未知类型名 → 报错 + did-you-mean（P0-4）
-- `/`/`%` → `maybe` + 引擎测试（P0-5）
-- LSP 发布可达闭包诊断（P0-6）
-- 方言分级警告（P0-7）
-- `lpad`/`rpad` 文档-实现对齐（P0-8）
-- CLI：失败不写 stdout、`--json`、`check <dir>` 最小版
-- 仓库自己的 `.cagara` 过 `fmt --check`，CI 加 `fmt/doc` 门禁
-- 文档：修 P0 示例、补 `<>`/`case`/`.<` 的醒目警告
-
-### 阶段 B：0.4，"语言收紧 + 表达力"（1–2 个月，有破坏性）
-
-- 具名 stage 为唯一写法，符号简写 deprecated + `fmt --canonical`
-- `select`/`update` → `project`/`extend`（或保留 `select` + `derive`），
-  加 `rename`；`<>` 改拼接符号；`case` 语法收紧
-- `having` stage + Rel→Rel shape pass（顺带 HAVING、派生表合并、CTE）
-- 单一分页 stage；`NULLS FIRST/LAST` + nullable 排序键
-- `ifThenElse` 分支 maybe 合并；流敏感收窄；`sum` 非空重载；
-  参数化查询两个组合 bug
-- `decimal` 标量 + 绑定参数 + `dateTrunc`/日期字面量
-- 集合运算按名对齐；`GROUPING SETS` 视需求
-
-### 阶段 C：0.5，"产品化"（2–3 个月）
-
-- `cagara.toml` + `cagara schema`（DDL/DSN）+ `check --schema`
-- `cagara run`（DuckDB/SQLite 先行）+ `--param` + `--explain`
-- LSP code actions / import 跳转 / 配置 / 缓存
-- CAGARA/LEARN 文档去重，reference 由 prelude 生成
-- 方言验证矩阵 + CI 容器；删除/实现 `--optimize`
-
-> 现实一点：A 是必须做的；B 里"符号简写 + join 模型"二选一先做（两者都改
-> 会让旧代码全碎）；C 的第一项（schema + 项目命令）是日常收益最大的。
-
----
-
-## 7. 如果只能做五件事
-
-1. **把静默错误变成编译错误**：join 同名列、`limit` 后的 `offset`、未知
-   类型名、nullable join 键、除法/溢出、LSP 闭包诊断。这六项都不需要
-   大重构，却能直接减少"数错了"的概率。
-2. **砍掉第二套写法**：只留具名 stage，符号简写标 deprecated；`fmt` 负责
-   迁移。同步修掉 `select`/`update`/`<>` 的 SQL 直觉冲突。
-3. **补 SQL 形状**：`having`、单一分页 stage、nullable 排序键 +
-   `NULLS FIRST`、集合运算按名对齐。让"日常报表"写出来直接是目标 SQL 形状。
-4. **schema 从数据库/DDL 生成并校验**（`cagara schema` + `check --schema`）：
-   这是真实工程里最大的摩擦，比任何语法糖都值钱；保持显式行类型作为
-   "冻结模型"，不要取消。
-5. **补工具回路**：`cagara check <dir> --json`、`cagara run`（DuckDB/SQLite）、
-   LSP quick fix + 缓存。让"改—编译—看 SQL—看结果"从 1.35 s 降到可交互。
-
-第 0 件事：**先决定 Cagara 的首要用户是谁**——写报表的分析师、生成代码的
-agent、还是某个语义层的 typed IR？现在的很多毛边（符号简写、`CAGARA.md`
-的语气、错误信息的两套受众、`main`/`--only`）都来自这个决定没有落地。
-这个决定会直接决定上面哪些"建议"该做、哪些该删。
+- **the layering is right; do not split crates**: 6 crates / 38k LOC is a reasonable size for a 0.3.2
+  compiler. Three places genuinely need work:
+  1. `crates/cagara-sql`'s API is only `compile() -> Result<String, String>`; dialect grade,
+     optimisation switches and error classes (program error vs compiler capability gap) have nowhere
+     to be expressed. Suggest returning a structured `BackendError { kind, origin }`, carrying HIR's
+     `Fault::{Program, Compiler}` through to the SQL layer; "capability gaps" such as
+     `MySQL fullJoin` and 16 levels of depth deserve their own wording and source location instead of
+     being mixed into `error in 'x'`.
+  2. `lower.rs` mixes "shape decisions + SQL output"; extract a `Rel -> Rel` shape pass (already in
+     the plan). Fix along the way: `normalize/budget.rs:59`'s `if self.depth >= MAX_DEPTH` is off by
+     one against the message "more than 200" (measured 199 passes, 200 fails); a 200-level acyclic
+     alias chain also reports "internal error … recursion" and produces 31 cascading diagnostics. Fix
+     root-cause aggregation + the off-by-one together.
+  3. `check/infer.rs` is 2,918 lines and `check/tests.rs` 3,195 lines; suggest splitting by
+     "signature/instantiation/overload/row constraint"; `count_rel` does a linear scan + deep
+     comparison + clone per Rel, worst-case O(N²); large queries could switch to
+     interning/fingerprint buckets.
+- **the documentation duplication is already producing drift**: README + `CAGARA.md`(1,768) +
+  `LEARN.md`(2,135) + `CORE.md` + `NULLABILITY.md` + `ROW-TYPES.md` + `ARCHITECTURE.md` ≈ 6,700 lines,
+  telling the same set of facts. Three inconsistencies have already appeared: the `lpad` argument
+  order, the `limit/offset` example, the historical `&^` mis-write. Suggest:
+  1. the `##` in `prelude.cagara` is the only function-documentation source; use the existing
+     `cagara doc --prelude` to generate the "function reference" section instead of hand-copying it.
+     [Superseded: the prelude is now split into `prelude/core.cagara` and `prelude/std.cagara`, with
+     the SQL vocabulary in `std.cagara`. See `docs/LEARN.md`, "The prelude at a glance".]
+  2. `LEARN.md` keeps only "the human tutorial" and `CAGARA.md` only "the contract and examples for
+     agents"; both reference the same generated reference; every clause in the contract corresponds
+     to an executable test.
+  3. give diagnostics a stable `code` (e.g. `CG0101 no-column`) shared by documentation/tests/LSP.
+- **tests**: `cargo test --workspace` being fully green is good, but the corpus is only 8 corpus files
+  + 4 examples, small relative to the language surface; live-engine covers only SQLite/DuckDB, and
+  `--optimize` has 0 coverage. Suggest: bring `res/icmidle/src`'s reports (anonymised) into the
+  corpus; claim at least one engine test per dialect; put `fmt --check` and `doc --check` into CI; add
+  "documentation example → generated SQL" comparison tests for the prelude's `sql` templates.
+- **version/stability**: 0.3.2 pre-1.0 is the best window to change the language. Suggest stating a
+  "breaking policy + deprecation period" (e.g. mark deprecated in a minor, remove in the next minor),
+  with `fmt --canonical` providing automatic migration; otherwise design debt such as symbolic
+  shorthands will be frozen forever.
 
 ---
 
-## 8. 需要作者拍板的问题
+## 6. Roadmap (ordered by risk/benefit)
 
-1. **受众**：daily 用户是数据同学，还是 LLM/代码生成器，还是"人 + agent 都要"？
-   若是分析师，符号简写/Haskell 表面要大幅收敛；若是 IR/agent，应该把
-   `CAGARA.md` 变成机器可读的 grammar + 紧凑参考，而不是 1,768 行散文。
-2. **兼容性**：0.4 能不能破坏旧代码？如果能，符号简写/`select`/`update`/`<>`
-   应该现在改；如果不能，就永远不要做"第二套写法"，只做加法。
-3. **方言野心**：只保证 SQLite/DuckDB/Postgres（verified），还是"sqlglot 能
-   生成就算支持"？前者需要删方言/加 warning，后者需要把承诺写清楚。
-4. **schema 事实源**：继续"生成脚本 + 手写签名"，还是把 schema 变成 Cagara
-   自己的产物（`schema.cagara` 由工具生成、CI 校验）？
-5. **执行**：要不要 `cagara run`？不执行的话，类型系统对 SQL 语义的承诺
-   （除零、溢出、decimal、方言）永远只能靠文档和引擎测试守。
+### Phase A: 0.3.x, "plug the wrong numbers first" (1–2 weeks, low risk)
+
+- same-named join columns → compile error (P0-1 short term)
+- fix the `limit/offset` documentation + add a diagnostic; fix the documentation examples too (P0-2)
+- allow SQL semantics for nullable join keys (P0-3)
+- unknown type names → error + did-you-mean (P0-4)
+- `/`/`%` → `maybe` + engine tests (P0-5)
+- the LSP publishes reachable-closure diagnostics (P0-6)
+- dialect grading warnings (P0-7)
+- align `lpad`/`rpad` documentation and implementation (P0-8)
+- CLI: no stdout on failure, `--json`, a minimal `check <dir>`
+- the repository's own `.cagara` files pass `fmt --check`, and CI gains `fmt/doc` gates
+- documentation: fix the P0 examples, add conspicuous warnings for `<>`/`case`/`.<`
+
+### Phase B: 0.4, "tighten the language + expressiveness" (1–2 months, breaking)
+
+- named stages as the only spelling; symbolic shorthands deprecated + `fmt --canonical`
+- `select`/`update` → `project`/`extend` (or keep `select` + `derive`), add `rename`; change `<>` to
+  a concatenation operator; tighten `case` syntax
+- `having` stage + a Rel→Rel shape pass (bringing HAVING, derived-table merging, CTEs)
+- a single pagination stage; `NULLS FIRST/LAST` + nullable sort keys
+- `ifThenElse` branch maybe merging; flow-sensitive narrowing; non-null `sum` overload; the two
+  parameterised-query composition bugs
+- `decimal` scalar + bound parameters + `dateTrunc`/date literals
+- set operations align by name; `GROUPING SETS` as needed
+
+### Phase C: 0.5, "productisation" (2–3 months)
+
+- `cagara.toml` + `cagara schema` (DDL/DSN) + `check --schema`
+- `cagara run` (DuckDB/SQLite first) + `--param` + `--explain`
+- LSP code actions / import navigation / configuration / caching
+- deduplicate the CAGARA/LEARN documentation, with the reference generated from the prelude
+- a dialect verification matrix + CI containers; delete or implement `--optimize`
+
+> Realistically: A is mandatory; in B, do "symbolic shorthands + join model" one at a time (changing
+> both would shatter all old code); the first item of C (schema + project commands) is the biggest
+> daily win.
 
 ---
 
-## 附录 A：关键证据位置
+## 7. If only five things can be done
 
-| 主题 | 位置 |
+1. **Turn silent errors into compile errors**: same-named join columns, `offset` after `limit`,
+   unknown type names, nullable join keys, division/overflow, LSP closure diagnostics. None of these
+   six needs a big refactor, yet each directly reduces the probability of "the numbers are wrong".
+2. **Cut the second spelling**: keep only the named stages, mark the symbolic shorthands deprecated,
+   and let `fmt` migrate them. Fix the SQL-intuition conflicts of `select`/`update`/`<>` at the same
+   time.
+3. **Fill in SQL shapes**: `having`, a single pagination stage, nullable sort keys + `NULLS FIRST`,
+   set operations aligned by name. Make "an everyday report" come out directly in the target SQL
+   shape.
+4. **Generate and validate the schema from the database/DDL** (`cagara schema` + `check --schema`):
+   this is the biggest friction in the real project, worth more than any syntactic sugar; keep the
+   explicit row type as the "frozen model", do not remove it.
+5. **Complete the tool loop**: `cagara check <dir> --json`, `cagara run` (DuckDB/SQLite), LSP quick
+   fix + caching. Get "edit — compile — see SQL — see result" from 1.35 s down to interactive.
+
+Item 0: **first decide who Cagara's primary user is** — the analyst writing reports, the agent
+generating code, or a typed IR for some semantic layer? Many of the current rough edges (symbolic
+shorthands, the tone of `CAGARA.md`, two audiences for error messages, `main`/`--only`) all come from
+this decision not having landed. That decision will directly determine which of the "proposals" above
+should be done and which should be deleted.
+
+---
+
+## 8. Questions the author needs to settle
+
+1. **Audience**: are daily users data people, or LLMs/code generators, or "both humans and agents"?
+   If analysts, the symbolic shorthands/Haskell surface should be sharply reduced; if an IR/agent,
+   `CAGARA.md` should become a machine-readable grammar + compact reference rather than 1,768 lines of
+   prose.
+2. **Compatibility**: can 0.4 break old code? If yes, the symbolic shorthands/`select`/`update`/`<>`
+   should change now; if no, never build a "second spelling" again — only add.
+3. **Dialect ambition**: guarantee only SQLite/DuckDB/Postgres (verified), or "supported if sqlglot
+   can generate it"? The former requires deleting dialects/adding warnings; the latter requires
+   stating the promise clearly.
+4. **The source of schema truth**: keep "generation script + hand-written signatures", or make the
+   schema a Cagara product of its own (`schema.cagara` generated by a tool, validated in CI)?
+5. **Execution**: do you want `cagara run`? Without execution, the type system's promise about SQL
+   semantics (division by zero, overflow, decimal, dialects) can only ever be held up by
+   documentation and engine tests.
+
+---
+
+## Appendix A: where the key evidence is
+
+| topic | location |
 |---|---|
-| 架构与不变量 | `docs/ARCHITECTURE.md`、`docs/CORE.md` |
-| 当前边界/延后项 | `docs/PLAN.md`、`CAGARA.md` §9.1 |
-| 可空性规则 | `docs/NULLABILITY.md`、`docs/CORE.md` §4 |
-| 行类型 | `docs/ROW-TYPES.md` |
-| 方言分层 | `docs/SQL-DIALECTS.md` |
-| 性能/增量设计 | `docs/PERFORMANCE.md` |
-| 算符与简写表 | `crates/cagara-syntax/src/ops.rs:84-127` |
-| join 输出"左胜" | `docs/LEARN.md` §9、`docs/CORE.md` §4 |
-| HAVING 有意不做 | `crates/cagara-sql/src/lower.rs:346`、`docs/PLAN.md` |
-| 未知类型名 → 自由变量 | `crates/cagara-hir/src/check/infer.rs:638,886` |
-| 深度 off-by-one | `crates/cagara-hir/src/normalize/budget.rs:59` |
-| LSP 只发 root | `crates/cagara-lsp/src/analysis.rs:30` |
-| `lpad` 文档/模板 | `prelude.cagara:629`、`docs/LEARN.md:1451`、`CAGARA.md:1110` |
-| 分页错误示例 | `docs/LEARN.md:696`、`CAGARA.md` §5.5 |
-| optimize 承诺 | `docs/LEARN.md:1939` |
-| `NULLS LAST` 空转 | `docs/CORE.md` §4、"NULLs sort last" 段 |
-| 真实工程 | `res/icmidle`（733 文件、713 模块、93,910 表、3,069,063 列） |
-| 作者自记 bug | `res/icmidle/CAGARA-BUGS.md`（其中 dayOfWeek 一条经复核不成立） |
-| 并行评审原文 | `.cagara-review/01..05*.md`（3,169 行） |
+| architecture and invariants | `docs/ARCHITECTURE.md`, `docs/CORE.md` |
+| current boundaries/deferred items | `docs/PLAN.md`, `CAGARA.md` §9.1 |
+| nullability rules | `docs/NULLABILITY.md`, `docs/CORE.md` §4 |
+| row types | `docs/ROW-TYPES.md` |
+| dialect layering | `docs/SQL-DIALECTS.md` |
+| performance/incremental design | `docs/PERFORMANCE.md` |
+| operator and shorthand table | `crates/cagara-syntax/src/ops.rs:84-127` |
+| join output "keeps the left" | `docs/LEARN.md` §9, `docs/CORE.md` §4 |
+| HAVING deliberately not done | `crates/cagara-sql/src/lower.rs:346`, `docs/PLAN.md` |
+| unknown type name → free variable | `crates/cagara-hir/src/check/infer.rs:638,886` |
+| depth off-by-one | `crates/cagara-hir/src/normalize/budget.rs:59` |
+| LSP publishes the root only | `crates/cagara-lsp/src/analysis.rs:30` |
+| `lpad` documentation/template | `prelude.cagara:629`, `docs/LEARN.md:1451`, `CAGARA.md:1110` (now `prelude/std.cagara`) |
+| wrong pagination example | `docs/LEARN.md:696`, `CAGARA.md` §5.5 |
+| optimize promise | `docs/LEARN.md:1939` |
+| `NULLS LAST` idle | `docs/CORE.md` §4, the "NULLs sort last" paragraph |
+| the real project | `res/icmidle` (733 files, 713 modules, 93,910 tables, 3,069,063 columns) |
+| the author's own bugs | `res/icmidle/CAGARA-BUGS.md` (of which the dayOfWeek item does not hold after review) |
+| the raw parallel review | `.cagara-review/01..05*.md` (3,169 lines) |
 
-## 附录 B：一键复现
+## Appendix B: reproduce with one command
 
 ```sh
 C=/home/sosoy/Documents/code/icmidle/res/cagara-lang/target/release/cagara
 S=/home/sosoy/Documents/code/icmidle/.cagara-review
 
-# join 同名列静默丢弃
+# a same-named join column is silently dropped
 $C $S/scratch-surface/t02_shadow_wrong.cagara --types
 
-# 分页恒空（文档示例）
+# pagination is always empty (the documentation example)
 $C $S/scratch-lead/page.cagara
 
-# nullable join 键：报错与错误绕法
+# nullable join key: the error and the wrong workaround
 $C $S/scratch-lead/bugK.cagara
 $C $S/scratch-lead/bugK2.cagara
 
-# 未知类型名
+# unknown type name
 $C $S/scratch-types/01-typo.cagara --types
 
-# 除法/溢出（SQLite）
+# division/overflow (SQLite)
 $C $S/scratch-lead/intdiv.cagara | sed 's/analytics.invoices/main.t/' > /tmp/d.sql
 sqlite3 :memory: 'SELECT 7/0, 7%0, 9223372036854775807 + 1;'
 
-# 方言虚假覆盖
+# fake dialect coverage
 $C $S/scratch-lead/dial.cagara --dialect oracle
 $C $S/scratch-lead/page2.cagara --dialect hive
 
-# lpad 文档 vs 实现
+# lpad documentation vs implementation
 $C $S/scratch-lead/bugG2.cagara
 
-# case 条件贪婪
+# a `case` condition is greedy
 $C $S/scratch-lead/bugE.cagara
 
-# 参数化查询丢列
+# a parameterised query loses a column
 $C $S/scratch-lead/bugC.cagara
 $C $S/scratch-lead/bugD.cagara
 
-# 聚合后过滤的 SQL 形状
+# the SQL shape of filtering after an aggregate
 $C $S/scratch-lead/try4.cagara
 
-# 全仓测试
+# the whole-workspace test suite
 cd res/cagara-lang && cargo test --workspace
 ```

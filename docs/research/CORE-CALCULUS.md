@@ -1,27 +1,35 @@
-# SQL-λ：Cagara 核心演算规格（草案 v0.1）
+# SQL-λ: The Core Calculus of Cagara (Draft v0.1)
 
-> 这是"大方面"研究的第一步：**只定义核心演算**，不写实现、不做形式化证明。
-> 目标是把语义分层、类型结构、表示方式、舞台边界、等价性这几件事一次性钉住。
+> This is the first step of the "big picture" research: **the core calculus only** — no
+> implementation and no formal proofs.
+> The goal is to pin down the layering of semantics, the structure of types, the
+> representation, the stage boundary and equivalence, all in one pass.
 >
-> 范围：静态片段 `SPJ + UNION ALL/UNION/DISTINCT + GROUP BY/聚合/HAVING +
-> ORDER BY/LIMIT/OFFSET`，以及为此服务的行类型、phase、Maybe、参数、方言约束。
-> 窗口/外连接/递归等作为**扩展**列出，不塞进核心。
+> Scope: the static fragment `SPJ + UNION ALL/UNION/DISTINCT + GROUP BY/aggregates/HAVING +
+> ORDER BY/LIMIT/OFFSET`, plus the row types, phases, Maybe, parameters and dialect
+> constraints that serve it.
+> Windows, outer joins and recursion are listed as **extensions** and are not folded into the
+> core.
 
 ---
 
-## 0. 设计原则
+## 0. Design principles
 
-1. **SQL 是解释器，不是语法模板。** 核心 term 有自己的语义；SQL 是其中一个后端。
-2. **四层不可合并**：关系（bag/semiring）、折叠（monoid）、呈现（order/comonad）、
-   值（option）。跨层必须换类型。
-3. **静态形状**：查询的结构不能依赖行数据；`do`/initial algebra 记录结构，
-   归一化负责生成一条 SQL 或拒绝。
-4. **类型即边界**：行、phase、参数、方言、精度、非空/非零都进类型；
-   没有运行期"缺列/嵌套/丢失参数/未验证方言"。
-5. **无糖**：核心只有 `pure`/`>>=`/`>>>`/`map`/`filter`/`unionAll`/`distinct`/
-   `groupBy`/`fold1`/`orderBy`/`page`/`field`/records/`if`/`let`；
-   不设 `summarize`/`window`/`select`/`update`/符号简写。
-6. **total**：无 `undefined`/异常/静默溢出；偏函数返回 `Maybe`/`NonEmpty`。
+1. **SQL is an interpreter, not a syntax template.** The core term has its own semantics; SQL
+   is one of its backends.
+2. **The four layers cannot be merged**: relation (bag/semiring), fold (monoid), presentation
+   (order/comonad), value (option). Crossing a layer must change the type.
+3. **Static shape**: the structure of a query must not depend on row data; `do`/the initial
+   algebra records the structure, and normalisation is responsible for producing one SQL
+   statement or rejecting the query.
+4. **Types are the boundary**: rows, phases, parameters, dialects, precision, non-null and
+   non-zero all enter the types; there is no run-time "missing column / nesting / lost
+   parameter / unverified dialect".
+5. **No sugar**: the core has only `pure`/`>>=`/`>>>`/`map`/`filter`/`unionAll`/`distinct`/
+   `groupBy`/`fold1`/`orderBy`/`page`/`field`/records/`if`/`let`;
+   there is no `summarize`/`window`/`select`/`update` and no symbolic shorthand.
+6. **total**: no `undefined`/exceptions/silent overflow; partial functions return
+   `Maybe`/`NonEmpty`.
 
 ---
 
@@ -31,10 +39,11 @@
 K ::= Type | Row | Phase | Card | Dialect | Weight
 ```
 
-- `Phase`：`Row | Agg | Win`；
-- `Card`：`One | Many`（可选扩展；本文核心先用 `Rel`，cardinality 作为扩展）；
-- `Weight`：`Bag | Bool | Prov`（可选；核心先用 bag）；
-- `Dialect`：目标方言（后端约束，不在核心语义里）。
+- `Phase`: `Row | Agg | Win`;
+- `Card`: `One | Many` (an optional extension; the core of this document uses `Rel` first and
+  treats cardinality as an extension);
+- `Weight`: `Bag | Bool | Prov` (optional; the core uses bags first);
+- `Dialect`: the target dialect (a backend constraint, not part of the core semantics).
 
 ---
 
@@ -57,30 +66,33 @@ Rows:
   r, s ::= { l : A, ... } | r1 ∪ r2 | r \ l | ρ
 ```
 
-派生：
+Derived:
 
 ```text
-Rel r       = Query () r              -- 闭合关系（bag of r）
-Expr r A    = Expr Row r A            -- 行阶段表达式
--- Group r 是内部非空 bag；查询输出行写成 (k, Group r)
+Rel r       = Query () r              -- closed relation (bag of r)
+Expr r A    = Expr Row r A            -- row-phase expression
+-- Group r is the group's own non-empty bag; query output rows are written (k, Group r)
 ```
 
-- `Expr g r A`：行环境 `r` 上的表达式，phase `g`；
-- `Query r s`：从输入行 `r` 到输出行 `s` 的**索引关系**；
-- `Group r`：**非空** bag of `r`（组的内部）；
-- `Ordered r`：有序呈现（排序见证）；
-- `Param A`：宿主/编译期参数；
-- `Code (Expr ...)`：quoted expression（参数/反引用）。
+- `Expr g r A`: an expression over the row environment `r`, at phase `g`;
+- `Query r s`: the **indexed relation** from input rows `r` to output rows `s`;
+  [Superseded: `Query` is not an indexed monad and `&` is not its bind; `&` is plain
+  function application (`x & f = f x`), and pipelines compose because a stage's output
+  schema matches the next stage's input schema. See EFFECT-SYSTEM.md §4.6.]
+- `Group r`: a **non-empty** bag of `r` (the interior of a group);
+- `Ordered r`: ordered presentation (a sorting witness);
+- `Param A`: a host/compile-time parameter;
+- `Code (Expr ...)`: a quoted expression (parameters/anti-quotation).
 
 ---
 
 ## 3. Terms
 
-### 3.1 关系层
+### 3.1 The relation layer
 
 ```text
 q ::= table T                       -- Table r -> Query () r
-    | pure                         -- Query r r（恒等关系）
+    | pure                         -- Query r r (identity relation)
     | q >>= k                      -- Query r s -> (s -> Query s t) -> Query r t
     | q1 >>> q2                    -- Query r s -> Query s t -> Query r t（Category）
     | map e                        -- Expr Row r s -> Query r s
@@ -91,68 +103,69 @@ q ::= table T                       -- Table r -> Query () r
     | fold1 f                      -- Fold1 r m -> Query r (k, Group r) -> Query r (k, m)
     | orderBy keys                 -- [Expr Row r key] -> Query () r -> Ordered r
     | page skip take               -- Nat -> Nat -> Ordered r -> Ordered r
-    | window spec                  -- 扩展：WinSpec -> Query r r -> Query r (r, w)
+    | window spec                  -- extension: WinSpec -> Query r r -> Query r (r, w)
 ```
 
-### 3.2 折叠层
+### 3.2 The fold layer
 
 ```text
-Fold1 r m ::= 对非空 bag r 做 foldMap1 的聚合值
+Fold1 r m ::= the aggregate a foldMap1 over a non-empty bag r produces
 sum, count, avg, min, max, countDistinct, sumIf, countIf, ...
 ```
 
-- `Fold1 r m` 是**第一类值**（不是语法）；
-- `fold1 f g` 对每个非空组做 `f`；
-- `Group r` 非空，所以 `sum/min/max` 不需要 `Maybe`；
-- `fold0`（可能空的 fold）只用于窗口帧/空集；返回 `Maybe m`。
+- `Fold1 r m` is a **first-class value** (not syntax);
+- `fold1 f g` applies `f` to each non-empty group;
+- `Group r` is non-empty, so `sum/min/max` do not need `Maybe`;
+- `fold0` (a possibly empty fold) is used only for window frames/empty sets; it returns
+  `Maybe m`.
 
-### 3.3 呈现层
+### 3.3 The presentation layer
 
 ```text
-Ordered r       -- 有序的行序列（list + sorted witness）
-orderBy keys    -- 生成 Ordered
-page skip take  -- Ordered 上的单一分页算子（没有 limit/offset 两段）
+Ordered r       -- an ordered row sequence (list + sorted witness)
+orderBy keys    -- produces an Ordered
+page skip take  -- the single pagination operator on Ordered (no separate limit/offset)
 ```
 
-### 3.4 值层
+### 3.4 The value layer
 
 ```text
 just, nothing, coalesce, isNull, isNotNull, eqMaybe
 ifThenElse, case, let, records, field
-Num/Fractional/Semigroup/Monoid/IsString 实例；lifted Eq/Ord/Bool
+Num/Fractional/Semigroup/Monoid/IsString instances; lifted Eq/Ord/Bool
 ```
 
-### 3.5 舞台
+### 3.5 Staging
 
 ```text
 Param A
-~p                              -- antiquote：把 Param 插入表达式
+~p                              -- antiquote: insert a Param into an expression
 Code (Expr g r A)               -- quoted expression
 ```
 
-### 3.6 扩展（不在核心）
+### 3.6 Extensions (not in the core)
 
 ```text
-leftJoin / rightJoin / fullJoin -- Maybe 行
+leftJoin / rightJoin / fullJoin -- Maybe rows
 semiJoin / antiJoin             -- EXISTS/NOT EXISTS
-window spec                     -- 窗口
-intersect / except              -- 集合层
-groupingSets / rollup           -- 聚合形状
-fix                             -- 递归
+window spec                     -- windows
+intersect / except              -- the set layer
+groupingSets / rollup           -- aggregate shapes
+fix                             -- recursion
 ```
 
 ---
 
 ## 4. Typing
 
-### 4.1 表达式
+### 4.1 Expressions
 
 ```text
 Γ, l : A ∈ r
 ---------------------------  (Field)
 Γ ⊢ field @l : Expr Row r A
 
-Γ ⊢ e : Expr g r A       A 有 Num 实例
+Γ ⊢ e : Expr g r A       A has a Num instance
 ----------------------------------------  (Num)
 Γ ⊢ e + e' : Expr g r A
 
@@ -171,18 +184,18 @@ fix                             -- 递归
 Γ ⊢ p .&& q : Expr g r Bool
 
 Γ ⊢ e : Expr Row r A
-----------------------  (Group/agg 标记，见下)
+----------------------  (Group/agg marking, see below)
 ...
 ```
 
-- `Num`/`Fractional`/`Semigroup`/`Monoid`/`IsString` 的 lift 是实例；
-- `Eq`/`Ord`/`Bool` 是 lifted 类（不能复用 Haskell `Eq`，因为结果类型是
-  `Expr r Bool`）；
-- `field` 是 `HasField` 投影；`local` 是 row map（类型级）；
-- 表达式没有"特制 AST 节点"，只有 `Field`/`Prim`/`App`/`If`/`Local`
-  这些 primitive。
+- The lifts of `Num`/`Fractional`/`Semigroup`/`Monoid`/`IsString` are instances;
+- `Eq`/`Ord`/`Bool` are lifted classes (Haskell's `Eq` cannot be reused, because the result
+  type is `Expr r Bool`);
+- `field` is `HasField` projection; `local` is a row map (at the type level);
+- An expression has no "made-to-measure AST node", only the primitives
+  `Field`/`Prim`/`App`/`If`/`Local`.
 
-### 4.2 查询（indexed monad）
+### 4.2 Queries (indexed monad)
 
 ```text
 -------------------  (Pure)
@@ -213,12 +226,15 @@ fix                             -- 递归
 Γ ⊢ distinct q : Query r s
 ```
 
-- `Query r s` 的语义是 `r -> Bag s`；`pure r = {r}`；
-  `(q >>= k) r = ⋃_{s ∈ q r} k s s`；
-- `map e`、`filter p` 是关系变换；
-- `distinct` 在语义上应用 duplicate elimination；类型保持 `Query r s`。
+- The semantics of `Query r s` is `r -> Bag s`; `pure r = {r}`;
+  `(q >>= k) r = ⋃_{s ∈ q r} k s s`;
+- `map e` and `filter p` are relation transformations;
+- `distinct` applies duplicate elimination semantically; the type stays `Query r s`.
+  [Superseded: the indexed-monad reading of `Query` is withdrawn. `&` is function
+  application, not this bind, and a pipeline composes because a stage's output schema matches
+  the next stage's input schema. See EFFECT-SYSTEM.md §4.6 and §11.8.]
 
-### 4.3 分组/聚合
+### 4.3 Grouping/aggregation
 
 ```text
 Γ ⊢ key : Expr Row r k
@@ -234,11 +250,11 @@ fix                             -- 递归
 Γ ⊢ q >>> fold1 f : Query r (k, m)
 ```
 
-- `Group r` 非空；
-- `sum`/`count`/`avg`/`min`/`max` 是 `Fold1 r m`；
-- `avg` 用 `(Sum, Count)` 半群，组非空 → 非空；
-- `HAVING` = `filter` 之后（语义上对聚合结果过滤）。
-- 聚合值的类型（示意）：
+- `Group r` is non-empty;
+- `sum`/`count`/`avg`/`min`/`max` are `Fold1 r m`;
+- `avg` uses the `(Sum, Count)` semigroup, and a non-empty group gives a non-empty result;
+- `HAVING` = `filter` afterwards (semantically, filtering the aggregate result).
+- The types of aggregate values (illustrative):
 
 ```text
 sum   : Expr Row r a -> Fold1 r (Sum a)
@@ -248,7 +264,7 @@ min   : Expr Row r a -> Fold1 r a
 max   : Expr Row r a -> Fold1 r a
 ```
 
-### 4.4 呈现
+### 4.4 Presentation
 
 ```text
 Γ ⊢ keys : [Expr Row r key]     Γ ⊢ q : Query () r
@@ -260,10 +276,10 @@ max   : Expr Row r a -> Fold1 r a
 Γ ⊢ page skip take o : Ordered r
 ```
 
-- `Ordered` 只能由 `orderBy` 产生；`page` 只能作用在 `Ordered` 上；
-- 没有"未排序分页"；没有"先 limit 再 offset"。
+- `Ordered` can only be produced by `orderBy`; `page` can only be applied to `Ordered`;
+- there is no "unordered pagination" and no "limit first, then offset".
 
-### 4.5 值/Maybe
+### 4.5 Values/Maybe
 
 ```text
 Γ ⊢ x : Expr g r A
@@ -279,11 +295,13 @@ max   : Expr Row r a -> Fold1 r a
 Γ ⊢ isNull m : Expr g r Bool
 ```
 
-- 谓词是 `Expr g r Bool`；`Maybe Bool` 用 `whereTrue`/`isTrue` 显式降级；
-- `sum`/`count` 对 `Maybe` 输入用 `Fold0`/`Maybe` 目标；
-- `Ord` 对 `Maybe` 不用 Haskell 的 `Nothing < Just`；用显式 `NullsOrder`。
+- A predicate is `Expr g r Bool`; `Maybe Bool` is downgraded explicitly with
+  `whereTrue`/`isTrue`;
+- `sum`/`count` use `Fold0`/a `Maybe` target for `Maybe` inputs;
+- `Ord` does not use Haskell's `Nothing < Just` for `Maybe`; it uses an explicit
+  `NullsOrder`.
 
-### 4.6 参数
+### 4.6 Parameters
 
 ```text
 Γ, p : Param A ⊢ e : Expr g r B
@@ -295,12 +313,13 @@ max   : Expr Row r a -> Fold1 r a
 Γ ⊢ ~p : Expr g r A
 ```
 
-- `Param` 与 `Row` 是两个环境；`~p` 只插入 `Param`；
-- 归一化后是 SQL 参数/字面量；静态片段内一条 SQL。
+- `Param` and `Row` are two environments; `~p` inserts a `Param` only;
+- after normalisation it is an SQL parameter/literal; one SQL statement within the static
+  fragment.
 
 ---
 
-## 5. Semantics（denotational，简述）
+## 5. Semantics (denotational, brief)
 
 ```text
 ⟦Query r s⟧ : r -> Bag s
@@ -316,22 +335,23 @@ max   : Expr Row r a -> Fold1 r a
 ⟦page skip take⟧ = drop skip ∘ take take
 ```
 
-- `Bag` 是有限多重集；`D` 是 duplicate elimination；
-- `Expr Row r A` 的语义是 `r -> A`；
-- `Expr Agg/Win` 是 typing-only；聚合/窗口的语义由 fold/comonad 给出；
-- `Maybe` 值是 `A + 1`；`Group` 是 `NonEmpty (Bag r)`；
-- `Ordered` 是带排序见证的 list；`Param` 在编译期替换。
+- `Bag` is a finite multiset; `D` is duplicate elimination;
+- the semantics of `Expr Row r A` is `r -> A`;
+- `Expr Agg/Win` is typing-only; the semantics of aggregation/windows is given by
+  fold/comonad;
+- a `Maybe` value is `A + 1`; `Group` is `NonEmpty (Bag r)`;
+- `Ordered` is a list carrying a sorting witness; `Param` is substituted at compile time.
 
-**片段承诺：**
+**Fragment promise:**
 
-- 语义覆盖 `SPJ + UNION ALL + DISTINCT + GROUP BY/聚合 + ORDER/LIMIT/窗口`；
-- 不含递归、任意相关子查询、`LATERAL`、DDL/DML；
-- NULL 用 `Maybe` + 2VL 谓词边界；完整 3VL 是扩展；
-- 方言语义由 capability 约束；核心语义是方言无关的。
+- The semantics covers `SPJ + UNION ALL + DISTINCT + GROUP BY/aggregates + ORDER/LIMIT/windows`;
+- it excludes recursion, arbitrary correlated subqueries, `LATERAL` and DDL/DML;
+- NULL uses `Maybe` plus a 2VL predicate boundary; full 3VL is an extension;
+- dialect semantics are constrained by capabilities; the core semantics is dialect-agnostic.
 
 ---
 
-## 6. Laws（10 条）
+## 6. Laws (10 of them)
 
 ### L1. Query indexed monad
 
@@ -343,7 +363,12 @@ q >>= pure        = q
 pure >>> q = q       q >>> pure = q
 ```
 
-### L2. UnionAll 交换幺半群
+[Superseded: Cagara's `Query` is not an indexed monad. `&` is plain function application
+(`x & f = f x`), so `pure`/`>>=`/`>>>` are not the composition mechanism in the language;
+a pipeline composes because a stage's output schema matches the next stage's input schema.
+See EFFECT-SYSTEM.md §4.6 and §11.8.]
+
+### L2. UnionAll is a commutative monoid
 
 ```text
 q ∪ ∅ = q
@@ -351,12 +376,12 @@ q1 ∪ q2 = q2 ∪ q1
 (q1 ∪ q2) ∪ q3 = q1 ∪ (q2 ∪ q3)
 ```
 
-### L3. map/filter 分配
+### L3. map/filter distribution
 
 ```text
 (q1 ∪ q2) >>> map e = (q1 >>> map e) ∪ (q2 >>> map e)
 (q1 ∪ q2) >>> filter p = (q1 >>> filter p) ∪ (q2 >>> filter p)
-q >>> map e >>> filter p = q >>> filter p >>> map e   -- p 不依赖 e 时
+q >>> map e >>> filter p = q >>> filter p >>> map e   -- when p does not depend on e
 ```
 
 ### L4. Distinct
@@ -366,29 +391,29 @@ distinct (distinct q) = distinct q
 distinct (q1 ∪ q2) = distinct (distinct q1 ∪ distinct q2)
 ```
 
-（`distinct` 不是半环同态；只给支持律。）
+(`distinct` is not a semiring homomorphism; only the supported laws are given.)
 
 ### L5. Fold fusion
 
 ```text
 foldMap1 f (fmap g xs) = foldMap1 (f ∘ g) xs         -- xs : NonEmpty (Bag r)
-fold1 f (q >>> groupBy k) = ...                     -- 对每个非空组 fold
+fold1 f (q >>> groupBy k) = ...                     -- fold over each non-empty group
 ```
 
-### L6. 聚合半群
+### L6. Aggregate semigroups
 
 ```text
-sum (x <> y) = sum x <> sum y            -- 目标 m 的半群
+sum (x <> y) = sum x <> sum y            -- the semigroup of the target m
 count = foldMap1 (const (Count 1))
-avg = (Sum, Count) 半群后相除
+avg = (Sum, Count) semigroup, then divide
 ```
 
 ### L7. Order/Page
 
 ```text
-orderBy keys q 的排序是稳定的（同 keys 的再次排序不改变行序）
-page s t 的合成律要明确 skip/take 顺序
-page 只能在 Ordered 上
+sorting with orderBy keys q is stable (re-sorting with the same keys leaves row order unchanged)
+the composition law of page s t must make the skip/take order explicit
+page works only on an Ordered
 ```
 
 ### L8. Maybe
@@ -400,28 +425,28 @@ eqMaybe (just x) (just y) = x .== y
 eqMaybe nothing nothing = true
 ```
 
-### L9. 参数
+### L9. Parameters
 
 ```text
 (λp. e) a = e[a/p]
-~p 的替换是 capture-avoiding
-[静态片段] 归一化后一条 SQL
+substitution of ~p is capture-avoiding
+[static fragment] one SQL statement after normalisation
 ```
 
-### L10. 类型类
+### L10. Type classes
 
 ```text
-Functor/Applicative/Monad 律
-Num/Fractional/Semigroup/Monoid/IsString 逐点律
-LiftEq/LiftOrd/LiftBool 与基础类一致
+Functor/Applicative/Monad laws
+Num/Fractional/Semigroup/Monoid/IsString pointwise laws
+LiftEq/LiftOrd/LiftBool agree with the underlying classes
 ```
 
-> 以上是**可检验的等式**，不是形式化证明；Step 2/3 用 property test +
-> 引擎差分 + compile-fail test 验证。
+> The above are **checkable equations**, not formal proofs; Step 2/3 verifies them with
+> property tests + engine differentials + compile-fail tests.
 
 ---
 
-## 7. Normal form 与 SQL 编译
+## 7. Normal form and SQL compilation
 
 ### 7.1 U-expression
 
@@ -429,162 +454,176 @@ LiftEq/LiftOrd/LiftBool 与基础类一致
 D( Σ_i ∏_j q_ij )
 ```
 
-- `q_ij` 是表/指示函数/join 条件；
-- `Σ` 对应 `UNION ALL`；
-- `∏` 对应 `JOIN`/笛卡尔积 + 条件；
-- `D` 对应 `DISTINCT`/`UNION`；
-- `groupBy`/`fold1` 是作用在 `Σ` 上的 fold；
-- `orderBy`/`page` 是外层 presentation；
-- 共享子表达式 → CTE。
+- `q_ij` is a table/indicator function/join condition;
+- `Σ` corresponds to `UNION ALL`;
+- `∏` corresponds to `JOIN`/Cartesian product plus conditions;
+- `D` corresponds to `DISTINCT`/`UNION`;
+- `groupBy`/`fold1` are folds acting on `Σ`;
+- `orderBy`/`page` are the outer presentation;
+- shared subexpressions → CTEs.
 
-### 7.2 SQL 形状
+### 7.2 SQL shapes
 
-- `HAVING` vs 派生表：同一 core term，两种等价 SQL；
-- `CTE` vs 内联：共享/性能；
-- join 顺序：半环交换律 + 代价；
-- `DISTINCT ON` vs 窗口：方言/语义；
-- 窗口子查询 vs `QUALIFY`（方言支持时）。
+- `HAVING` vs a derived table: the same core term, two equivalent SQL statements;
+- `CTE` vs inlining: sharing/performance;
+- join order: semiring commutativity + cost;
+- `DISTINCT ON` vs a window: dialect/semantics;
+- a window subquery vs `QUALIFY` (where the dialect supports it).
 
-**形状选择不是语义**；所有形状由 core term 的语义决定，等价性由 §6 的律保证。
+**The shape choice is not semantics**; every shape is determined by the semantics of the core
+term, and equivalence is guaranteed by the laws of §6.
 
-### 7.3 方言
+### 7.3 Dialects
 
 ```cagara-fragment
 class Supports (d :: Dialect) (f :: Feature)
 compile :: forall d. KnownDialect d => Query () r -> SQL d
 ```
 
-- `FullJoin`/`NullsFirst`/`Decimal`/`TryCast` 等 capability；
-- 未支持 = 类型错误；不承诺"能生成就能运行"。
+- capabilities such as `FullJoin`/`NullsFirst`/`Decimal`/`TryCast`;
+- unsupported = a type error; there is no promise that "if it generates, it runs".
 
 ---
 
-## 8. Surface / elaboration（无糖）
+## 8. Surface / elaboration (no sugar)
 
-**核心 surface：**
+**Core surface:**
 
 ```cagara-fragment
--- 关系（Query 用 >>> 组合，或用 >>= 做依赖 bind）
+-- relations (compose Query with >>>, or use >>= for a dependent bind)
 q >>> map e
 q >>> filter p
 q1 `unionAll` q2
 q >>> distinct
 
--- 聚合（groupBy/fold1 是 Query 变换）
+-- aggregation (groupBy/fold1 are Query transformations)
 q >>> groupBy key >>> fold1 sum
-q >>> groupBy key >>> fold1 (record aggregate)   -- 记录聚合
+q >>> groupBy key >>> fold1 (record aggregate)   -- record aggregate
 q >>> groupBy key >>> fold1 sum >>> filter having
 
--- 呈现（orderBy/page 是函数，返回 Ordered）
+-- presentation (orderBy/page are functions returning Ordered)
 q & orderBy keys & page skip take
 
--- 值
+-- values
 field @l / records / if / let / just / coalesce
 
--- 参数
+-- parameters
 \p -> e
 ~p
 ```
 
-- 没有 `summarize`/`window`/`select`/`update`/`agg` stage 语法；
-- 没有 `&?`/`&=`/`&+`/`&*` 符号简写；
-- `do`/`fmap`/`filter`/`groupBy`/`fold1`/`orderBy`/`page` 都是普通函数/primitive；
-- `groupBy`/`fold1` 可以用记录组合成多聚合；
-- 窗口/外连接/递归作为扩展函数/类型，不进核心语法。
+- there is no `summarize`/`window`/`select`/`update`/`agg` stage syntax;
+- there is no `&?`/`&=`/`&+`/`&*` symbolic shorthand;
+- `do`/`fmap`/`filter`/`groupBy`/`fold1`/`orderBy`/`page` are all ordinary
+  functions/primitives;
+- `groupBy`/`fold1` can be combined into multiple aggregates with records;
+- windows/outer joins/recursion are extension functions/types, not core syntax.
 
-**elaboration：** surface → core term；不改变语义；不做类型驱动的隐式重写
-（除了类型类实例/默认化，这是 overloading，不是 sugar）。
+**Elaboration:** surface → core term; it does not change semantics, and it does no type-driven
+implicit rewriting (apart from type-class instances/defaulting, which is overloading, not sugar).
 
 ---
 
-## 9. 参数舞台
+## 9. The parameter stage
 
 ```text
-Param A        -- 宿主/编译期值
-Expr g r A     -- 行表达式
+Param A        -- host/compile-time value
+Expr g r A     -- row expression
 Code (Expr g r A)
 ```
 
-- 两个环境：`Param` 与 `Row`；不要混成一个 Reader；
-- `~p` 反引用；归一化替换；capture-avoiding；
-- 静态片段内 "one SQL"；动态查询（依赖行选择结构）拒绝/多 SQL 是扩展；
-- 这修掉两个真实 bug：参数经 projection 丢失、同一参数两次 join 丢一侧。
+- two environments: `Param` and `Row`; do not merge them into one Reader;
+- `~p` anti-quotes; normalisation substitutes; capture-avoiding;
+- "one SQL" within the static fragment; dynamic queries (whose structure depends on row data)
+  are rejected, and multiple SQL statements are an extension;
+- this fixes two real bugs: a parameter lost through projection, and the same parameter joined
+  twice losing one side.
 
 ---
 
 ## 10. Maybe / totality
 
-- `Maybe` 在值层；`just`/`nothing`/`coalesce`/`isNull`/`eqMaybe`；
-- 谓词 `Bool`；`Maybe Bool` 用 `whereTrue`；
-- `Group` 非空 → `fold1` 非空；窗口帧可能空 → `fold0`/`Maybe`；
-- `NonEmpty`/`NonZero`/`Nat`/`Decimal p s` 作为精化/类型；
-- 无 `undefined`/异常/静默溢出；`safeDiv`/checked arithmetic；
-- 归一化 fuel/终止度量；递归是独立扩展。
+- `Maybe` is in the value layer; `just`/`nothing`/`coalesce`/`isNull`/`eqMaybe`;
+- predicates are `Bool`; `Maybe Bool` uses `whereTrue`;
+- `Group` is non-empty → `fold1` is non-empty; a window frame may be empty → `fold0`/`Maybe`;
+- `NonEmpty`/`NonZero`/`Nat`/`Decimal p s` as refinements/types;
+- no `undefined`/exceptions/silent overflow; `safeDiv`/checked arithmetic;
+- normalisation fuel/termination measure; recursion is a separate extension.
 
 ---
 
-## 11. 扩展（不进核心）
+## 11. Extensions (not part of the core)
 
-| 扩展 | 类型/语义 | 备注 |
+| Extension | Type/semantics | Notes |
 |---|---|---|
-| `leftJoin`/`rightJoin`/`fullJoin` | 右/左行 `Maybe`；外连接语义 | Null 扩展；`Maybe` 行 |
-| `semiJoin`/`antiJoin` | 保留左行；EXISTS/NOT EXISTS | 相关子查询片段 |
-| `window` | WinSpec + comonad/帧 | 独立 phase；不能嵌套 |
-| `intersect`/`except` | 集合层商 | 与 bag/union 分开 |
-| `groupingSets`/`rollup` | 多个 groupBy + union + `Nothing` key | 类型化组合子 |
-| `fix` | 最小不动点 | 递归 CTE；终止/单调 |
-| `LATERAL`/任意相关子查询 | 超出核心 | escape hatch/多 SQL |
+| `leftJoin`/`rightJoin`/`fullJoin` | the right/left row is `Maybe`; outer-join semantics | a null extension; `Maybe` rows |
+| `semiJoin`/`antiJoin` | keep the left row; EXISTS/NOT EXISTS | correlated-subquery fragment |
+| `window` | WinSpec + comonad/frame | a separate phase; cannot nest |
+| `intersect`/`except` | quotient at the set layer | kept apart from bag/union |
+| `groupingSets`/`rollup` | several groupBy + union + a `Nothing` key | typed combinators |
+| `fix` | least fixed point | recursive CTEs; termination/monotonicity |
+| `LATERAL`/arbitrary correlated subqueries | beyond the core | escape hatch/multiple SQL statements |
 
 ---
 
-## 12. 明确不做
+## 12. Explicitly out of scope
 
-- DDL/DML/事务；
-- 用户自定义函数/类型（先封闭）；
-- 全依赖类型；
-- 全 SQL 等价承诺；
-- 把 `.field`/surface 小技巧放进核心；
-- 动态查询结构（依赖行数据选择表/查询）；
-- 未验证方言的静默支持；
-- 隐式 cast/隐式默认化（类型类默认化除外）。
-
----
-
-## 13. 待拍板（大决定）
-
-1. **`Query r s` vs `Rel r`**：本规格选 `Query r s`（索引 monad），
-   `Rel r = Query () r`；需要确认 `do`/`pure` 规则和实现成本。
-2. **Deep vs Tagless**：核心选 deep initial algebra；tagless 只做库/多解释器。
-3. **权半环**：核心先用 `Bag`；`Rel w r`/provenance 作为扩展。
-4. **聚合类型**：`Fold1 r m` 第一类值 + 记录聚合；是否需要更精确的依赖记录。
-5. **NULL**：`Maybe` + 2VL 边界，还是完整 3VL；先 2VL。
-6. **窗口/外连接**：扩展还是核心；先扩展。
-7. **`GROUPING SETS`**：后续；先多个 groupBy + union。
-8. **方言**：核心语义方言无关；capability 在后端。
-9. **schema**：类型级 `Table` 由 DB/DDL 生成；核心不定义内省。
-10. **surface**：无糖核心是否够用；`.field`/records/`do` 的最终形态后置。
+- DDL/DML/transactions;
+- user-defined functions/types (closed for now);
+- full dependent types;
+- a promise of full SQL equivalence;
+- putting `.field`/surface tricks into the core;
+- dynamic query structure (choosing a table/query from row data);
+- silent support for unverified dialects;
+- implicit casts/implicit defaulting (except type-class defaulting).
 
 ---
 
-## 14. 下一步（Step 2）
+## 13. Decisions still to be made (the big ones)
 
-做**最小类型检查原型**，不实现 SQL 后端：
-
-- 实现 `Row`/`HasField`/`Expr g r a`/`Query r s`/`Group`/`Ordered`；
-- 实现 `pure`/`>>=`/`map`/`filter`/`unionAll`/`distinct`/`groupBy`/`fold1`/
-  `orderBy`/`page`；
-- 实现 `Maybe`、`Param`、lifted `Eq/Ord/Bool` 的最小集合；
-- 用 10 个例子：inner join、groupBy+sum/count/avg、HAVING、leftJoin（扩展）、
-  window（扩展）、top-N、set ops、params、null、date/decimal；
-- 验证：类型规则是否自洽、错误信息是否可读、`Query r s` 是否比 `Rel r` 好写。
-
-Step 3 再做归一化/等价性（U-expression + 律 + SQL 形状 + 差分）。
+1. **`Query r s` vs `Rel r`**: this specification chooses `Query r s` (an indexed monad), with
+   `Rel r = Query () r`; the `do`/`pure` rules and the implementation cost need confirming.
+   [Superseded: `Query` is not an indexed monad, and `&` is function application, not bind.
+   See EFFECT-SYSTEM.md §4.6.]
+2. **Deep vs Tagless**: the core chooses a deep initial algebra; tagless is only for
+   libraries/multiple interpreters.
+3. **Weight semiring**: the core uses `Bag` first; `Rel w r`/provenance is an extension.
+4. **Aggregate types**: `Fold1 r m` as a first-class value + record aggregates; whether we need
+   more precise dependent records.
+5. **NULL**: `Maybe` + a 2VL boundary, or full 3VL; 2VL first.
+6. **Windows/outer joins**: extension or core; extension first.
+7. **`GROUPING SETS`**: later; several groupBy + union first.
+8. **Dialects**: the core semantics is dialect-agnostic; capabilities live in the backend.
+9. **schema**: the type-level `Table` is generated by the DB/DDL; the core defines no
+   introspection.
+10. **surface**: whether the sugar-free core is enough; the final shape of `.field`/records/`do`
+    is deferred.
 
 ---
 
-## 15. 一句话
+## 14. Next step (Step 2)
 
-> **SQL-λ 的核心 = 索引关系 `Query r s`（bag/indexed monad）+
-> 行阶段 `Expr g r a`（reader/grade）+ 非空组 fold + 有序呈现 +
-> 值层 `Maybe` + 两级参数 + 方言 capability；
-> SQL 是 `Query () r` 的一个解释器，不是核心语法。**
+Build a **minimal type-checking prototype**, without implementing an SQL backend:
+
+- implement `Row`/`HasField`/`Expr g r a`/`Query r s`/`Group`/`Ordered`;
+- implement `pure`/`>>=`/`map`/`filter`/`unionAll`/`distinct`/`groupBy`/`fold1`/
+  `orderBy`/`page`;
+- implement a minimal set of `Maybe`, `Param` and lifted `Eq/Ord/Bool`;
+- use 10 examples: inner join, groupBy+sum/count/avg, HAVING, leftJoin (extension), window
+  (extension), top-N, set ops, params, null, date/decimal;
+- verify: whether the typing rules are self-consistent, whether error messages are readable,
+  and whether `Query r s` is nicer to write than `Rel r`.
+
+Step 3 then does normalisation/equivalence (U-expression + laws + SQL shapes + differentials).
+
+---
+
+## 15. In one sentence
+
+> **The core of SQL-λ = the indexed relation `Query r s` (bag/indexed monad) +
+> the row phase `Expr g r a` (reader/grade) + non-empty group folds + ordered presentation +
+> a `Maybe` value layer + two-level parameters + dialect capabilities;
+> SQL is one interpreter of `Query () r`, not the core syntax.**
+> [Superseded: only the first clause is stale. `Query` is not an indexed monad; `&` is
+> application, and a pipeline composes because each stage's output schema matches the next
+> stage's input schema. See EFFECT-SYSTEM.md §4.6.]

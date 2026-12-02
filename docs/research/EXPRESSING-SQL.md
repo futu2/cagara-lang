@@ -1,41 +1,48 @@
-# 如何表达 SQL 的逻辑：一个带例子的设计研究
+# How to express SQL's logic: a design study with examples
 
-> 这一轮不做形式化证明。目标是把上一轮的理论落成**可写的表达式**：
-> 逐个 SQL 构造，给出"用 Haskell 风格怎么表达"的实例，观察哪些自然、
-> 哪些别扭、哪些暴露出理论边界。
+> This round does no formal proof. The goal is to turn the previous round's theory
+> into **writable expressions**: for each SQL construct in turn, give an example of
+> "how to express it in Haskell style", and observe which ones are natural, which
+> are awkward, and which expose the boundaries of the theory.
 >
-> 结论先行：**一条查询的表达骨架是四层管道**
+> Conclusion first: **the expressive skeleton of a query is a four-layer pipeline**
 >
 > ```text
-> Comprehension / do        -- 关系层：FROM/WHERE/SELECT/JOIN
->   & Summarize / Group     -- 折叠层：GROUP BY + 聚合
->   & Window                -- 呈现层：窗口/有序计算
->   & Sort / Page           -- 呈现层：ORDER BY / LIMIT / OFFSET
+> Comprehension / do        -- relational layer: FROM/WHERE/SELECT/JOIN
+>   & Summarize / Group     -- folding layer: GROUP BY + aggregation
+>   & Window                -- presentation layer: windows/ordered computation
+>   & Sort / Page           -- presentation layer: ORDER BY / LIMIT / OFFSET
 > ```
 >
-> 每一层对应不同的代数结构（monad / monoid / comonad / list），
-> 层与层之间的类型不同，所以不能混成一组 SQL 关键字。
+> Each layer corresponds to a different algebraic structure (monad / monoid /
+> comonad / list), and the types differ from layer to layer, so they cannot be
+> merged into one set of SQL keywords.
+>
+> [Superseded: in the implementation `Query` is not an indexed monad and `&` is
+> plain function application (`x & f = f x`), not a bind; a pipeline composes
+> because a stage's output schema matches the next stage's input schema. See
+> EFFECT-SYSTEM.md §4.6.]
 
 ---
 
-## 0. 约定（语法是探索性的）
+## 0. Conventions (the syntax is exploratory)
 
-本文用一套 Haskell 风格、接近 Cagara 的伪语法，重点在表达式结构，
-不在最终关键字：
+This document uses a Haskell-style pseudo-syntax close to Cagara; the emphasis is
+on expression structure, not on the final keywords:
 
 ```cagara-fragment
--- 表：带行类型
+-- Tables: with row types
 orders : Rel { id = int, user_id = int, amount = Decimal 18 2,
                status = string, created_at = date }
 orders = table "public" "orders"
 
--- 关系层：do / comprehension
+-- Relational layer: do / comprehension
 paid = do
   o <- orders
   guard (o.status == "paid")
   pure { user_id = o.user_id, amount = o.amount }
 
--- 管道
+-- Pipeline
 report =
   paid
   & summarize (.user_id) { total = sum .amount, n = count }
@@ -44,26 +51,27 @@ report =
   & page 0 10
 ```
 
-- `Rel r`：bag of row `r`（对应 Cagara 的 `query`）；
-- `groupBy`/`summarize`：分组 + 折叠；
-- `summarize key { ... }` 是 `groupBy` + `foldMap1` 的糖；
-- `page skip take`：唯一的分页算子（没有 `limit` 后接 `offset`）；
-- `window`：窗口层；
-- `sortOn`：返回 `Ordered`（只有它能被 `page` 消费）；
-- `Maybe`：SQL NULL 的值层表示；
-- `summarize`/`window`/`page` 都是管道 stage，不是 SQL 关键字。
+- `Rel r`: bag of row `r` (corresponds to Cagara's `query`);
+- `groupBy`/`summarize`: grouping + folding;
+- `summarize key { ... }` is sugar for `groupBy` + `foldMap1`;
+- `page skip take`: the only pagination operator (there is no `limit` followed by
+  `offset`);
+- `window`: the window layer;
+- `sortOn`: returns `Ordered` (only it can be consumed by `page`);
+- `Maybe`: the value-level representation of SQL NULL;
+- `summarize`/`window`/`page` are all pipeline stages, not SQL keywords.
 
 ---
 
-## 1. SQL → 表达式速查表
+## 1. SQL → expression cheat sheet
 
-| SQL | 表达式（核心） | 表达式（糖） |
+| SQL | Expression (core) | Expression (sugar) |
 |---|---|---|
 | `SELECT f(x) FROM t` | `t & fmap f` / `do x <- t; pure (f x)` | — |
 | `WHERE p` | `filter p` / `guard (p x)` | — |
 | `FROM a, b WHERE p` | `do a' <- a; b' <- b; guard (p a' b'); pure ...` | — |
-| `A JOIN B ON p` | 同上（内连接 = 多生成器 + guard） | — |
-| `LEFT JOIN` | `leftJoin` + `Maybe` 右行 | — |
+| `A JOIN B ON p` | same as above (inner join = multiple generators + guard) | — |
+| `LEFT JOIN` | `leftJoin` + `Maybe` right row | — |
 | `EXISTS` | `semiJoin` / `any` | — |
 | `NOT EXISTS` | `antiJoin` | — |
 | `IN (list)` | `elem` / `inList` | — |
@@ -73,27 +81,27 @@ report =
 | `COUNT *` | `foldMap1 (const (Count 1))` | `count` |
 | `COUNT x` | `foldMap1 (Count . isJust . x)` / `countOf` | `countOf .x` |
 | `COUNT(DISTINCT x)` | `foldMap1 (Set.singleton . x)` + `size` | `countDistinct .x` |
-| `AVG x` | `(Sum, Count)` 半群 + 除法 | `avg .x` |
-| `MIN/MAX` | `Min`/`Max` 半群 | `min`/`max` |
-| `SUM(CASE WHEN p THEN x END)` | 条件 `Semigroup`/`Maybe` | `sumIf p .x` |
-| `HAVING p` | `summarize` 后 `filter p` | — |
-| `UNION ALL` | `<>`（bag 加法） | — |
+| `AVG x` | `(Sum, Count)` semigroup + division | `avg .x` |
+| `MIN/MAX` | `Min`/`Max` semigroup | `min`/`max` |
+| `SUM(CASE WHEN p THEN x END)` | conditional `Semigroup`/`Maybe` | `sumIf p .x` |
+| `HAVING p` | `filter p` after `summarize` | — |
+| `UNION ALL` | `<>` (bag addition) | — |
 | `UNION` | `distinct . (<>)` | — |
 | `DISTINCT` | `distinct` | — |
-| `INTERSECT/EXCEPT` | 集合层 `intersect`/`except` | — |
-| `ORDER BY` | `sortOn`（→ `Ordered`） | — |
+| `INTERSECT/EXCEPT` | set layer `intersect`/`except` | — |
+| `ORDER BY` | `sortOn` (→ `Ordered`) | — |
 | `LIMIT/OFFSET` | `page` | — |
-| 窗口函数 | `window` + `rowNumber`/`lag`/`sum` | — |
-| CTE / 复用 | `let` / 定义共享 | — |
-| 递归 CTE | `fix`（独立层，核心之外） | — |
+| window functions | `window` + `rowNumber`/`lag`/`sum` | — |
+| CTE / reuse | `let` / definition sharing | — |
+| recursive CTE | `fix` (separate layer, outside the core) | — |
 
 ---
 
-## 2. 关系层：`do` 就是 comprehension
+## 2. The relational layer: `do` is a comprehension
 
-### 例 1：过滤、投影、排序、分页
+### Example 1: filtering, projection, sorting, pagination
 
-SQL：
+SQL:
 
 ```sql
 SELECT id, UPPER(name) AS name, age + 1 AS next_age
@@ -103,7 +111,7 @@ ORDER BY name ASC
 LIMIT 10;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 adults =
@@ -115,7 +123,7 @@ adults =
   & page 0 10
 ```
 
-或者无 `do` 的管道：
+Or the pipeline without `do`:
 
 ```cagara-fragment
 adults =
@@ -126,18 +134,19 @@ adults =
   & page 0 10
 ```
 
-**观察：**
+**Observations:**
 
-- `do`/`guard`/`pure` 与 `filter`/`fmap` 是同一件事（comprehension）；
-  Haskell 程序员两种都熟。
-- `sortOn`/`page` 在关系层**之外**：`sortOn` 返回 `Ordered`，`page` 只接受
-  `Ordered`。没有"未排序就分页"，也没有"先 `limit` 再 `offset`"的陷阱。
-- 类型：`u : { id = int, ... }`；`pure` 构造输出行；`sortOn` 要求
-  `Ord key`；`page` 的两个参数是 `Nat`。
+- `do`/`guard`/`pure` and `filter`/`fmap` are the same thing (comprehension);
+  Haskell programmers are familiar with both.
+- `sortOn`/`page` live **outside** the relational layer: `sortOn` returns
+  `Ordered`, and `page` accepts only `Ordered`. There is no "paginate without
+  sorting", and no trap of "`limit` first, then `offset`".
+- Types: `u : { id = int, ... }`; `pure` constructs the output row; `sortOn`
+  requires `Ord key`; `page`'s two arguments are `Nat`.
 
-### 例 2：三表内连接（同名问题自然消失）
+### Example 2: a three-table inner join (the same-name problem vanishes by itself)
 
-SQL：
+SQL:
 
 ```sql
 SELECT o.id AS order_id, u.name AS user_name, m.name AS merchant_name
@@ -147,7 +156,7 @@ JOIN merchants m ON o.merchant_id = m.id
 WHERE o.status = 'paid';
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 order_names =
@@ -161,19 +170,24 @@ order_names =
     pure { order_id = o.id, user_name = u.name, merchant_name = m.name }
 ```
 
-**观察：**
+**Observations:**
 
-- 内连接就是"多个生成器 + guard"。**列引用由变量限定**，`u.name` 和
-  `m.name` 不可能混淆，也不需要 `.<x`/`.>x`。
-- 自连接同样自然：`a <- employees; b <- employees; guard (a.manager_id == b.id)`。
-- 归一化把 `do` 变成 `FROM/JOIN/WHERE`；join 顺序由优化器/代价决定。
-- 这就是之前 P0"join 同名列静默丢右侧"的类型级解：**变量限定 + 输出行显式构造**，
-  没有"左胜"规则可丢。
-- 代价：显式写 `guard` 比 SQL 的 `ON` 多几行；但对 Haskell mind model 是自然的。
+- An inner join is just "several generators + guards". **Column references are
+  qualified by variables**, so `u.name` and `m.name` cannot possibly be confused,
+  and `.<x`/`.>x` are not needed.
+- Self-joins are equally natural: `a <- employees; b <- employees; guard (a.manager_id == b.id)`.
+- Normalisation turns `do` into `FROM/JOIN/WHERE`; the join order is decided by
+  the optimiser/cost.
+- This is the type-level solution to the earlier P0 "a join of same-named columns
+  silently drops the right-hand one": **variable qualification + explicit
+  construction of the output row**; there is no "left wins" rule that can drop
+  anything.
+- Cost: writing `guard` explicitly takes a few more lines than SQL's `ON`; but it
+  is natural for a Haskell mind model.
 
-### 例 3：外连接与 `Maybe`
+### Example 3: outer joins and `Maybe`
 
-SQL：
+SQL:
 
 ```sql
 SELECT u.id, o.id AS order_id, o.amount
@@ -181,12 +195,12 @@ FROM users u
 LEFT JOIN orders o ON u.id = o.user_id;
 ```
 
-表达式（一种设计）：
+Expression (one design):
 
 ```cagara-fragment
 user_orders =
   leftJoin orders (\u o -> u.id == o.user_id) users
-  -- 结果行：{ left = users, right = Maybe orders }
+  -- Result row: { left = users, right = Maybe orders }
   & fmap \{ l, r } ->
       { user_id = l.id
       , order_id = r <&> .id       -- Maybe int
@@ -194,26 +208,33 @@ user_orders =
       }
 ```
 
-**观察：**
+**Observations:**
 
-- 外连接打破 `do` 的对称性：右行是 `Maybe`，所以右侧字段也是 `Maybe`。
-- 两种输出模型：
-  1. **嵌套**：`{ left, right : Maybe row }`；无列名冲突；Haskell 自然；
-  2. **摊平**：右侧字段变 `Maybe`，但需要类型级 `Disjoint` 检查（否则
-     `id` 冲突）。
-- `Maybe` 字段访问的语法是待定问题：`r <&> .amount`、`r.amount : Maybe`、
-  或者一个 null-aware 的 `.?.`。这层语法决定外连接写起来是否顺手。
-- 这里已经能看出：**NULL 不是 `Maybe` 的全部**——SQL 的 `WHERE` 对
-  `NULL` 谓词是 unknown；所以 `filter` 要求 `Bool`，需要 `whereTrue`/`isTrue`
-  显式降级（见 §5）。
+- An outer join breaks the symmetry of `do`: the right row is `Maybe`, so the
+  right-hand fields are `Maybe` too.
+- Two output models:
+  1. **Nested**: `{ left, right : Maybe row }`; no column-name conflicts; natural
+     in Haskell;
+  2. **Flattened**: the right-hand fields become `Maybe`, but this needs a
+     type-level `Disjoint` check (otherwise `id` collides). [Superseded: the
+     implementation has no `Disjoint` constraint and a join collision is not a
+     type error; a join's output is `joinOverlay`, which keeps both sides and
+     renames the colliding right-hand column `right_<name>`. See
+     EFFECT-SYSTEM.md §6.2.]
+- The syntax for `Maybe` field access is an open question: `r <&> .amount`,
+  `r.amount : Maybe`, or a null-aware `.?.`. This layer of syntax decides whether
+  outer joins are pleasant to write.
+- Already visible here: **NULL is not all there is to `Maybe`** — SQL's `WHERE`
+  over a `NULL` predicate is unknown; so `filter` requires `Bool`, and an explicit
+  downgrade such as `whereTrue`/`isTrue` is needed (see §5).
 
 ---
 
-## 3. 折叠层：`GROUP BY` + 聚合 = `foldMap1`
+## 3. The folding layer: `GROUP BY` + aggregation = `foldMap1`
 
-### 例 4：SUM / COUNT / AVG / HAVING / Top-N
+### Example 4: SUM / COUNT / AVG / HAVING / Top-N
 
-SQL：
+SQL:
 
 ```sql
 SELECT user_id, SUM(amount) AS total, COUNT(*) AS n, AVG(amount) AS avg
@@ -225,7 +246,7 @@ ORDER BY total DESC
 LIMIT 10;
 ```
 
-表达式（糖）：
+Expression (sugar):
 
 ```cagara-fragment
 revenue =
@@ -241,7 +262,7 @@ revenue =
   & page 0 10
 ```
 
-核心展开（`summarize` 的语义）：
+Core expansion (the semantics of `summarize`):
 
 ```cagara-fragment
 revenue =
@@ -251,7 +272,7 @@ revenue =
   & fmap (foldMap1 (\o ->
       { total = Sum o.amount                     -- Semigroup
       , n     = Count 1                          -- Semigroup
-      , avg   = (Sum o.amount, Count 1)          -- Semigroup，之后相除
+      , avg   = (Sum o.amount, Count 1)          -- Semigroup, divided afterwards
       }))
   & toRel                                        -- Map -> Rel
   & filter (.n >= 5)
@@ -259,22 +280,29 @@ revenue =
   & page 0 10
 ```
 
-**观察：**
+**Observations:**
 
-- **聚合 = 对非空组做 `foldMap1`**。`sum`/`count`/`avg` 不是特殊语法，而是
-  `Semigroup` 值；`summarize` 只是把 key 和多个 fold 组合成一条记录。
-- 组非空（SQL 的 `GROUP BY` 不会产生空组），所以 `sum`/`avg` **非空**，
-  不需要 `coalesce 0.0 (sum .amount)`；`avg` 用 `(Sum, Count)` 半群，
-  非空组天然非空。
-- `HAVING` 就是 `summarize` 后的 `filter`；SQL 形状可以选 `HAVING` 或派生表，
-  两者等价（同一表达式，不同 presentation）。
-- `page` 只接 `Ordered`，`sortOn` 已经提供；顺序/分页语义显式。
-- 这一段是整套表达的核心：**关系层用 monad，聚合层用 monoid**；两层之间
-  只有 `groupBy` 一个接口。
+- **Aggregation = `foldMap1` over a non-empty group**. `sum`/`count`/`avg` are not
+  special syntax but `Semigroup` values; `summarize` merely combines a key and
+  several folds into one record.
+- Groups are non-empty (SQL's `GROUP BY` never produces an empty group), so
+  `sum`/`avg` are **non-empty** and `coalesce 0.0 (sum .amount)` is unnecessary;
+  `avg` uses the `(Sum, Count)` semigroup, and a non-empty group is non-empty by
+  construction.
+- `HAVING` is just `filter` after `summarize`; the SQL shape can be `HAVING` or a
+  derived table, and the two are equivalent (the same expression, a different
+  presentation).
+- `page` accepts only `Ordered`, which `sortOn` already provides; the
+  ordering/pagination semantics are explicit.
+- This part is the core of the whole encoding: **the relational layer uses a
+  monad, the aggregation layer a monoid**; the only interface between the two
+  layers is `groupBy`. [Superseded: `Query` is not an indexed monad and `&` is
+  function application, not a bind, so the separation is enforced by the
+  phase/grade discipline rather than by a monad. See EFFECT-SYSTEM.md §4.6.]
 
-### 例 5：条件聚合、`COUNT(DISTINCT)`、`FILTER`
+### Example 5: conditional aggregation, `COUNT(DISTINCT)`, `FILTER`
 
-SQL：
+SQL:
 
 ```sql
 SELECT user_id,
@@ -285,7 +313,7 @@ FROM orders
 GROUP BY user_id;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 & summarize (.user_id)
@@ -295,7 +323,7 @@ GROUP BY user_id;
     }
 ```
 
-核心：
+Core:
 
 ```cagara-fragment
 & groupBy (.user_id)
@@ -306,20 +334,22 @@ GROUP BY user_id;
     }))
 ```
 
-**观察：**
+**Observations:**
 
-- `SUM(CASE WHEN p THEN x ELSE 0 END)` = 条件 `Semigroup`；
-  `SUM(CASE WHEN p THEN x END)`（无 ELSE，SQL 为 NULL）= 条件
-  `Maybe`/`fold0`，两者语义不同，类型不同。
-- `COUNT(DISTINCT x)` = `Set` 半群 + `size`；`COUNT(DISTINCT)` 忽略 NULL，
-  所以要用非空值/`just` 后的 `Set`；这是"半群选择 = 语义选择"的典型例子。
-- `FILTER (WHERE p)` 不是新语法，就是条件半群/`foldMap1`。
-- **不是所有聚合都是半群**：`median`/`percentile`/`mode` 需要 `Collect`
-  （list monoid）再后处理，或走 `sql` 模板；这是表达层的边界，见 §8。
+- `SUM(CASE WHEN p THEN x ELSE 0 END)` = a conditional `Semigroup`;
+  `SUM(CASE WHEN p THEN x END)` (no ELSE, NULL in SQL) = a conditional
+  `Maybe`/`fold0`; the two have different semantics and different types.
+- `COUNT(DISTINCT x)` = the `Set` semigroup + `size`; `COUNT(DISTINCT)` ignores
+  NULL, so the `Set` must be built over non-null values / after `just`; this is
+  the textbook case of "the choice of semigroup = the choice of semantics".
+- `FILTER (WHERE p)` is not new syntax, just a conditional semigroup/`foldMap1`.
+- **Not all aggregates are semigroups**: `median`/`percentile`/`mode` need
+  `Collect` (the list monoid) plus post-processing, or an `sql` template; this is
+  the boundary of the expression layer, see §8.
 
-### 例 6：`GROUP BY` 多 key / `GROUPING SETS`（硬例子）
+### Example 6: multi-key `GROUP BY` / `GROUPING SETS` (a hard example)
 
-SQL：
+SQL:
 
 ```sql
 SELECT region, product, SUM(amount) AS total
@@ -327,7 +357,7 @@ FROM sales
 GROUP BY GROUPING SETS ((region, product), (region), ());
 ```
 
-表达式（一种写法）：
+Expression (one way to write it):
 
 ```cagara-fragment
 by_region_product =
@@ -344,18 +374,19 @@ grand =
 all_sets = by_region_product <> by_region <> grand
 ```
 
-**观察：**
+**Observations:**
 
-- `GROUPING SETS` 不是一种新的分组，而是**多个 `groupBy` 的 union**，
-  缺少的 key 用 `Nothing` 填充；类型上 key 变成 `Maybe`。
-- 这种写法可行，但"补 Nothing + union"是手工的；可以做一个
-  `rollup`/`groupingSets` 组合子，把它变成类型化的组合。
-- 这是 SQL 的"聚合形状"里最不优雅的一块；理论上是 `groupBy` 的 coproduct，
-  实践中可能需要糖。
+- `GROUPING SETS` is not a new kind of grouping but **a union of several
+  `groupBy`s**, with the missing keys filled in by `Nothing`; at the type level
+  the keys become `Maybe`.
+- This works, but "fill in Nothing + union" is manual; one could make a
+  `rollup`/`groupingSets` combinator that turns it into a typed composition.
+- This is the least elegant part of SQL's "aggregation shape"; theoretically it is
+  the coproduct of `groupBy`, and in practice it may need sugar.
 
-### 例 7：左连接 + 聚合 + NULL
+### Example 7: left join + aggregation + NULL
 
-SQL：
+SQL:
 
 ```sql
 SELECT u.id,
@@ -366,7 +397,7 @@ LEFT JOIN orders o ON u.id = o.user_id
 GROUP BY u.id;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 user_totals =
@@ -377,30 +408,32 @@ user_totals =
       , order_id = r <&> .id        -- Maybe int
       }
   & summarize (.user_id)
-      { total = coalesce 0 (sum .amount)      -- 语义 1：NULL 当 0
-      , n     = countOfMaybe (.order_id)      -- 语义 2：只数匹配行
+      { total = coalesce 0 (sum .amount)      -- semantics 1: NULL as 0
+      , n     = countOfMaybe (.order_id)      -- semantics 2: count only matched rows
       }
 ```
 
-**观察：**
+**Observations:**
 
-- 同一个"左连接 + 聚合"有两种常见语义：
-  1. `SUM(COALESCE(amount, 0))`：没匹配当作 0；
-  2. `SUM(amount)`：没匹配是 NULL；`COALESCE 0` 只在最后。
-- 类型能区分它们：`sum .amount` 输入是 `Maybe`，结果也是 `Maybe`；
-  `coalesce 0` 把它变成非空；`countOfMaybe` 只数 `Just`。
-  这正是 `Fold1`/`Fold0` 的用武之地。
-- 表达式比 SQL 长，因为外连接的 `Maybe` 必须显式摊平；但语义是清楚的。
-- 如果 `leftJoin` 直接摊平右侧字段（冲突类型报错），写法会短一些；
-  这是 API/语法决策，见 §9。
+- The same "left join + aggregation" has two common semantics:
+  1. `SUM(COALESCE(amount, 0))`: no match counts as 0;
+  2. `SUM(amount)`: no match is NULL; `COALESCE 0` only at the end.
+- Types can distinguish them: `sum .amount` takes a `Maybe` and also returns a
+  `Maybe`; `coalesce 0` makes it non-null; `countOfMaybe` counts only `Just`.
+  This is exactly where `Fold1`/`Fold0` earn their keep.
+- The expression is longer than the SQL, because the `Maybe` of the outer join has
+  to be flattened explicitly; but the semantics are clear.
+- If `leftJoin` flattened the right-hand fields directly (raising an error on
+  colliding types), the code would be shorter; that is an API/syntax decision, see
+  §9.
 
 ---
 
-## 4. 集合/子查询层
+## 4. The set/subquery layer
 
-### 例 8：`UNION ALL` vs `UNION` vs `DISTINCT`
+### Example 8: `UNION ALL` vs `UNION` vs `DISTINCT`
 
-SQL：
+SQL:
 
 ```sql
 SELECT id, email FROM customers
@@ -414,43 +447,45 @@ SELECT DISTINCT id, email FROM (
 ) t;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 all_contacts =
   (customers & fmap (\c -> { id = c.id, email = c.email }))
   <> (suppliers & fmap (\s -> { id = s.id, email = s.email }))
 
--- UNION ALL：bag 加法，保留重复
+-- UNION ALL: bag addition, duplicates kept
 unique = distinct all_contacts
 ```
 
-**观察：**
+**Observations:**
 
-- `<>` 是 `Semigroup`（bag union），`distinct` 是商到集合；`UNION` =
-  `distinct . (<>)`。两种语义显式，不会把 `UNION`/`UNION ALL` 搞混。
-- 行的名字/顺序必须一致；类型级 `SameRow` 检查；不同顺序可以自动按名对齐
-  （设计选择）或者报错。
-- `distinct` 不是半环同态，不能随意下推/重排；这是它单独一层的原因。
+- `<>` is a `Semigroup` (bag union), `distinct` is the quotient to a set;
+  `UNION` = `distinct . (<>)`. Both semantics are explicit, so `UNION` and
+  `UNION ALL` cannot be confused.
+- Row names/order must agree; a type-level `SameRow` check; different orders can
+  be aligned automatically by name (a design choice) or raise an error.
+- `distinct` is not a semiring homomorphism and cannot be pushed down/reordered
+  freely; this is why it is a layer of its own.
 
-### 例 9：`EXISTS`、`NOT EXISTS`、`IN`
+### Example 9: `EXISTS`, `NOT EXISTS`, `IN`
 
-SQL：
+SQL:
 
 ```sql
--- 有订单的客户
+-- customers with orders
 SELECT c.id FROM customers c
 WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
 
--- 没有订单的客户
+-- customers without orders
 SELECT c.id FROM customers c
 WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
 
--- IN 列表
+-- IN list
 SELECT id FROM customers WHERE region IN ('EU', 'APAC');
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 with_orders =
@@ -463,20 +498,23 @@ eu_apac =
   customers & filter (\c -> c.region `elem` ["EU", "APAC"])
 ```
 
-**观察：**
+**Observations:**
 
-- `EXISTS`/`NOT EXISTS` = semijoin/antijoin；`IN (subquery)` = semijoin；
-  `IN (list)` = `elem`/`inList`。它们都有类型（`semiJoin` 保留左行，
-  `antiJoin` 保留无匹配左行）。
-- `NOT IN` 的 SQL 三值逻辑是陷阱：子查询里有 NULL 时，`NOT IN` 可能一行都不返回。
-  `antiJoin` 的语义是 `NOT EXISTS`（不是 `NOT IN`）；如果要精确 `NOT IN`，
-  需要显式处理 `NULL`。这正是"为什么不能把 3VL 藏起来"的例子。
-- 泛化的相关子查询（`EXISTS` 里带复杂聚合/多层相关）超出 semijoin 能表达的范围；
-  核心层可以拒绝或降级到 `sql` 模板；或者用 `let`/子查询组合。
+- `EXISTS`/`NOT EXISTS` = semijoin/antijoin; `IN (subquery)` = semijoin;
+  `IN (list)` = `elem`/`inList`. All of them are typed (`semiJoin` keeps the left
+  rows, `antiJoin` keeps the left rows with no match).
+- `NOT IN`'s SQL three-valued logic is a trap: when the subquery contains NULL,
+  `NOT IN` can return no rows at all. `antiJoin` has the semantics of
+  `NOT EXISTS` (not `NOT IN`); to get an exact `NOT IN`, NULL must be handled
+  explicitly. This is exactly the example for "why 3VL cannot be hidden".
+- Generalised correlated subqueries (complex aggregation / several levels of
+  correlation inside `EXISTS`) exceed what semijoin can express; the core layer
+  may reject them or downgrade to an `sql` template; or combine them with
+  `let`/subqueries.
 
-### 例 10：相关标量子查询
+### Example 10: correlated scalar subqueries
 
-SQL：
+SQL:
 
 ```sql
 SELECT c.id,
@@ -484,30 +522,32 @@ SELECT c.id,
 FROM customers c;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 customer_max =
   leftJoin orders (\c o -> c.id == o.customer_id) customers
   & fmap \{ l, r } -> { id = l.id, amount = r <&> .amount }
-  & summarize (.id) { max_amount = max .amount }   -- Maybe，未匹配为 NULL
+  & summarize (.id) { max_amount = max .amount }   -- Maybe, unmatched is NULL
 ```
 
-**观察：**
+**Observations:**
 
-- 相关标量子查询 = 左连接 + 分组 + 聚合；SQL 可能 decorrelate 成 join/group，
-  也可能逐行执行；表达式层面就是后者语义。
-- 结果类型 `Maybe`（未匹配 = NULL），与 SQL 标量子查询一致。
-- 相关的 `COUNT/SUM`、`EXISTS` 都可以用同样模式；`LATERAL` 这种"右表依赖左表
-  整行"的任意相关查询是边界，核心演算可以拒绝。
+- A correlated scalar subquery = left join + group + aggregate; SQL may
+  decorrelate it into a join/group, or execute it row by row; at the expression
+  level it is the latter semantics.
+- Result type `Maybe` (no match = NULL), consistent with an SQL scalar subquery.
+- The correlated `COUNT/SUM` and `EXISTS` cases all use the same pattern;
+  `LATERAL`-style arbitrary correlated queries, where the right table depends on
+  the whole left row, are the boundary, and the core calculus may reject them.
 
 ---
 
-## 5. 呈现层：窗口与有序
+## 5. The presentation layer: windows and ordering
 
-### 例 11：Top-N per group
+### Example 11: Top-N per group
 
-SQL：
+SQL:
 
 ```sql
 SELECT id, user_id, amount, rn
@@ -519,7 +559,7 @@ FROM (
 WHERE rn <= 3;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 top3 =
@@ -529,18 +569,20 @@ top3 =
   & filter (.rn <= 3)
 ```
 
-**观察：**
+**Observations:**
 
-- 窗口是**关系层之外的另一个阶段**：`window` 产出带窗口列的行，
-  然后 `filter`；不能在同一个 stage 里既算窗口又过滤（SQL 也不允许）。
-  这就是 phase/grade 的意义。
-- `window` 的类型可以要求 `Ordered`/分区结构；`rowNumber` 是 comonadic
-  位置操作；`rank`/`denseRank` 同类。
-- SQL 需要子查询；表达式只需要两个 stage；归一化决定 SQL 形状。
+- A window is **another stage outside the relational layer**: `window` produces
+  rows with the window columns, and then `filter` runs; one cannot both compute a
+  window and filter in the same stage (SQL does not allow it either). This is what
+  phase/grade means.
+- `window`'s type can require `Ordered`/a partition structure; `rowNumber` is a
+  comonadic positional operation; `rank`/`denseRank` are the same kind.
+- SQL needs a subquery; the expression needs only two stages; normalisation
+  decides the SQL shape.
 
-### 例 12：running sum、lag、占比
+### Example 12: running sum, lag, share
 
-SQL：
+SQL:
 
 ```sql
 SELECT id, user_id, amount,
@@ -551,7 +593,7 @@ SELECT id, user_id, amount,
 FROM orders;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 running =
@@ -564,19 +606,21 @@ running =
   & fmap (\o -> { o | share = o.amount / o.total })
 ```
 
-**观察：**
+**Observations:**
 
-- `runningFrame`/`wholePartition` 是 frame 值；`sum` 在窗口里的类型是
-  `WindowFold`，帧可能为空 → `Maybe`；`wholePartition` 非空 →
-  可以给非空类型（如果分区非空）。
-- `lag` 在分区边缘返回 `Maybe`；`share` 计算要处理 `Nothing`/0。
-- 窗口里也可以有 `count`/`avg`；窗口和聚合是同一套 `Semigroup` 值，
-  只是作用在"帧"而不是"组"上——这是很漂亮的统一。
-- 窗口不能嵌套；可以分多个 stage 算。
+- `runningFrame`/`wholePartition` are frame values; the type of `sum` inside a
+  window is `WindowFold`; a frame may be empty → `Maybe`; `wholePartition` is
+  non-empty → a non-empty type can be given (if the partition is non-empty).
+- `lag` returns `Maybe` at the partition edges; the `share` computation has to
+  handle `Nothing`/0.
+- Windows can also contain `count`/`avg`; windows and aggregates are the same set
+  of `Semigroup` values, only acting on a "frame" instead of a "group" — a very
+  pretty unification.
+- Windows cannot nest; use several stages.
 
-### 例 13：`DISTINCT ON` / 每组第一行
+### Example 13: `DISTINCT ON` / the first row of each group
 
-SQL：
+SQL:
 
 ```sql
 SELECT DISTINCT ON (user_id) *
@@ -584,7 +628,7 @@ FROM orders
 ORDER BY user_id, created_at DESC;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 latest =
@@ -594,16 +638,18 @@ latest =
   & filter (.rn == 1)
 ```
 
-**观察：**
+**Observations:**
 
-- `DISTINCT ON` 本质上是"按某个顺序取每组第一行"，是窗口/有序层的组合，
-  不是关系层的 `distinct`。
-- 表达式直接表达语义；SQL 的 `DISTINCT ON` 是语法糖/方言特性，归一化时可以
-  选择生成 `DISTINCT ON`（Postgres）或窗口子查询（其他方言）。
+- `DISTINCT ON` is essentially "take the first row of each group in some order",
+  a combination of the window/ordering layer, not `distinct` of the relational
+  layer.
+- The expression states the semantics directly; SQL's `DISTINCT ON` is
+  sugar/dialect feature, and normalisation may choose to emit `DISTINCT ON`
+  (Postgres) or a window subquery (other dialects).
 
-### 例 14：分页与 NULL 排序
+### Example 14: pagination and NULL ordering
 
-SQL：
+SQL:
 
 ```sql
 SELECT id, name FROM users
@@ -611,7 +657,7 @@ ORDER BY name ASC NULLS FIRST, id DESC
 LIMIT 20 OFFSET 40;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 page2 =
@@ -620,20 +666,22 @@ page2 =
   & page 40 20
 ```
 
-**观察：**
+**Observations:**
 
-- `page skip take` 一个算子；不存在"先 limit 再 offset"。
-- `ascNullsFirst` 是显式排序键，不依赖 Haskell `Maybe` 的 `Ord`（那会把
-  `Nothing` 排最前，和 SQL 的 NULL 语义不一定一致）。
-- `page` 只能在 `Ordered` 上用；没排序的分页是类型错误。
+- `page skip take` is one operator; there is no "limit first, then offset".
+- `ascNullsFirst` is an explicit sort key, not relying on Haskell `Maybe`'s `Ord`
+  (which would sort `Nothing` first, not necessarily matching SQL's NULL
+  semantics).
+- `page` can only be used on `Ordered`; pagination without sorting is a type
+  error.
 
 ---
 
-## 6. 复用、CTE、参数
+## 6. Reuse, CTEs, parameters
 
-### 例 15：CTE / 重复子查询
+### Example 15: CTEs / repeated subqueries
 
-SQL：
+SQL:
 
 ```sql
 WITH paid AS (
@@ -644,7 +692,7 @@ FROM paid p JOIN paid q ON p.user_id = q.user_id
 GROUP BY p.user_id;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 paid = orders & filter (.status == "paid")
@@ -658,50 +706,55 @@ report =
   & summarize (.user_id) { n = count }
 ```
 
-**观察：**
+**Observations:**
 
-- 查询是值，`paid` 可以复用；归一化决定内联还是 CTE（共享子树）。
-- 不需要专门的 `WITH` 语法；`let`/顶层定义就是 CTE。
-- 共享的语义是 bag/重复的；如果 `paid` 被用两次，SQL 的 CTE 可能物化，
-  也可能内联；这是 presentation/性能问题，不是语义问题。
+- Queries are values, so `paid` can be reused; normalisation decides between
+  inlining and a CTE (a shared subtree).
+- No dedicated `WITH` syntax is needed; `let`/top-level definitions are CTEs.
+- Sharing has bag/duplicate semantics; if `paid` is used twice, SQL's CTE may
+  materialise it or inline it; that is a presentation/performance question, not a
+  semantics question.
 
-### 例 16：参数化查询（修真实工程的 bug）
+### Example 16: parametrised queries (fixing a bug from real engineering)
 
-真实工程里曾经这样写（参数经过 projection 后丢失）：
+The real project once wrote it like this (the parameter was lost after
+projection):
 
 ```cagara
 f = pd => a & where (.k == pd) & select { k2 = .k } & where (.k2 >= pd)
 # error: no column `k2`; available: k, status
 ```
 
-在两级/staged 设计里：
+In the two-level/staged design:
 
 ```cagara-fragment
 f : Param Date -> Rel { k : string, k2 : string }
 f d =
   do
     x <- a
-    guard (x.k == ~d)          -- ~d：把宿主参数插入查询
+    guard (x.k == ~d)          -- ~d: splice the host parameter into the query
     pure { k = x.k, k2 = x.k }
   & filter (.k2 >= ~d)
 ```
 
-**观察：**
+**Observations:**
 
-- `d : Param Date` 是宿主值，不是行表达式；它不会和行类型做 unification，
-  所以经过 projection 后仍然可见；同一个参数出现在 join 两侧也不会丢行。
-- `~d` 是 LID 风格的反引用/反引用占位；归一化后是 SQL 参数或字面量，
-  一条 SQL。
-- 这是类型化舞台（two-level）的直接收益；也是之前真实工程里"参数化查询
-  塑造了整个代码结构"的根因。
+- `d : Param Date` is a host value, not a row expression; it is not unified with
+  row types, so it remains visible after projection; and the same parameter
+  appearing on both sides of a join does not drop rows either.
+- `~d` is a LID-style anti-quotation / anti-quotation placeholder; after
+  normalisation it becomes an SQL parameter or a literal, in one SQL statement.
+- This is the direct payoff of the typed stage (two-level); it is also the root
+  cause of "the parametrised query shaped the entire code structure" in the
+  earlier real project.
 
 ---
 
-## 7. 值域：日期、Decimal、NULL
+## 7. The value domain: dates, Decimal, NULL
 
-### 例 17：按月分组（避免 `EXTRACT(MONTH)` 的跨年 bug）
+### Example 17: group by month (avoiding the `EXTRACT(MONTH)` cross-year bug)
 
-SQL：
+SQL:
 
 ```sql
 SELECT DATE_TRUNC('month', created_at) AS month, COUNT(*) AS n
@@ -710,7 +763,7 @@ GROUP BY 1
 ORDER BY 1;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 monthly =
@@ -719,15 +772,16 @@ monthly =
   & sortOn (asc .month)
 ```
 
-**观察：**
+**Observations:**
 
-- `month` 返回 `int`，按它分组会把不同年份的同月合并；`dateTrunc Month`
-  返回 `Date`，类型阻止这个错误。
-- `dateTrunc` 的 `Month` 是一个单位（可以是 ADT/类型级），不是魔术字符串。
+- `month` returns `int`, and grouping by it merges the same month across different
+  years; `dateTrunc Month` returns `Date`, and the type prevents this error.
+- `Month` in `dateTrunc` is a unit (possibly an ADT/type-level), not a magic
+  string.
 
-### 例 18：金额（Decimal）
+### Example 18: money (Decimal)
 
-SQL：
+SQL:
 
 ```sql
 SELECT user_id, SUM(amount) AS total
@@ -735,76 +789,81 @@ FROM payments
 GROUP BY user_id;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 payments : Rel { user_id = int, amount = Decimal 18 2 }
 & summarize (.user_id) { total = sum .amount }
 ```
 
-**观察：**
+**Observations:**
 
-- `Decimal 18 2` 是类型；`sum` 是 `Semigroup`；`float` 不能静默混入。
-- SQL 后端生成 `DECIMAL(18,2)`；如果引擎/方言不支持，类型级 capability
-  报错（见 §9）。
+- `Decimal 18 2` is a type; `sum` is a `Semigroup`; `float` cannot be mixed in
+  silently.
+- The SQL backend emits `DECIMAL(18,2)`; if the engine/dialect does not support
+  it, a type-level capability reports an error (see §9).
 
-### 例 19：NULL 语义
+### Example 19: NULL semantics
 
-SQL：
+SQL:
 
 ```sql
-SELECT id FROM t WHERE x = 1;        -- NULL x 不匹配
+SELECT id FROM t WHERE x = 1;        -- NULL x does not match
 SELECT id FROM t WHERE x IS NULL;
-SELECT id FROM t WHERE NOT (x = 1);  -- NULL x 仍不匹配
+SELECT id FROM t WHERE NOT (x = 1);  -- NULL x still does not match
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 -- x : Maybe int
-eq_one = t & filter (\r -> r.x == just 1)      -- 只有 Just 1
+eq_one = t & filter (\r -> r.x == just 1)      -- only Just 1
 is_null = t & filter (isNothing .x)
--- 若想要 SQL 的 3VL "NOT (x=1)"：
-not_one = t & filter (whereTrue (\r -> not (r.x == just 1)))  -- 显式
+-- if you want SQL's 3VL "NOT (x=1)":
+not_one = t & filter (whereTrue (\r -> not (r.x == just 1)))  -- explicit
 ```
 
-**观察：**
+**Observations:**
 
-- `filter` 要求 `Bool`，所以 `Maybe` 比较必须显式：`r.x == just 1` 是 `Bool`
-  （`eqMaybe`），不是 unknown；`NOT` 后仍然只匹配非 NULL 的 1，语义和 SQL
-  `WHERE NOT (x = 1)` 对 NULL 的行为不同。Cagara 需要明确选哪一种；
-  用 `whereTrue`/`isTrue` 或 `eqMaybe` 表达。
-- 这是"2VL 边界"的设计：值层 `Maybe`，谓词层 2VL；和 SQL 的完整 3VL
-  有差异，但更可组合。要忠实 SQL，则谓词层要 3VL。
-- 例子说明：**NULL 不是简单的 `Maybe`**；它和 `WHERE`/`NOT IN`/`EXISTS`
-  的交互需要单独设计。
+- `filter` requires `Bool`, so `Maybe` comparisons must be explicit:
+  `r.x == just 1` is a `Bool` (`eqMaybe`), not unknown; after `NOT` it still
+  matches only the non-NULL 1, which differs from SQL `WHERE NOT (x = 1)`'s
+  behaviour for NULL. Cagara has to choose one of them explicitly; express it with
+  `whereTrue`/`isTrue` or `eqMaybe`.
+- This is the "2VL boundary" design: `Maybe` at the value layer, 2VL at the
+  predicate layer; it differs from SQL's full 3VL, but it composes better. To be
+  faithful to SQL, the predicate layer would have to be 3VL.
+- The example shows: **NULL is not simply `Maybe`**; its interaction with
+  `WHERE`/`NOT IN`/`EXISTS` needs separate design.
 
 ---
 
-## 8. 边界与硬例子
+## 8. Boundaries and hard examples
 
-### 8.1 `median`/`percentile`：不是半群
+### 8.1 `median`/`percentile`: not a semigroup
 
 ```sql
 SELECT user_id, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount) AS median
 FROM orders GROUP BY user_id;
 ```
 
-表达式（一种写法）：
+Expression (one way to write it):
 
 ```cagara-fragment
 & summarize (.user_id) { amounts = Collect .amount }   -- list monoid
 & fmap (\g -> { g | median = percentile 0.5 g.amounts })
 ```
 
-**观察：**
+**Observations:**
 
-- `median` 不是 `foldMap1` 能直接算的半群；需要 `Collect`（list）再后处理，
-  或者 `sql` 模板/窗口 `percentile`。
-- 这是"聚合 = 半群"的边界：大部分聚合是半群，但不是全部。类型上要区分
-  `Fold1`（可折叠）和 `PostProcess`（收集后计算）。
+- `median` is not a semigroup that `foldMap1` can compute directly; it needs
+  `Collect` (list) plus post-processing, or an `sql` template/window
+  `percentile`.
+- This is the boundary of "aggregation = semigroup": most aggregates are
+  semigroups, but not all. The types must distinguish `Fold1` (foldable) from
+  `PostProcess` (collect, then compute).
 
-### 8.2 递归 CTE
+### 8.2 Recursive CTEs
 
 ```sql
 WITH RECURSIVE org AS (
@@ -816,7 +875,7 @@ WITH RECURSIVE org AS (
 SELECT * FROM org;
 ```
 
-表达式：
+Expression:
 
 ```cagara-fragment
 org = fix \self ->
@@ -829,90 +888,106 @@ org = fix \self ->
         pure { e | depth = o.depth + 1 })
 ```
 
-**观察：**
+**Observations:**
 
-- 递归是独立的 `fix` 层；`SQL-λ` 核心不含它；语义是最小不动点，
-  需要单调/终止性；SQL 递归 CTE 是其一个后端。
-- 不能把递归塞进 `do`/monoid；它需要单独的类型规则和语义。
+- Recursion is a separate `fix` layer; the `SQL-λ` core does not contain it; its
+  semantics is a least fixed point and needs monotonicity/termination; the SQL
+  recursive CTE is one of its backends.
+- Recursion cannot be squeezed into `do`/the monoid; it needs its own typing rules
+  and semantics.
 
 ### 8.3 `GROUPING SETS` / `ROLLUP`
 
-见例 6：多个 `summarize` + union + `Nothing` key；可以做糖，但类型上
-key 变 `Maybe`，且 `GROUPING()` 指示列另说。
+See Example 6: several `summarize` + union + `Nothing` keys; sugar is possible,
+but at the type level the key becomes `Maybe`, and the `GROUPING()` indicator
+column is a separate matter.
 
-### 8.4 `LATERAL` / 任意相关子查询
+### 8.4 `LATERAL` / arbitrary correlated subqueries
 
-- semijoin/antijoin/标量聚合覆盖常见相关子查询；
-- `LATERAL`（右表引用左表整行、且每行不同）超出"关系核 + fold"；
-  核心可以拒绝或走 `sql` escape hatch；
-- 这是"关系层 + 集合层"的边界，不必强行表达。
+- semijoin/antijoin/scalar aggregation cover the common correlated subqueries;
+- `LATERAL` (the right table refers to the whole left row, and differently per
+  row) is beyond "relational core + fold"; the core may reject it or go through
+  the `sql` escape hatch;
+- this is the boundary of "relational layer + set layer", and there is no need to
+  force an encoding.
 
-### 8.5 窗口帧/命名窗口
+### 8.5 Window frames / named windows
 
-- 帧（`ROWS BETWEEN ...`）是 comonadic 结构的一部分；命名窗口可做 `let`
-  共享；
-- 帧可以为空 → `Maybe`；`wholePartition` 非空 → 非空；
-- 窗口不能嵌套；多个 stage。
+- frames (`ROWS BETWEEN ...`) are part of the comonadic structure; named windows
+  can be shared via `let`;
+- a frame may be empty → `Maybe`; `wholePartition` is non-empty → non-empty;
+- windows cannot nest; use several stages.
 
-### 8.6 方言差异
+### 8.6 Dialect differences
 
-- `FULL JOIN`（MySQL 不支持）、`NULLS FIRST`（方言差异）、`DECIMAL`
-  精度、整数除法、日期函数；
-- 类型级 capability：`Supports d feature`；未支持 = 类型错误；
-- 同一表达式在不同方言下生成不同 SQL，但语义由 capability 约束。
+- `FULL JOIN` (not supported by MySQL), `NULLS FIRST` (dialect differences),
+  `DECIMAL` precision, integer division, date functions;
+- type-level capability: `Supports d feature`; unsupported = type error;
+- the same expression generates different SQL under different dialects, but the
+  semantics are constrained by the capability.
 
 ---
 
-## 9. 从例子里读出的设计结论
+## 9. Design conclusions read off the examples
 
-### 9.1 最自然的表达
+### 9.1 The most natural expressions
 
-1. **关系层用 `do`/comprehension**：过滤、投影、内连接、自连接、
-   半连接都可以用"生成器 + guard + pure"统一表达；
-   变量限定天然解决列名冲突。
-2. **聚合层用 `groupBy` + `foldMap1`**：`sum/count/avg/min/max/
-   countDistinct/sumIf` 都是 `Semigroup` 值；`summarize` 是糖；
-   `HAVING` = `filter`。
-3. **顺序/窗口用独立的 ordered/comonad 层**：`window` + `sortOn` + `page`；
-   窗口/顺序不能混进关系层；分页只有一个算子。
-4. **集合层显式**：`<>`（bag）与 `distinct`（set）分开；`UNION` =
-   `distinct . <>`；`EXCEPT`/`INTERSECT` 单独。
-5. **复用/参数用 `let`/`Param`**：CTE 不需要专门语法；参数用两级舞台。
-6. **类型层**：`NonEmpty` 组、`Ordered`、`Nat`、`Decimal`、`Maybe`、
-   `Disjoint`/`Merge`、dialect capability。
+1. **The relational layer uses `do`/comprehension**: filtering, projection, inner
+   join, self-join and semijoin can all be expressed uniformly as "generators +
+   guard + pure"; variable qualification solves column-name collisions for free.
+2. **The aggregation layer uses `groupBy` + `foldMap1`**: `sum/count/avg/min/max/
+   countDistinct/sumIf` are all `Semigroup` values; `summarize` is sugar;
+   `HAVING` = `filter`.
+3. **Ordering/windows use independent ordered/comonad layers**: `window` +
+   `sortOn` + `page`; windows/ordering cannot leak into the relational layer;
+   there is a single pagination operator.
+4. **The set layer is explicit**: `<>` (bag) and `distinct` (set) are separate;
+   `UNION` = `distinct . <>`; `EXCEPT`/`INTERSECT` stand alone.
+5. **Reuse/parameters use `let`/`Param`**: CTEs need no dedicated syntax;
+   parameters use the two-level stage.
+6. **The type layer**: `NonEmpty` groups, `Ordered`, `Nat`, `Decimal`, `Maybe`,
+   `Disjoint`/`Merge`, dialect capability. [Superseded: `Cons` now has 12
+   variants; the `Merge` constraint and the query-level `merge` primitive were
+   removed, and `Disjoint` is not a constraint in the implementation either — a
+   join's output is `joinOverlay`, which keeps colliding columns renamed
+   `right_<name>`. See EFFECT-SYSTEM.md §6.2.]
 
-### 9.2 最别扭的地方
+### 9.2 The most awkward places
 
-1. **外连接 + 摊平 + NULL**：`Maybe` 传播让记录字段变成 `Maybe`，
-   `sum`/`count` 的语义要靠 `Maybe` 半群选择；语法上需要 `.?`/`<&>` 或
-   `flattenLeft` 之类，待设计。
-2. **`GROUPING SETS`/`ROLLUP`**：多个 `summarize` + `Nothing` + union，
-   手工；需要组合子/糖。
-3. **非半群聚合**（median/percentile）：`Collect` + 后处理或 SQL escape；
-   需要区分 `Fold` 与 `PostProcess`。
-4. **递归**：`fix` 独立层；终止性/单调性需要规则。
-5. **任意相关子查询/LATERAL**：核心边界；拒绝或 escape。
-6. **3VL**：`Maybe` + 2VL 谓词是选择，不是完整 SQL；要明确片段与等价性。
-7. **SQL 形状**：HAVING vs 派生表、CTE vs 内联、DISTINCT ON vs 窗口；
-   同一表达式多种 SQL，需要 shape pass/代价。
+1. **Outer join + flattening + NULL**: `Maybe` propagation turns record fields
+   into `Maybe`, and the semantics of `sum`/`count` depends on the choice of
+   `Maybe` semigroup; syntactically something like `.?`/`<&>` or `flattenLeft` is
+   needed, still to be designed.
+2. **`GROUPING SETS`/`ROLLUP`**: several `summarize` + `Nothing` + union, manual;
+   needs combinators/sugar.
+3. **Non-semigroup aggregates** (median/percentile): `Collect` + post-processing
+   or an SQL escape; need to distinguish `Fold` from `PostProcess`.
+4. **Recursion**: `fix` is a separate layer; termination/monotonicity need rules.
+5. **Arbitrary correlated subqueries/LATERAL**: the core boundary; reject or
+   escape.
+6. **3VL**: `Maybe` + 2VL predicates is a choice, not full SQL; the fragment and
+   its equivalences must be stated.
+7. **SQL shape**: HAVING vs derived table, CTE vs inline, DISTINCT ON vs window;
+   one expression, many SQL forms, needs a shape pass/cost.
 
-### 9.3 表达骨架（建议）
+### 9.3 The expression skeleton (proposed)
 
 ```text
 Query r
-  = Comprehension/do        : Rel r          -- SPJ/内连接
-  & GroupBy/Summarize       : Rel (k, m)     -- 聚合
-  & Window                  : Rel (r, w)     -- 窗口/有序
-  & SortOn/Page             : Ordered r      -- 呈现
-  & Distinct / Set          : 商层
-  & Maybe / LeftJoin        : 值层/外连接
+  = Comprehension/do        : Rel r          -- SPJ/inner join
+  & GroupBy/Summarize       : Rel (k, m)     -- aggregation
+  & Window                  : Rel (r, w)     -- window/ordered
+  & SortOn/Page             : Ordered r      -- presentation
+  & Distinct / Set          : quotient layer
+  & Maybe / LeftJoin        : value layer/outer join
 ```
 
-- 每一层是不同类型、不同代数；
-- `do` 块里不要有聚合；`summarize` 里不要有窗口；`window` 里不要有排序分页；
-- 这条约束同时是类型规则（phase/grade）和可读性规则。
+- each layer is a different type and a different algebra;
+- no aggregation inside a `do` block; no window inside `summarize`; no
+  ordering/pagination inside `window`;
+- this constraint is at once a typing rule (phase/grade) and a readability rule.
 
-### 9.4 一个可能的完整 surface
+### 9.4 A possible complete surface
 
 ```cagara-fragment
 report =
@@ -934,51 +1009,64 @@ report =
   & page 0 100
 ```
 
-- 读法是：先做关系（join/filter/project），再分组聚合，再窗口排名，
-  最后排序分页；
-- 每一段都能对应到 SQL，但不需要写 SQL 的嵌套子查询；
-- 类型：`sum/count` 非空（组非空），`rank` 是 `int`，`page` 要求
-  `Ordered`；`Maybe` 只在外连接/NULL 处出现。
+- the reading is: first the relational part (join/filter/project), then group and
+  aggregate, then window ranking, and finally sort and paginate;
+- every segment maps to SQL, but SQL's nested subqueries need not be written;
+- types: `sum/count` non-empty (groups are non-empty), `rank` is `int`, `page`
+  requires `Ordered`; `Maybe` appears only at outer joins/NULL.
 
 ---
 
-## 10. 待研究/待定的问题
+## 10. Questions to research / decide
 
-1. **外连接的输出模型**：嵌套 `Maybe row` vs 摊平 + `Disjoint`；字段访问
-   `r.amount : Maybe` 还是 `r <&> .amount`；如何保持可读。
-2. **聚合的 surface**：`summarize` 糖 vs 纯 `groupBy` + `foldMap1`；
-   多聚合、条件聚合、`FILTER` 的类型；`Fold1`/`Fold0` 如何暴露。
-3. **非半群聚合**：`median/percentile/mode/string_agg` 的类型/API；
-   `Collect` + 后处理 vs SQL 模板。
-4. **`GROUPING SETS`/`ROLLUP`**：类型化组合子；key 的 `Maybe` 表示；
-   `GROUPING()` 指示列。
-5. **`DISTINCT ON`/top-1**：窗口 vs `groupBy` + ordered first；
-   方言 lowering。
-6. **窗口帧/命名窗口**：comonad/Frame 的类型；空帧 `Maybe`；分区非空。
-7. **3VL**：2VL 边界 vs 完整 3VL；`NOT IN`/`EXISTS` 的语义；等价性。
-8. **递归**：`fix` 的类型/终止/单调；与 SQL 递归 CTE 的对应。
-9. **相关子查询/LATERAL**：核心表达 vs escape hatch；decorrelation。
-10. **SQL 形状**：HAVING vs 派生表、CTE vs 内联、DISTINCT ON vs 窗口、
-    join 顺序；代价模型与 presentation。
-11. **类型层**：`Group`/`NonEmpty`/`Ordered`/`Nat`/`Decimal`/`Disjoint`/
-    dialect capability；与 Haskell 类型类的映射。
-12. **等价性**：U-semiring/fold/comonad 律；SMT/差分；哪些片段可证。
-13. **Surface 的 Haskell 性**：`do`/comprehension 与管道 `&` 的混合；
-    `fmap`/`filter`/`<>`/`foldMap` 的命名；是否暴露 `Monad`/`Monoid`。
-14. **性能**：`do` join 的顺序/去重；free monad 归一化；CTE 决策。
+1. **The outer join's output model**: nested `Maybe row` vs flattened +
+   `Disjoint`; field access `r.amount : Maybe` or `r <&> .amount`; how to keep it
+   readable.
+2. **The aggregation surface**: `summarize` sugar vs plain `groupBy` +
+   `foldMap1`; the types of multiple aggregates, conditional aggregates and
+   `FILTER`; how to expose `Fold1`/`Fold0`.
+3. **Non-semigroup aggregates**: the type/API of
+   `median/percentile/mode/string_agg`; `Collect` + post-processing vs an SQL
+   template.
+4. **`GROUPING SETS`/`ROLLUP`**: a typed combinator; the `Maybe` representation
+   of keys; the `GROUPING()` indicator column.
+5. **`DISTINCT ON`/top-1**: window vs `groupBy` + ordered first; dialect
+   lowering.
+6. **Window frames/named windows**: the type of comonad/Frame; an empty frame as
+   `Maybe`; a non-empty partition.
+7. **3VL**: the 2VL boundary vs full 3VL; the semantics of `NOT IN`/`EXISTS`;
+   equivalences.
+8. **Recursion**: the type/termination/monotonicity of `fix`; its correspondence
+   with SQL recursive CTEs.
+9. **Correlated subqueries/LATERAL**: core expression vs escape hatch;
+   decorrelation.
+10. **SQL shape**: HAVING vs derived table, CTE vs inline, DISTINCT ON vs window,
+    join order; the cost model and presentation.
+11. **The type layer**: `Group`/`NonEmpty`/`Ordered`/`Nat`/`Decimal`/`Disjoint`/
+    dialect capability; the mapping to Haskell type classes.
+12. **Equivalences**: U-semiring/fold/comonad laws; SMT/differential; which
+    fragments are provable.
+13. **The Haskell-ness of the surface**: mixing `do`/comprehension with the `&`
+    pipeline; the naming of `fmap`/`filter`/`<>`/`foldMap`; whether to expose
+    `Monad`/`Monoid`.
+14. **Performance**: the order/deduplication of `do` joins; free monad
+    normalisation; CTE decisions.
 
 ---
 
-## 11. 一句话总结
+## 11. One-sentence summary
 
-> 用 Haskell 表达 SQL，最自然的不是"SQL 关键字 DSL"，而是：
+> To express SQL in Haskell, the most natural thing is not an "SQL-keyword DSL"
+> but:
 >
-> **`do`/comprehension 做关系（join/filter/project）→
-> `groupBy`/`foldMap1` 做聚合（monoid）→
-> `window` 做窗口（comonad）→ `sortOn`/`page` 做呈现（list）；
-> 集合/`distinct` 显式；外连接用 `Maybe`；参数用两级舞台。**
+> **`do`/comprehension for relations (join/filter/project) →
+> `groupBy`/`foldMap1` for aggregation (monoid) →
+> `window` for windows (comonad) → `sortOn`/`page` for presentation (list);
+> sets/`distinct` explicit; outer joins via `Maybe`; parameters via the two-level
+> stage.**
 >
-> 例子表明：大部分 SQL（SPJ、常见聚合、top-N、set ops、exists）都能
-> 干净地表达；真正的硬点是外连接 + NULL、非半群聚合、`GROUPING SETS`、
-> 递归、`LATERAL`、3VL、方言——这些应该显式分层/列边界，而不是塞进一个
-> 万能 `select` 语法。
+> The examples show that most SQL (SPJ, common aggregates, top-N, set ops, exists)
+> can be expressed cleanly; the genuinely hard points are outer joins + NULL,
+> non-semigroup aggregates, `GROUPING SETS`, recursion, `LATERAL`, 3VL and
+> dialects — these should be layered/boundary-marked explicitly rather than
+> stuffed into one universal `select` syntax.

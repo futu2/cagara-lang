@@ -1,34 +1,37 @@
-# 类型系统审计：实现 vs 理论
+# Type-system audit: implementation vs theory
 
-> 目的：在做论文之前，把**实现里实际运行的规则**逐条写出来，标出与
-> `CORE-CALCULUS.md` 草案的分歧，并判断每一处分歧是「实现缺陷」还是
-> 「草案太理想」。这是理论优先重构的事实基础。
+> Goal: before writing the paper, write down **the rules that actually run in the
+> implementation**, one by one, mark where they diverge from the `CORE-CALCULUS.md`
+> draft, and judge whether each divergence is an "implementation defect" or a
+> "draft that is too ideal". This is the factual basis for the theory-first refactor.
 >
-> 方法：只记录从代码可读出的规则，不写"应该是"。每个数字/规则都可追溯
-> 到文件与行号。
+> Method: record only the rules readable from the code, never "how it ought to be".
+> Every number/rule is traceable to a file and a line number.
 
 ---
 
-## 0. 一句话结论
+## 0. The conclusion in one sentence
 
-实现的推断是 **Hindley–Milner + 行多态 + 一个隐式的 phase 参数**。前两者有
-清晰的理论，第三个没有：`expr` 的 phase 是**由上下文推断的、语法上看不见的
-类型参数**，它使「同一个 surface 类型在不同位置有不同含义」。
+The implementation infers with **Hindley–Milner + row polymorphism + one implicit
+phase parameter**. The first two have a clean theory; the third does not: the phase
+of `expr` is a **type parameter inferred from context and invisible in the syntax**,
+which makes "the same surface type mean different things in different positions".
 
-这是"乱七八糟"感的来源，也是论文必须先解决的形式化缺口。
+That is the source of the "what a mess" feeling, and it is the formalisation gap the
+paper must close first.
 
 ---
 
-## 1. 类型表示（`check/ty.rs:10`）
+## 1. Type representation (`check/ty.rs:10`)
 
 ```rust
 enum Ty {
-    Var(u32),                 // 统一变量
-    Rigid(u32, String),       // 签名里的刚性变量，只与自己统一
-    Poly(u32, String),        // ??r —— 每次使用各自实例化
-    Gen(u32),                 // scheme 的量化变量
+    Var(u32),                 // unification variable
+    Rigid(u32, String),       // a rigid variable from a signature; unifies only with itself
+    Poly(u32, String),        // ??r -- instantiated separately at each use
+    Gen(u32),                 // a quantified variable of a scheme
     Con(&'static str, Vec<Ty>),
-    Nat(u32),                 // decimal 的精度/标度
+    Nat(u32),                 // precision/scale of `decimal`
     Fun(Box<Ty>, Box<Ty>),
     Row(Vec<(String, Ty)>, Box<Ty>),
     Empty,
@@ -37,101 +40,112 @@ enum Ty {
     Merge(Box<Ty>, Box<Ty>),
     MapValue(Box<Ty>, Box<Ty>),
     RemoveKey(Box<Ty>, Box<Ty>),
-    Sym(String),              // 字符串字面量当类型用
+    Sym(String),              // a string literal used as a type
 }
 ```
 
-### 1.1 与 Kind 的不一致
+[Superseded: the last three row-operation variants are gone. They became one
+neutral-term variant, `Stuck(RowOp, Vec<Ty>)`, so `merge`, `joinOverlay`,
+`mapValue` and `removeKey` share a single shape instead of one `Ty` case each --
+which is what let `zonk` reduce only `merge` and leave the others stuck forever.
+See EFFECT-SYSTEM.md §7.2 and TYPE-SYSTEM-SPEC.md §2.3.]
 
-`Kind` 只有四个（`check/ty.rs:321`）：
+### 1.1 The inconsistency with `Kind`
+
+`Kind` has only four variants (`check/ty.rs:321`):
 
 ```rust
 enum Kind { Type, Row, KeyMap, ValueMap }
 ```
 
-但 `Ty` 里有 **15 个变体**，其中 `Nat`、`Sym`、`KeyAffix` 都不属于任何一个
-kind，`Fun`/`Row`/`Empty` 的 kind 依赖参数。**实现里没有 kind 检查的通用
-机制**，只有一处特例（`infer.rs:1187`，`expected_kind == Kind::KeyMap`）。
+But `Ty` has **15 variants**, of which `Nat`, `Sym` and `KeyAffix` belong to no kind
+at all, while the kind of `Fun`/`Row`/`Empty` depends on their arguments. **The
+implementation has no general kind-checking mechanism**, only one special case
+(`infer.rs:1187`, `expected_kind == Kind::KeyMap`).
 
-草案 §1 定义了：
+The draft §1 defines:
 
 ```text
 K ::= Type | Row | Phase | Card | Dialect | Weight
 ```
 
-对比：草案有 `Phase` 这个 kind，实现没有 —— phase 被编码成 `Con("expr", ..)`
-的第一个参数。**这是第一个需要拍板的设计点。**
+By contrast: the draft has a `Phase` kind, the implementation does not -- phase is
+encoded as the first argument of `Con("expr", ..)`. **This is the first design point
+that needs a decision.**
 
 ---
 
-## 2. 表面类型 → 内部类型（`conv`，`infer.rs:846`）
+## 2. Surface type → internal type (`conv`, `infer.rs:846`)
 
-`conv(t, phase, names)` 的 `phase` 参数来自上下文。它对 `expr` 的处理
-（`infer.rs:975-1000`）：
+`conv(t, phase, names)`'s `phase` argument comes from the context. Its handling of
+`expr` (`infer.rs:975-1000`) is:
 
 ```rust
 "expr" => {
     let r = self.conv(&args[0], phase, names)?;
-    // expr ?r (row ?s) 是一条特例，走 record_expr
+    // expr ?r (row ?s) is a special case; it goes through record_expr
     if is_row_app(&args[1]) { return Ok(record_expr(phase, r, fresh_row(), output)); }
     let a = self.conv(&args[1], phase, names)?;
-    Ok(expr(phase.clone(), r, a))   // ← 插入用户没写的第三个参数
+    Ok(expr(phase.clone(), r, a))   // ← inserts the third argument the user never wrote
 }
 ```
 
-phase 从哪来（`infer.rs:836-843`）：
+Where the phase comes from (`infer.rs:836-843`):
 
-| surface 形状 | 传入的 `phase` |
+| surface shape | `phase` passed in |
 |---|---|
-| `expr ?r a` | **`self.fresh()`** —— 一个新统一变量 |
+| `expr ?r a` | **`self.fresh()`** -- a fresh unification variable |
 | `expr agg ?r a` | `con("agg")` |
 | `expr win ?r a` | `con("win")` |
 
-**结论**：表面的 `expr ?r a` 实际含义是 `expr g ?r a`，其中 `g` 是**待统一
-的变量**。用户看不到它，但它参与统一，失败时的报错来自它。
+**Conclusion**: the surface `expr ?r a` actually means `expr g ?r a`, where `g` is a
+**variable still to be unified**. The user cannot see it, but it takes part in
+unification, and the error on failure comes from it.
 
-### 2.1 更正（第 3 轮实测）
+### 2.1 Correction (measured, round 3)
 
-**这一节的判断是错的。** phase 不是「由上下文继承」，而是**由签名自身形状
-决定**（`infer.rs:820-843`）：
+**The judgement in this section is wrong.** The phase is not "inherited from the
+context"; it is **decided by the shape of the signature itself** (`infer.rs:820-843`):
 
-| 签名形状 | phase |
+| signature shape | phase |
 |---|---|
-| `expr ?r a` | **fresh 变量 → 被 `generalize_with` 量化** |
-| `agg (expr ?r a)` 作参数 | `agg` |
-| `win (expr ?r a)` 作参数 | `win` |
-| 同时有 agg 和 win 参数 | 报错 |
+| `expr ?r a` | **fresh variable → quantified by `generalize_with`** |
+| `agg (expr ?r a)` as a parameter | `agg` |
+| `win (expr ?r a)` as a parameter | `win` |
+| both an agg and a win parameter | error |
 
-也就是说 `expr ?r a` 是 `∀ (g : Phase). expr g ?r a` 的 HM 形式——
-**已经是显式量化，只是语法上不写出来**（HM 的标准做法）。
+That is, `expr ?r a` is the HM form of `∀ (g : Phase). expr g ?r a` -- **it is
+already explicit quantification, only not written out in the syntax** (the standard
+HM approach).
 
-实测：
+Measured:
 
-- `expr ?r int -> expr ?r int` 在 row 位置和 agg 位置**都能用**
-- `agg (expr ?r int) -> ...` **只能**用在 agg 位置
+- `expr ?r int -> expr ?r int` **works** in both a row and an agg position
+- `agg (expr ?r int) -> ...` **only** works in an agg position
 
-`scheme_result_expr`（`ty.rs:610`）的注释也证实：「A variable phase in a
-polymorphic signature: the call site's own phase is what matters」。
+The comment on `scheme_result_expr` (`ty.rs:610`) confirms it: "A variable phase in a
+polymorphic signature: the call site's own phase is what matters".
 
-所以这不是实现缺陷，是**文档缺失**：用户看不出 `agg (expr ...)` 这个形状
-会锁定 phase。详见 `CORE-CALCULUS-V2.md` §11。
+So this is not an implementation defect but **missing documentation**: the user
+cannot see that the shape `agg (expr ...)` pins the phase down. See
+`CORE-CALCULUS-V2.md` §11.
 
-真正的剩余问题：
-1. `scheme_result_expr` 对变量 phase 一律报 `Phase::Row`（近似，非精确）
-2. 用户无法**显式**要求某个 phase（只能通过 `agg (expr ...)` 间接表达）
-3. `expr agg ?r` 语法上不存在（`expr` 只收 2 个类型参数）
+The real remaining problems:
+1. `scheme_result_expr` always reports `Phase::Row` for a variable phase (an approximation, not exact)
+2. the user cannot **explicitly** demand a particular phase (only express it indirectly through `agg (expr ...)`)
+3. `expr agg ?r` does not exist syntactically (`expr` takes only 2 type arguments)
 
-**出路**（见 §7）只适用于「若要加显式语法」，不是修 bug。
+**The way out** (see §7) applies only "if explicit syntax is to be added"; it is not a bug fix.
 
 ---
 
-## 3. Phase 代数（`rules.rs:96`）
+## 3. The phase algebra (`rules.rs:96`)
 
 ```rust
 mix(a, b) -> Result<Phase, String>
 ```
 
-推导出的完整真值表：
+The full truth table derived:
 
 ```
             Const      Row      Agg      Win
@@ -141,64 +155,72 @@ Agg         Agg        ERR      Agg      ERR
 Win         Win        Win      ERR      Win
 ```
 
-性质（**实测**，16 格全跑，非对称 0、非结合 0）：
+Properties (**measured**, all 16 cells run, 0 asymmetries, 0 non-associativities):
 
-- **可交换**：`mix(a,b) == mix(b,a)`
-- **可结合**：`mix(mix(a,b),c) == mix(a,mix(b,c))`（在两边都有定义时）
-- **`Const` 是单位元**
-- **`Row` 是 `Agg` 的零元**：`mix(Row, Agg) = ERR`
-- **`Win` 吸收 `Row`**：`mix(Row, Win) = Win` —— 但 `mix(Agg, Win) = ERR`
+- **commutative**: `mix(a,b) == mix(b,a)`
+- **associative**: `mix(mix(a,b),c) == mix(a,mix(b,c))` (where both sides are defined)
+- **`Const` is the unit**
+- **`Row` is the zero of `Agg`**: `mix(Row, Agg) = ERR`
+- **`Win` absorbs `Row`**: `mix(Row, Win) = Win` -- but `mix(Agg, Win) = ERR`
 
-### 3.1 代数结构：不是格，是半序森林
+### 3.1 Algebraic structure: not a lattice, a partially ordered forest
 
-把 `mix` 看成部分运算，`ERR` 表示无定义。定义部分给出一个偏序：
+Read `mix` as a partial operation, with `ERR` meaning undefined. The defined part
+gives a partial order:
 
 ```
 Const ≤ Row ≤ Win
 Const ≤ Agg
 ```
 
-`Agg` 与 `Row`、`Win` 都**不可比较**，因此：
+`Agg` is **incomparable** with both `Row` and `Win`, therefore:
 
-- `Row ⊔ Agg` 无定义
-- `Agg ⊔ Win` 无定义
+- `Row ⊔ Agg` is undefined
+- `Agg ⊔ Win` is undefined
 
-**所以 `(Phase, mix)` 不是 join-semilattice**，而是"四点上带有两个无定义
-join 的部分半格"。这个刻画比"Phase: Row|Agg|Win"精确得多，论文应这样写，
-并解释为什么 `Agg` 与 `Row` 无 join（语义上：聚合消费行，不能与行共存）。
+**So `(Phase, mix)` is not a join-semilattice**, but "a partial semilattice on four
+points with two undefined joins". This characterisation is far more precise than
+"Phase: Row|Agg|Win"; the paper should say this, and explain why `Agg` and `Row` have
+no join (semantically: an aggregate consumes a row, so it cannot coexist with a row).
 
-另有一条（`rules.rs:120`）：
+There is one more rule (`rules.rs:120`):
 
 ```rust
 fn nested(what, p): Const | Row => Ok, Agg => Err, Win => Err
 ```
 
-即聚合/窗口不能嵌套。
+that is, aggregates/windows cannot nest.
 
-**这三条（mix、nested、以及 §2 的 phase 推断）合起来是实现的 phase 系统，
-草案 §1 只说 "Phase：Row | Agg | Win"，没有给代数。**
+**These three things (mix, nested, and the phase inference of §2) together are the
+implementation's phase system; the draft §1 only says "Phase: Row | Agg | Win", giving
+no algebra.**
 
 ---
 
-## 4. 隐式转换（`coerce`，`infer.rs:2705`）
+## 4. Implicit coercions (`coerce`, `infer.rs:2705`)
 
-**更正（第 7 轮）：实际是 11 条，不是 4 条。** 当时只 grep 了 `Ty::Con`
-开头的几条，漏了 `Row`/`Empty`/`list` 与末尾的兜底分支。完整列表见
-`CORE-CALCULUS-V2.md` §15。
+**Correction (round 7): there are actually 11 rules, not 4.** At the time I had only
+grepped the arms starting with `Ty::Con` and missed `Row`/`Empty`/`list` and the
+catch-all at the end. The full list is in `CORE-CALCULUS-V2.md` §15.
 
-四处，全部围绕 `expr`：
+[Superseded: `coerce` is now four functions plus a fallback -- `coerce_record_slot`,
+`coerce_value`, `coerce_sql_bridge`, `coerce_stage_entry` -- not one flat match over
+eleven arms. See EFFECT-SYSTEM.md §5, §9.]
 
-| 从 | 到 | 条件 |
+Four places, all around `expr`:
+
+| from | to | condition |
 |---|---|---|
 | `Row` / `Empty` | `record_expr` | `ea.len() == 4` |
 | `record_expr` | `expr` | `ra.len() == 4` |
-| 标量 `s` | `expr` | `s ∈ SCALARS`（6 个） |
-| `list a` | `expr` | `ea.len() == 3`，且 `a` 与 `ea[2]` 统一 |
+| scalar `s` | `expr` | `s ∈ SCALARS` (6 of them) |
+| `list a` | `expr` | `ea.len() == 3`, and `a` unifies with `ea[2]` |
 
 `SCALARS = ["int","float","string","bool","date","timestamp"]`
-（`check/reduce.rs:215`）。
+(`check/reduce.rs:215`).
 
-**这是"标量自动提升为表达式"**，等价于一条 subsumption：
+**This is "a scalar automatically promoted to an expression"**, equivalent to one
+subsumption:
 
 ```
 s ∈ {int,float,string,bool,date,timestamp}
@@ -206,116 +228,129 @@ s ∈ {int,float,string,bool,date,timestamp}
 Γ ⊢ e : s    ⟹    Γ ⊢ e : expr g r s
 ```
 
-注意**没有反向规则**（`expr` 不能降为标量）——除了 V2 §15 的规则 6，它适用于
-**行自由**的表达式。
+Note that there is **no reverse rule** (`expr` cannot be demoted to a scalar) --
+except rule 6 of V2 §15, which applies to **row-free** expressions.
 
-`decimal p s` 不在 `SCALARS` 里。第 9 轮查证：这是**设计一致**而非缺口 —
-`lift` 只提升**字面量**，而 `float → decimal` 可能丢精度，所以要求显式
-`toDecimal 18 2 x`。真正不对的只是 `lift` 的注释措辞，已改。见 V2 §15.7-15.8。
+`decimal p s` is not in `SCALARS`. Verified in round 9: this is **design
+consistency**, not a gap -- `lift` promotes **literals** only, and `float → decimal`
+may lose precision, so `toDecimal 18 2 x` is required explicitly. The only thing
+actually wrong was the wording of `lift`'s comment, which has been fixed. See
+V2 §15.7-15.8.
 
 ---
 
-## 5. 行多态的两个变量（`Ty::Poly` vs `Ty::Rigid`）
+## 5. The two row-polymorphism variables (`Ty::Poly` vs `Ty::Rigid`)
 
-| 写法 | 变体 | 统一行为 |
+| notation | variant | unification behaviour |
 |---|---|---|
-| `?r` | `Var` 或 `Rigid` | 普通统一 / 只与自己 |
-| `??r` | `Poly(u32, String)` | **永不统一**，使用点被 `freshen_poly` 换成新变量 |
+| `?r` | `Var` or `Rigid` | ordinary unification / only with itself |
+| `??r` | `Poly(u32, String)` | **never unifies**; the use site is replaced by a new variable via `freshen_poly` |
 
-`Poly` 的存在理由（`ty.rs:15-27` 注释）：一个 helper 拿一个行，若用 `?r`，
-它在 join 两侧是两个不同的行，统一就会报错；`??r` 让每次使用各自实例化。
+Why `Poly` exists (comment at `ty.rs:15-27`): a helper takes a row; with `?r` the two
+sides of a join would be two different rows, and unification would report an error;
+`??r` lets each use be instantiated separately.
 
-**这是一个真实的、有理论对应物的设计**（对应 row-polymorphism 的
-∀ 与 skolem 的区别），但实现用"永不统一 + 使用点刷新"实现，
-而不是标准的 ∀-elimination。论文需要说清等价性。
-
----
-
-## 6. 约束（`Cons`，`ty.rs:329`）
-
-延迟求解的约束有 13 种：`Overload`、`Filter`、`Project`、`Update`、`JoinOn`、
-`Set`、`Lit`、`Ascribe`、`Within`、`Omit`、`Merge`、`MapValue`、`JoinOut`。
-
-它们由 `solve()` 分派 `step_*`。**这套延迟约束没有出现在草案 §4 的 typing 规则里**
-——草案只给了推理规则，没给"约束生成 + 求解"这套机制。
-
-这可能是论文里最有价值的部分：**把 SQL 的语义约束（聚合必须分组、join 谓词
-两侧的 row 必须匹配）表达成可判定的约束系统**，而不是在推断里做特例。
+**This is a real design with a theoretical counterpart** (it corresponds to the
+difference between ∀ and a skolem in row polymorphism), but the implementation
+realises it as "never unify + refresh at the use site" rather than as standard
+∀-elimination. The paper needs to spell out the equivalence.
 
 ---
 
-## 7. 与草案的分歧清单
+## 6. Constraints (`Cons`, `ty.rs:329`)
 
-| # | 草案 | 实现 | 性质 |
+There are 13 kinds of deferred constraint: `Overload`, `Filter`, `Project`, `Update`,
+`JoinOn`, `Set`, `Lit`, `Ascribe`, `Within`, `Omit`, `Merge`, `MapValue`, `JoinOut`.
+
+[Superseded: `Cons` now has 12 variants -- `Merge` was removed. See EFFECT-SYSTEM.md
+§6.2.]
+
+They are dispatched to `step_*` by `solve()`. **This deferred-constraint machinery
+does not appear in the typing rules of draft §4** -- the draft gives only inference
+rules, not the "generate constraints + solve them" mechanism.
+
+This may be the most valuable part of the paper: **expressing SQL's semantic
+constraints (an aggregate must be grouped, the rows on both sides of a join predicate
+must match) as a decidable constraint system**, rather than as special cases inside
+inference.
+
+---
+
+## 7. The list of divergences from the draft
+
+| # | draft | implementation | nature |
 |---|---|---|---|
-| 1 | `K ::= Type \| Row \| Phase \| ...` | `Kind` 只有 4 个，无 Phase | **需拍板**：phase 进 kind，还是用 `g` 位置参数 |
-| 2 | `Expr (g :: Phase) r a` 显式 | `expr ?r a` 的 phase 被量化 | **原判"缺陷"错误**（见 §2.1） |
-| 3 | `Query r s`（索引 monad） | `ty.rs` 里无 `Query`，用 `Con("query", [row])` | 需拍板：是否引入索引 |
-| 4 | 未提约束系统 | 13 种 `Cons` + `solve` | **草案缺**：应写进 §4 |
-| 5 | 未提 `??r` 语义 | `Poly` 永不统一 | **草案缺**：应写进 §2 |
-| 6 | 未提隐式转换 | **11 条** `coerce`（原记 4 条） | **草案缺**：已写成 subsumption（V2 §15） |
-| 7 | `Maybe A` 是内建类型 | `Con("maybe", [a])` | 一致 |
+| 1 | `K ::= Type \| Row \| Phase \| ...` | `Kind` has only 4, no Phase | **needs a decision**: put phase into the kinds, or use a `g` position parameter |
+| 2 | `Expr (g :: Phase) r a` explicit | the phase of `expr ?r a` is quantified | **the original "defect" verdict is wrong** (see §2.1) |
+| 3 | `Query r s` (indexed monad) | no `Query` in `ty.rs`, uses `Con("query", [row])` | needs a decision: introduce the index or not [Superseded: the index was not adopted as a monad; `&` is function application, not a bind. See EFFECT-SYSTEM.md §4.6.] |
+| 4 | no constraint system | 13 kinds of `Cons` + `solve` [Superseded: 12 now; `Merge` was removed. See EFFECT-SYSTEM.md §6.2.] | **missing from the draft**: should go into §4 |
+| 5 | no `??r` semantics | `Poly` never unifies | **missing from the draft**: should go into §2 |
+| 6 | no implicit coercions | **11** `coerce` rules (originally recorded as 4) [Superseded: four functions plus a fallback. See EFFECT-SYSTEM.md §5.] | **missing from the draft**: now written as subsumption (V2 §15) |
+| 7 | `Maybe A` is a built-in type | `Con("maybe", [a])` | consistent |
 
 ---
 
-## 8. 建议的重构顺序
+## 8. Recommended refactoring order
 
-1. **先定 kinds**：给 `Ty` 的每个变体一个 kind，写 kind 检查规则。
-   这一步决定了 `Phase` 是否是 kind。
-2. **再定 `expr` 的 surface 形态**（§7 第 2 条）：三种选择见下。
-3. **把 `coerce` 写成 subsumption 规则**，并证明其可判定。
-4. **把 `Cons` 写成约束语言**，给生成规则与求解算法。
-5. 最后才动实现。
+1. **Settle the kinds first**: give every variant of `Ty` a kind, write the
+   kind-checking rules. This step decides whether `Phase` is a kind.
+2. **Then settle the surface shape of `expr`** (§7 item 2): three options below.
+3. **Write `coerce` as subsumption rules**, and prove them decidable.
+4. **Write `Cons` as a constraint language**, with generation rules and a solving
+   algorithm.
+5. Only then touch the implementation.
 
-### §8.1 `expr` 的三种可能
+### §8.1 The three possibilities for `expr`
 
-**A. surface 写全**：`expr row ?r a` / `expr agg ?r a` / `expr win ?r a`。
-- 优点：语法即语义，`conv` 变成纯语法翻译。
-- 缺点：每个签名多一个词，`prelude` 全部要改。
+**A. Write the surface out in full**: `expr row ?r a` / `expr agg ?r a` / `expr win ?r a`.
+- Advantage: syntax is semantics; `conv` becomes a pure syntactic translation.
+- Drawback: every signature gains a word; the whole prelude has to change.
 
-**B. 去掉内部 phase，用外层构造器**：`expr ?r a`、`agg (expr ?r a)`、`win (expr ?r a)`。
-- 优点：`expr` 只有一个含义，phase 是结构。
-- 缺点：`_+_` 等要同时接受 `expr` 与 `agg (expr)`，需要重载或子类型。
+**B. Drop the internal phase and use an outer constructor**: `expr ?r a`, `agg (expr ?r a)`, `win (expr ?r a)`.
+- Advantage: `expr` has only one meaning; the phase is structure.
+- Drawback: `_+_` and friends would have to accept both `expr` and `agg (expr)`, needing overloading or subtyping.
 
-**C. phase 作为 kind 变量显式量化**：`expr (g : Phase) ?r a`，签名可写 `∀g.`。
-- 优点：最贴近草案，能表达 `_+_` 的 phase 多态。
-- 缺点：需要 kind 系统与显式量化，工作量最大。
+**C. Quantify the phase explicitly as a kind variable**: `expr (g : Phase) ?r a`, so a signature can write `∀g.`.
+- Advantage: closest to the draft; can express `_+_`'s phase polymorphism.
+- Drawback: needs a kind system and explicit quantification; the most work.
 
-> 倾向 **C**：它是唯一能解释"`_+_` 对 row 和 agg 都成立"的方案，而 A/B 要么
-> 冗余要么需要重载。代价是真正实现 kinds，这正是论文需要的严谨性。
+> Leaning towards **C**: it is the only option that explains "`_+_` holds for both row
+> and agg", while A/B are either redundant or need overloading. The price is really
+> implementing kinds, which is exactly the rigour the paper needs.
 
 ---
 
-## 9. 字面量提升（`lift`，`infer.rs:2812`）
+## 9. Literal promotion (`lift`, `infer.rs:2812`)
 
 ```
-int    → int          （自反）
+int    → int          (reflexive)
 int    → float
 int    → decimal p s
 string → date
 string → timestamp
-int/string → Var       （记为 Cons::Lit 延迟解）
-其它         → 普通统一
+int/string → Var       (recorded as Cons::Lit, solved later)
+other      → ordinary unification
 ```
 
-`Cons::Lit` 是延迟的：`int` 与 `string` 遇到未知变量时**不立即决定**，
-而是挂起一个约束，等更多信息。这是实现"多态字面量"的方式。
+`Cons::Lit` is deferred: when `int` and `string` meet an unknown variable they do
+**not decide immediately**, but hang a constraint and wait for more information. That
+is how "polymorphic literals" are implemented.
 
-**注意 `bool` 不在提升表里**：`true` 不能当 `int` 用。
+**Note that `bool` is not in the promotion table**: `true` cannot be used as an `int`.
 
 ---
 
-## 10. 重载选择（`overload.rs`）
+## 10. Overload selection (`overload.rs`)
 
-三步（`overload.rs:85`、`121`）：
+Three steps (`overload.rs:85`, `121`):
 
-1. `fitting(m, cands, target)` —— 试统一，能统一的留下（试完回滚）
-2. `prefer(...)` —— 多于一个候选时打分
-3. 分数来自 `match_score` → `param_score` + `value_score`
+1. `fitting(m, cands, target)` -- try unification, keep what unifies (roll back afterwards)
+2. `prefer(...)` -- score when there is more than one candidate
+3. the score comes from `match_score` → `param_score` + `value_score`
 
-分数表（`overload.rs:229`、`260`，**启发式，非声明式**）：
+The score table (`overload.rs:229`, `260`, **heuristic, not declarative**):
 
-| 候选参数 | 实参 | 分 |
+| candidate parameter | argument | score |
 |---|---|---|
 | `expr ?r T` | `expr ?r T'` | `4 + value_score` |
 | `expr ?r T` | `Var` | 1 |
@@ -324,93 +359,103 @@ int/string → Var       （记为 Cons::Lit 延迟解）
 | `Con` | `expr ?r T` | −2 |
 | `Con` | `Var` | 0 |
 
-`value_score` 再按 maybe/变量组合给 −3…+3。
+`value_score` then gives −3…+3 by the maybe/variable combination.
 
-**更正（第 6 轮）：这个判断过重。** 三条证据表明它不是无原则的打分器：
+**Correction (round 6): that judgement was too heavy.** Three pieces of evidence show
+it is not an unprincipled scorer:
 
-1. **只在参数类型已解析时生效**（`prefer` 的第三层
-   `ranked_on_resolved_arguments`）。未解析时整个决策**推迟**到仲裁阶段，
-   不猜测。
-2. **分数相等 = 歧义**（`winners.len() > 1` → `ambiguous use`），从不因声明
-   顺序静默取一个。
-3. 每条分数都能读出意图：`expr` 参数配 `expr` 实参得 +4（行表达式要行索引
-   参数），`maybe` 候选配未知实参得 −1（语言默认非空）。
+1. **it only takes effect once the argument types are resolved** (`prefer`'s third
+   layer, `ranked_on_resolved_arguments`). While they are unresolved the whole
+   decision is **deferred** to the arbitration phase, with no guessing.
+2. **equal scores = ambiguity** (`winners.len() > 1` → `ambiguous use`); it never
+   silently picks one because of declaration order.
+3. each score reads out its intent: an `expr` parameter with an `expr` argument gets
+   +4 (a row expression wants a row-index parameter), a `maybe` candidate with an
+   unknown argument gets −1 (the language is non-null by default).
 
-**传递性**：对固定实参，每个候选得一个标量，标量比较必然传递。所以不存在
-非传递性——更不需要用偏序替换。
+**Transitivity**: for a fixed argument each candidate gets a scalar, and comparison of
+scalars is necessarily transitive. So there is no non-transitivity -- still less any
+need to replace it with a partial order.
 
-**剩下的真实问题**：「已解析」的判据（`any_resolved_argument` 检查值类型
-是否 `Var`）是近似，不是真正的信息充分性判据。论文应把它精确化。
+**The remaining real problem**: the criterion for "resolved"
+(`any_resolved_argument` checks whether the value type is `Var`) is an approximation,
+not a genuine information-sufficiency criterion. The paper should make it precise.
 
-详见 `CORE-CALCULUS-V2.md` §14。
+See `CORE-CALCULUS-V2.md` §14.
 
 ---
 
-## 11. 递归、前向引用与检查顺序
+## 11. Recursion, forward references and checking order
 
-三条规则（`infer.rs:115-147`，`active` 栈在 `206`/`261`）：
+Three rules (`infer.rs:115-147`, with the `active` stack at `206`/`261`):
 
-| 情况 | 处理 |
+| case | handling |
 |---|---|
-| 定义在**上方**且已检查 | 用其 memoized scheme（`self.schemes`） |
-| 定义在**下方**（前向引用），但不在栈上 | 用 `i < self.current` 判断：走缓存或内联检查 |
-| 定义**正在被检查**（在 `active` 上） | **报错**：`refers to itself; recursion is not supported`，然后给一个 fresh 类型继续 |
+| defined **above** and already checked | use its memoized scheme (`self.schemes`) |
+| defined **below** (forward reference), but not on the stack | use `i < self.current`: use the cache or check inline |
+| being **checked right now** (on `active`) | **error**: `refers to itself; recursion is not supported`, then give a fresh type and carry on |
 
-关键的 soundness 修复（注释里记着）：早期"给 fresh 类型"会让
-`q = q` 通过检查、只在 normalizer 报错。现在在**循环闭合处**就报，
-错误信息明确说递归不支持。
+The key soundness fix (recorded in a comment): earlier, "give a fresh type" let
+`q = q` pass checking and fail only in the normalizer. Now it is reported at the
+**cycle-closing point**, and the message says explicitly that recursion is unsupported.
 
-`freshen_poly`（`infer.rs:1492`）：把 `Ty::Poly` 换成 `fresh_with(false, true, Kind::Row)`
-的新变量，递归进入所有构造器。这实现了 §5 说的"每次使用各自实例化"。
+`freshen_poly` (`infer.rs:1492`): replaces `Ty::Poly` with a new
+`fresh_with(false, true, Kind::Row)` variable, recursing into every constructor. This
+implements §5's "instantiated separately at each use".
 
-**论文需要写清**：这不是一般的递归类型，而是**显式拒绝递归**（无 `fix`、
-无 `letrec`）。这让类型检查保持 HM 的可判定性。
-
----
-
-## 12. `record_expr` 的四个参数
-
-`record_expr(phase, row, fields, output)`：
-
-- `phase`：与 `expr` 相同的 phase
-- `row`：输入行
-- `fields`：字段表达式组成的行（每个字段是 `expr`）
-- `output`：输出的行
-
-`expr ?r (row ?s)` 这个 surface 形态会被转成它。这是 `select`/`update`
-的参数字型。
-
-**为什么需要 `output` 与 `fields` 分开**：每个字段有一个值类型，输出行要靠
-阶段约束（`Cons::Project`）去验证并算出 `output`。
+**The paper needs to state clearly**: this is not general recursive types but
+**explicit rejection of recursion** (no `fix`, no `letrec`). That keeps type checking
+at HM's decidability.
 
 ---
 
-## 13. 完整分歧清单（更新）
+## 12. The four arguments of `record_expr`
 
-| # | 草案 | 实现 | 性质 |
+`record_expr(phase, row, fields, output)`:
+
+- `phase`: the same phase as `expr`
+- `row`: the input row
+- `fields`: a row of field expressions (each field is an `expr`)
+- `output`: the output row
+
+The surface shape `expr ?r (row ?s)` is translated into it. This is the parameter type
+of `select`/`update`.
+
+**Why `output` has to be separate from `fields`**: each field has a value type, and
+the output row has to be verified and computed by a stage constraint
+(`Cons::Project`).
+
+---
+
+## 13. The complete list of divergences (updated)
+
+| # | draft | implementation | nature |
 |---|---|---|---|
-| 1 | `K ::= Type \| Row \| Phase \| ...` | `Kind` 只有 4 个，无 Phase | **需拍板** |
-| 2 | `Expr (g :: Phase) r a` 显式 | `expr ?r a` 的 phase 被量化 | **原判"实现缺陷"错误**，是 HM 标准做法（§2.1） |
-| 3 | `Query r s`（索引 monad） | 无 `Query`，用 `Con("query", [row])` | 需拍板 |
-| 4 | 未提约束系统 | 13 种 `Cons` + `solve` | **草案缺** |
-| 5 | 未提 `??r` 语义 | `Poly` 永不统一 | **草案缺** |
-| 6 | 未提隐式转换 | **11 条** `coerce` | **草案缺** | ✅ V2 §15 |
-| 7 | `Maybe A` 内建 | `Con("maybe", [a])` | 一致 |
-| 8 | 未提 phase 代数 | `mix` 是部分半格森林 | **草案缺，且是本轮实测结论** |
-| 9 | 未提字面量提升 | 5 条 + `Cons::Lit` | **草案缺** |
-| 10 | 未提重载 | 启发式评分 | **草案缺，且最难形式化** |
+| 1 | `K ::= Type \| Row \| Phase \| ...` | `Kind` has only 4, no Phase | **needs a decision** |
+| 2 | `Expr (g :: Phase) r a` explicit | the phase of `expr ?r a` is quantified | **the original "implementation defect" verdict is wrong**; it is standard HM practice (§2.1) |
+| 3 | `Query r s` (indexed monad) | no `Query`, uses `Con("query", [row])` | needs a decision [Superseded: `&` is function application, not a bind. See EFFECT-SYSTEM.md §4.6.] |
+| 4 | no constraint system | 13 kinds of `Cons` + `solve` [Superseded: 12 now; `Merge` was removed. See EFFECT-SYSTEM.md §6.2.] | **missing from the draft** |
+| 5 | no `??r` semantics | `Poly` never unifies | **missing from the draft** |
+| 6 | no implicit coercions | **11** `coerce` rules [Superseded: four functions plus a fallback. See EFFECT-SYSTEM.md §5.] | **missing from the draft** | ✅ V2 §15 |
+| 7 | `Maybe A` is built in | `Con("maybe", [a])` | consistent |
+| 8 | no phase algebra | `mix` is a partial semilattice forest | **missing from the draft, and it is this round's measured conclusion** |
+| 9 | no literal promotion | 5 rules + `Cons::Lit` | **missing from the draft** |
+| 10 | no overloading | heuristic scoring | **missing from the draft, and the hardest to formalise** |
 
 ---
 
-## 14. 论文可以立刻用的三个硬结论
+## 14. Three hard conclusions the paper can use immediately
 
-1. **`(Phase, mix)` 是一个带两个无定义点的交换半格**（§3.1，实测 16 格
-   交换 0 反例、结合 0 反例）。这解释了为什么 `Agg` 与 `Row` 不能混合。
+1. **`(Phase, mix)` is a commutative semilattice with two undefined points** (§3.1,
+   measured over 16 cells: 0 counterexamples to commutativity, 0 to associativity).
+   This explains why `Agg` and `Row` cannot mix.
 
-2. **`expr` 的 phase 是隐式类型参数**（§2），这是唯一一处"surface 类型
-   形状不等于内部类型形状"的地方。
+2. **`expr`'s phase is an implicit type parameter** (§2); this is the only place where
+   "the surface type's shape is not the internal type's shape".
 
-3. **约束系统是延迟的、可判定的**（13 种 `Cons`，`solve` 分派），
-   这让 SQL 的语义检查（聚合必须分组、join 谓词行匹配）变成类型检查的
-   一部分，而不是后置验证。**这可能是最值得写的部分。**
-
+3. **The constraint system is deferred and decidable** (13 kinds of `Cons`, dispatched
+   by `solve`), which turns SQL's semantic checks (an aggregate must be grouped,
+   join-predicate rows must match) into part of type checking rather than post-hoc
+   validation. **This is probably the part most worth writing up.**
+   [Superseded: 12 kinds of `Cons` now, `Merge` having been removed. See
+   EFFECT-SYSTEM.md §6.2.]

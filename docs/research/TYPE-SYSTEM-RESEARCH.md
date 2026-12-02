@@ -1,54 +1,62 @@
-# 类型系统研究：ReaderT rowShape、无糖表达式与可检查性
+# Type System Research: `ReaderT rowShape`, Sugar-Free Expressions, and Checkability
 
-> 目标：研究 Cagara 的类型系统应该怎么设计。约束是：
+> Goal: research how Cagara's type system should be designed. The constraints are:
 >
-> 1. **`.field_name` 由 Reader/ReaderT rowShape 的隐式自动 lift 实现**
->    （即表达式本质上是在行环境上的 reader）；
-> 2. **尽量不要糖**：不要 `summarize`/`window`/`select`/`update` 这类第二套写法，
->    也不要为每个 SQL 算子造一个特制语法；用类型类、函数、`do`/`fmap` 表达；
-> 3. 保持 pure FP 的可组合性 + 类型正确性（尽量消除运行期错误）。
+> 1. **`.field_name` is implemented by the implicit automatic lift of a Reader/ReaderT
+>    rowShape** (i.e. an expression is essentially a reader over a row environment);
+> 2. **as little sugar as possible**: no second spelling such as
+>    `summarize`/`window`/`select`/`update`, and no bespoke syntax for each SQL operator;
+>    express things with type classes, functions, `do`/`fmap`;
+> 3. keep pure FP's composability + type correctness (eliminate runtime errors as far as
+>    possible).
 >
-> 本文只研究**类型系统本身**：`Expr`/`ReaderT` 的类型、自动 lift、行类型、
-> phase grade、参数舞台、NULL/totality、deep vs tagless、以及"无糖"的边界。
-> 不做形式化证明；只给出类型规则、定律陈述、设计取舍与开放问题。
+> This document studies **the type system itself** only: the types of `Expr`/`ReaderT`,
+> automatic lift, row types, phase grade, the parameter stage, NULL/totality, deep vs
+> tagless, and the boundary of "sugar-free". It does not give formal proofs; only typing
+> rules, law statements, design trade-offs and open questions.
 
 ---
 
-## 0. 结论先行
+## 0. Conclusions first
 
-1. **`expr r a ≅ ReaderT r ExprM a` 是对的，但只是"语义"视角。**
-   `.field` = `asks`/`getField`；所有**同结果类型**的算子（`Num`、`Semigroup`、
-   `Monoid`、`IsString`）可以靠 `Applicative`/类型类自动 lift；
-   **比较/布尔算子**（`Eq`、`Ord`、`&&`、`||`、`not`）不能直接用 Haskell 的
-   类，因为它们的返回类型要变成 `Expr r Bool`，需要**lifted 类**
-   （`LiftEq`/`LiftOrd`/`LiftBool`）或显式 `liftA2`。
-2. **ReaderT 的语义不等于可检查的语法。**
-   如果 `Expr r a` 真的只是 `r -> a`，SQL 生成器看不到 `.field` 是哪一列。
-   要生成 SQL，`ExprM` 必须是**可检查的表达式代数**（free/initial algebra 或
-   tagless final），`.field` 必须是 `Field` primitive；`ReaderT` 负责语义，
-   不负责语法。
-3. **查询层最好不是普通 `Monad`，而是按输入/输出行索引的 `Query r s`**
-   （indexed monad / 关系范畴）：`pure = 恒等关系`，`>>=` 是关系复合，
-   `filter`/`map`/`join` 有清晰的类型；普通 `Rel r` monad 在 `do`/`pure`
-   处会遇到"`pure` 接受的是行值还是行表达式"的问题。
-4. **无糖的核心**：`do`/`>>=`/`fmap`/`pure`、`field`/`HasField`、
-   `liftA2`/lifted 类、`groupBy`/`foldMap`/`sortOn`/`take`；
-   phase 用 **类型级 grade**；参数用 **两个 Reader（Param/Row）**；
-   `summarize`/`window`/`select/update`/符号简写都不进核心。
-5. **三个必须解决的类型论问题**：
-   (a) Reader 的可检查性（deep vs tagless）；
-   (b) lifted `Eq/Ord/Bool` 与类型类一致性/默认化；
-   (c) 行多态 + `HasField` 的推断与歧义。
+1. **`expr r a ≅ ReaderT r ExprM a` is right, but only as a "semantic" view.**
+   `.field` = `asks`/`getField`; all operators with **the same result type** (`Num`,
+   `Semigroup`, `Monoid`, `IsString`) can lift automatically via `Applicative`/type
+   classes; **comparison/boolean operators** (`Eq`, `Ord`, `&&`, `||`, `not`) cannot use
+   Haskell's classes directly, because their return type must become `Expr r Bool`, which
+   needs **lifted classes** (`LiftEq`/`LiftOrd`/`LiftBool`) or explicit `liftA2`.
+2. **ReaderT's semantics is not checkable syntax.**
+   If `Expr r a` really is just `r -> a`, the SQL generator cannot see which column
+   `.field` is. To generate SQL, `ExprM` must be a **checkable expression algebra**
+   (free/initial algebra or tagless final), and `.field` must be a `Field` primitive;
+   `ReaderT` is responsible for semantics, not for syntax.
+3. **The query layer is better off not being an ordinary `Monad`, but a `Query r s`
+   indexed by input/output rows** (indexed monad / relational category):
+   `pure = the identity relation`, `>>=` is relational composition, and
+   `filter`/`map`/`join` have clear types; an ordinary `Rel r` monad runs into the problem
+   at `do`/`pure` of whether "`pure` takes a row value or a row expression".
+   [Superseded: this is a design proposal, and it was not adopted. `Query` is not an
+   indexed monad in the implementation, and `&` — the stage-pipeline operator — is plain
+   function application; see the notes at §3.4 and §4.3. See EFFECT-SYSTEM.md §4.6 and
+   §11.8.]
+4. **The core of sugar-freedom**: `do`/`>>=`/`fmap`/`pure`, `field`/`HasField`,
+   `liftA2`/lifted classes, `groupBy`/`foldMap`/`sortOn`/`take`;
+   phases use **type-level grades**; parameters use **two Readers (Param/Row)**;
+   `summarize`/`window`/`select/update`/symbolic shorthands all stay out of the core.
+5. **Three type-theoretic problems that must be solved**:
+   (a) the checkability of Reader (deep vs tagless);
+   (b) lifted `Eq/Ord/Bool` and type-class consistency/defaulting;
+   (c) inference and ambiguity for row polymorphism + `HasField`.
 
 ---
 
-## 1. `.field` 的 ReaderT 语义
+## 1. The ReaderT semantics of `.field`
 
-### 1.1 类型
+### 1.1 Types
 
 ```cagara-fragment
 type Expr (r :: Row) a = ReaderT r ExprM a
--- 或者：newtype Expr r a = Expr (ReaderT r ExprM a)
+-- or: newtype Expr r a = Expr (ReaderT r ExprM a)
 
 ask   :: Expr r r
 asks  :: (r -> a) -> Expr r a
@@ -57,14 +65,15 @@ field :: HasField l r a => Label l -> Expr r a
 field = asks (getField @l)
 ```
 
-- `r` 是**行环境**（rowShape）；`a` 是表达式结果；
-- `.field` 就是 `field @"name"`，是 `asks`/`getField` 的别名；
-- `Expr` 是 `ReaderT`，所以自动有 `Functor`/`Applicative`/`Monad`。
-- `local`/`reindex` 改变行环境（用于 join/别名/子查询/投影后的重新索引）。
+- `r` is the **row environment** (rowShape); `a` is the expression's result;
+- `.field` is just `field @"name"`, an alias for `asks`/`getField`;
+- `Expr` is `ReaderT`, so it automatically has `Functor`/`Applicative`/`Monad`.
+- `local`/`reindex` change the row environment (used for re-indexing after
+  join/alias/subquery/projection).
 
-### 1.2 自动 lift：哪些能，哪些不能
+### 1.2 Automatic lift: what can and what cannot
 
-**能自动 lift（结果类型不变）：**
+**Can lift automatically (result type unchanged):**
 
 ```cagara-fragment
 instance Num a       => Num (Expr r a)        -- (+) = liftA2 (+), fromInteger = pure . fromInteger
@@ -74,13 +83,14 @@ instance Monoid a    => Monoid (Expr r a)     -- mempty = pure mempty
 instance IsString (Expr r String)             -- fromString = pure . fromString
 ```
 
-这些是 `Applicative` 的直接结果：`liftA2`/`pure`；不需要特制语法。
+These are direct consequences of `Applicative`: `liftA2`/`pure`; no bespoke syntax is
+needed.
 
-**不能直接用 Haskell 类（结果类型要变）：**
+**Cannot use Haskell's classes directly (the result type must change):**
 
 ```cagara-fragment
--- Haskell 的 Eq 是 a -> a -> Bool，不能变成 a -> a -> Expr r Bool
--- 所以需要 lifted class：
+-- Haskell's Eq is a -> a -> Bool, and cannot become a -> a -> Expr r Bool
+-- so a lifted class is needed:
 class LiftEq a where
   (.==) :: Expr r a -> Expr r a -> Expr r Bool
 class LiftOrd a where
@@ -90,18 +100,19 @@ class LiftBool where
   lnot         :: Expr r Bool -> Expr r Bool
 ```
 
-或者不用类，直接写 `liftA2 (==) :: Expr r a -> Expr r a -> Expr r Bool`。
-**这是类型系统的关键点：`Eq`/`Ord`/布尔运算不能靠 `Applicative` 自动 lift
-到"表达式结果"，必须显式提供 lifted 类/函数。**
+Or, without a class, write `liftA2 (==) :: Expr r a -> Expr r a -> Expr r Bool` directly.
+**This is the key point of the type system: `Eq`/`Ord`/boolean operations cannot lift
+automatically via `Applicative` to "an expression result"; a lifted class/function must be
+provided explicitly.**
 
-`ifThenElse`/`case` 类似：它们的返回类型是 `Expr r a`，但条件/分支是表达式；
-需要 primitive/类：
+`ifThenElse`/`case` are similar: their result type is `Expr r a`, but the condition/branches
+are expressions; a primitive/class is needed:
 
 ```cagara-fragment
 ifThenElse :: Expr r Bool -> Expr r a -> Expr r a -> Expr r a
 ```
 
-**`Maybe` 在值层，不在 `ReaderT` 层：**
+**`Maybe` is at the value layer, not at the `ReaderT` layer:**
 
 ```cagara-fragment
 just, nothing :: a -> Expr r (Maybe a) / Expr r (Maybe a)
@@ -109,48 +120,50 @@ coalesce      :: Expr r a -> Expr r (Maybe a) -> Expr r a
 isNull        :: Expr r (Maybe a) -> Expr r Bool
 ```
 
-不要把 `MaybeT` 叠在 `ReaderT` 上（那会让整个表达式可能失败）；SQL NULL 是
-**每个值**的 `Maybe`，不是表达式求值失败。
+Do not stack `MaybeT` on top of `ReaderT` (that would make the whole expression possibly
+fail); SQL NULL is a `Maybe` **per value**, not a failure of expression evaluation.
 
-### 1.3 ReaderT 的类型论
+### 1.3 The type theory of ReaderT
 
-- `ReaderT r m` 是 **monad transformer**；`MonadReader r (ReaderT r m)`；
-- `Reader r a = ReaderT r Identity a`；语义是 `r -> a`；
-- `ReaderT` 在 `r` 上是**逆变**的（`local`/`contramap`），在 `a` 上是协变的；
-  所以 `Expr` 是一个 **profunctor** `(r ↝ a)`；`local` = `lmap`，`fmap` = `rmap`；
-  `Strong`/`Profunctor` 可以用于组合；
-- `Reader` 是 **monad**；对偶的 **Env/Coreader**（`Env r a = (r, a)`）是
-  **comonad**：`ask`/`extract`、`local`/`extend`。表达式层用 Reader（需要
-  `ask` 和 `local`）；窗口/邻域层用 Env/Store comonad（见 §6）；
-- `ReaderT` 的定律：
+- `ReaderT r m` is a **monad transformer**; `MonadReader r (ReaderT r m)`;
+- `Reader r a = ReaderT r Identity a`; its semantics is `r -> a`;
+- `ReaderT` is **contravariant** in `r` (`local`/`contramap`) and covariant in `a`;
+  so `Expr` is a **profunctor** `(r ↝ a)`; `local` = `lmap`, `fmap` = `rmap`;
+  `Strong`/`Profunctor` can be used for composition;
+- `Reader` is a **monad**; the dual **Env/Coreader** (`Env r a = (r, a)`) is a
+  **comonad**: `ask`/`extract`, `local`/`extend`. The expression layer uses Reader (it
+  needs `ask` and `local`); the window/neighbourhood layer uses the Env/Store comonad
+  (see §6);
+- The laws of `ReaderT`:
 
 ```text
-ask >>= k        = k ask                    -- 或 reader 定律
+ask >>= k        = k ask                    -- or the reader law
 local id         = id
 local f . local g = local (g . f)
 asks f           = fmap f ask
 local f (pure x) = pure x
 ```
 
-- `ReaderT` 是纯的；没有 effects；`ExprM` 只是一个"表达式效果的 monad"
-  （Identity/AST/tagless），不是 IO。
+- `ReaderT` is pure; there are no effects; `ExprM` is just "a monad of expression effects"
+  (Identity/AST/tagless), not IO.
 
 ---
 
-## 2. 可检查性：ReaderT 不能直接生成 SQL
+## 2. Checkability: ReaderT cannot generate SQL directly
 
-如果 `Expr r a = r -> a`（shallow），`.field` 是 `asks`，自动 lift 很漂亮，
-但 **SQL 生成器看不到表达式结构**：它只知道一个 Haskell 函数，不知道
-"这是 `name` 列、那是 `+`、那是 `SUM`"。所以必须区分三个层次：
+If `Expr r a = r -> a` (shallow) and `.field` is `asks`, the automatic lift is beautiful,
+but **the SQL generator cannot see the expression's structure**: it only knows a Haskell
+function, not "this is the `name` column, that is `+`, that is `SUM`". Three layers must
+therefore be distinguished:
 
-| 架构 | `Expr r a` 表示 | `.field` | 自动 lift | 可检查/SQL | 归一化 |
+| Architecture | What `Expr r a` is | `.field` | Automatic lift | Checkable/SQL | Normalisation |
 |---|---|---|---|---|---|
-| **Shallow Reader** | `r -> a`（或 `ReaderT r Identity`） | `asks`/`getField` | `Num`/`App` 等 | ✗（不透明） | 需要 quotation/LID |
-| **Deep Reader** | `Free ExprF` / `Fix ExprF`（reader-indexed） | `Field` primitive | `App`/`Prim` 类 | ✓ | ✓ |
-| **Tagless final** | `forall m. ExprLang m => m r a` | 类方法 `field` | 类方法 | 实例可检查；无统一 AST | 依赖实例 |
-| **Hybrid (LID)** | 宿主 `Reader` + `Code (Expr)` | `asks`/quotation | 宿主/类 | 通过 quotation | ✓ |
+| **Shallow Reader** | `r -> a` (or `ReaderT r Identity`) | `asks`/`getField` | `Num`/`App` etc. | ✗ (opaque) | needs quotation/LID |
+| **Deep Reader** | `Free ExprF` / `Fix ExprF` (reader-indexed) | a `Field` primitive | `App`/`Prim` classes | ✓ | ✓ |
+| **Tagless final** | `forall m. ExprLang m => m r a` | the class method `field` | class methods | checkable per instance; no single AST | depends on the instance |
+| **Hybrid (LID)** | host `Reader` + `Code (Expr)` | `asks`/quotation | host/classes | via quotation | ✓ |
 
-### 2.1 Deep Reader（推荐给编译器）
+### 2.1 Deep Reader (recommended for the compiler)
 
 ```cagara-fragment
 data ExprF (r :: Row) a where
@@ -159,20 +172,20 @@ data ExprF (r :: Row) a where
   Prim  :: Prim a -> ExprF r a            -- +, ==, and, ...
   App   :: ExprF r (a -> b) -> ExprF r a -> ExprF r b
   If    :: ExprF r Bool -> ExprF r a -> ExprF r a -> ExprF r a
-  Local :: RowMap r' r -> ExprF r a -> ExprF r' a   -- 类型级 reindex
+  Local :: RowMap r' r -> ExprF r a -> ExprF r' a   -- type-level reindex
 
 newtype Expr (r :: Row) a = Expr (Free (ExprF r) a)
 ```
 
-- `Field` 携带类型级 label；`HasField` 约束保证存在；
-- `Prim`/`App` 提供 `Num`/`Semigroup` 等的语法；
-- `Local` 用**类型级 row map**（不是宿主函数），这样 SQL 生成器能解释
-  scope/alias；
-- 语义：`eval :: Expr r a -> r -> a`（或 `r -> m a`），`toSQL :: Expr r a -> SQL`；
-- `ReaderT` 是语义解释，不是语法表示；`.field` 在语义上就是 `asks`，
-  在语法上就是 `Field`。
+- `Field` carries a type-level label; the `HasField` constraint guarantees it exists;
+- `Prim`/`App` supply the syntax for `Num`/`Semigroup` and so on;
+- `Local` uses a **type-level row map** (not a host function), so the SQL generator can
+  interpret scope/alias;
+- semantics: `eval :: Expr r a -> r -> a` (or `r -> m a`), `toSQL :: Expr r a -> SQL`;
+- `ReaderT` is the semantic interpretation, not the syntactic representation; `.field` is
+  semantically `asks` and syntactically `Field`.
 
-### 2.2 Tagless final（推荐给库/预置库）
+### 2.2 Tagless final (recommended for libraries/prelude libraries)
 
 ```cagara-fragment
 class ExprLang (m :: Row -> Type -> Type) where
@@ -186,28 +199,32 @@ class ExprLang (m :: Row -> Type -> Type) where
 newtype Expr r a = Expr (forall m. ExprLang m => m r a)
 ```
 
-- 多个解释器：`SQL`、`Eval`、`Pretty`、`JSON`；
-- 没有统一 AST，归一化困难；适合预置库/宿主嵌入，不适合需要重写的编译器核心；
-- `.field`/lift 都是类方法；无糖。
+- Several interpreters: `SQL`, `Eval`, `Pretty`, `JSON`;
+- there is no single AST, so normalisation is hard; good for prelude libraries/host
+  embedding, bad for a compiler core that needs rewriting;
+- `.field`/lift are all class methods; sugar-free.
 
 ### 2.3 Shallow Reader / LID
 
-- `Expr r a = ReaderT r Identity a`；`.field` = `asks`；`Num`/lift 靠函数实例；
-- 不能检查；SQL 生成用 **quotation/normalization**（LID）：把查询写成
-  quoted term，归一化成一条 SQL；
-- 适合宿主语言/参考解释器，不适合独立的 SQL 编译器核心；
-- 对参数/反引用最自然（`~p`），能修"参数经 projection 丢失"的 bug。
+- `Expr r a = ReaderT r Identity a`; `.field` = `asks`; `Num`/lift via function instances;
+- not checkable; SQL generation uses **quotation/normalization** (LID): write the query as
+  a quoted term and normalise it into a single SQL;
+- good for a host language/reference interpreter, bad for an independent SQL compiler core;
+- the most natural for parameters/antiquotation (`~p`), and it can fix the "parameter lost
+  through projection" bug.
 
-**建议：**
+**Recommendation:**
 
-- **核心 = Deep Reader**（可检查、可归一化、可生成 SQL）；
-- **预置库/多后端 = Tagless final**（同一组类，多个解释器）；
-- **参数/宿主嵌入 = LID quotation**（两个 Reader：`Param` 与 `Row`）；
-- `.field` 在所有架构里都保持"Reader 语义 + `HasField` 类型"，不引入特制语法。
+- **core = Deep Reader** (checkable, normalisable, SQL-generating);
+- **prelude libraries/multiple backends = Tagless final** (the same set of classes, several
+  interpreters);
+- **parameters/host embedding = LID quotation** (two Readers: `Param` and `Row`);
+- `.field` keeps "Reader semantics + `HasField` type" in every architecture, introducing
+  no bespoke syntax.
 
 ---
 
-## 3. 核心类型系统骨架
+## 3. The skeleton of the core type system
 
 ### 3.1 Kinds
 
@@ -216,9 +233,9 @@ Kind:
   Type
   Row
   Phase          -- Row | Agg | Win
-  Card           -- One | Many（可选）
+  Card           -- One | Many (optional)
   Dialect
-  Semiring       -- Nat | Bool | Provenance（可选）
+  Semiring       -- Nat | Bool | Provenance (optional)
 ```
 
 ### 3.2 Types
@@ -234,22 +251,22 @@ A, B ::= Int | Bool | String | Date | Decimal p s
 r ::= { l : A, ... } | r1 ∪ r2 | r \ l | rho
 ```
 
-- `Expr r A`：行环境 `r` 上的表达式；
-- `Rel r`：bag of row `r`（或者索引版 `Query r s`，见 §3.4）；
-- `Group k r`：非空组；
-- `Ordered r`：有序呈现；
-- `Win r A`：窗口/comonad；
-- `Param A`：宿主/编译期参数；
-- `Code (Expr r A)`：quoted expression（LID）。
+- `Expr r A`: an expression over the row environment `r`;
+- `Rel r`: a bag of rows `r` (or the indexed version `Query r s`, see §3.4);
+- `Group k r`: a non-empty group;
+- `Ordered r`: ordered presentation;
+- `Win r A`: window/comonad;
+- `Param A`: host/compile-time parameters;
+- `Code (Expr r A)`: a quoted expression (LID).
 
-### 3.3 Expression 类型规则（示意）
+### 3.3 Expression typing rules (schematic)
 
 ```text
 Γ, l : A ∈ r
 -----------------------------  (HasField)
 Γ ⊢ field @l : Expr r A
 
-Γ ⊢ e : Expr r A        A 有 Num 实例
+Γ ⊢ e : Expr r A        A has a Num instance
 ----------------------------------------  (Num lift)
 Γ ⊢ e + e' : Expr r A
 
@@ -266,17 +283,18 @@ r ::= { l : A, ... } | r1 ∪ r2 | r \ l | rho
 Γ ⊢ x .== y : Expr r Bool
 ```
 
-- `Num`/`Semigroup`/`Monoid`/`IsString` 的 lift 是 `Applicative`/类实例；
-- `Eq`/`Ord`/`Bool` 是 lifted 类；
-- `field` 是 `HasField`；
-- `local` 是 row map；
-- 没有特制表达式语法节点（除了 primitive `Prim`/`If`/`Field`）。
+- `Num`/`Semigroup`/`Monoid`/`IsString` lifts are `Applicative`/class instances;
+- `Eq`/`Ord`/`Bool` are lifted classes;
+- `field` is `HasField`;
+- `local` is a row map;
+- there are no bespoke expression syntax nodes (besides the primitives
+  `Prim`/`If`/`Field`).
 
-### 3.4 Query 层：`Rel r` 还是 `Query r s`？
+### 3.4 Query layer: `Rel r` or `Query r s`?
 
-这是一个需要拍板的类型论问题。
+This is a type-theory question that needs a decision.
 
-**候选 A：`Rel r` 是普通 monad。**
+**Candidate A: `Rel r` is an ordinary monad.**
 
 ```text
 pure  : r -> Rel r
@@ -285,26 +303,26 @@ filter: Expr r Bool -> Rel r -> Rel r
 map   : Expr r s -> Rel r -> Rel s
 ```
 
-问题：`do x <- q; pure e` 里 `e` 是行表达式 `Expr r s`，但 `pure` 需要
-一个**行值** `s`，不是 `Expr r s`；如果 `e` 是宿主函数，SQL 不可检查；
-如果 `e` 是 AST，`pure` 不能接受它。
+The problem: in `do x <- q; pure e`, `e` is a row expression `Expr r s`, but `pure` needs a
+**row value** `s`, not an `Expr r s`; if `e` is a host function, the SQL is not checkable;
+if `e` is an AST, `pure` cannot accept it.
 
-**候选 B：索引 monad / 关系范畴 `Query r s`。**
+**Candidate B: an indexed monad / relational category `Query r s`.**
 
 ```text
-pure  : Query r r                    -- 恒等关系
+pure  : Query r r                    -- the identity relation
 (>>=) : Query r s -> (s -> Query s t) -> Query r t
 filter: Expr r Bool -> Query r r
 map   : Expr r s -> Query r s
 join  : Query r s -> Query s t -> Query r t
 ```
 
-- `Query r s` 是"从输入行 `r` 到输出行 `s` 的关系"；
-- `do x <- q; k x` 中 `x : s`（行），`k : s -> Query s t`；
-- `pure` 是恒等；`map e` 是投影/单例；`filter`/`join` 是组合；
-- `Query () r` 是闭合查询；`Rel r` 可以是 `Query () r`；
-- 这是 **indexed monad / parameterized monad**（Atkey）或关系范畴；
-- `do` 的类型规则：
+- `Query r s` is "the relation from input row `r` to output row `s`";
+- in `do x <- q; k x`, `x : s` (a row) and `k : s -> Query s t`;
+- `pure` is the identity; `map e` is projection/singleton; `filter`/`join` are composition;
+- `Query () r` is a closed query; `Rel r` can be `Query () r`;
+- this is an **indexed monad / parameterized monad** (Atkey) or a relational category;
+- the typing rule for `do`:
 
 ```text
 Γ ⊢ q : Query r s      Γ, x : s ⊢ k : Query s t
@@ -316,42 +334,54 @@ join  : Query r s -> Query s t -> Query r t
 Γ ⊢ map e : Query r s
 ```
 
-- 好处：`do`/`pure`/`>>=` 都有精确类型；`select`/`project` 是 `map`；
-  `join` 是 `Query` 复合；SQL 生成有输入/输出行；
-- 代价：不是标准 `Monad` 类（`pure`/`>>=` 的索引规则不同），需要
-  `IxMonad`/`Category`/自定义 `do` 规则；`Rel r` 只是特例。
-- 这比"`Rel` monad + `Expr` reader"更精确；建议作为核心类型，`Rel r` 作为
-  语法糖/特例（`Query () r`）。
+- benefits: `do`/`pure`/`>>=` all have precise types; `select`/`project` is `map`;
+  `join` is `Query` composition; SQL generation has input/output rows;
+- cost: it is not the standard `Monad` class (the indexing rules for `pure`/`>>=` differ),
+  needing `IxMonad`/`Category`/custom `do` rules; `Rel r` is only a special case.
+- this is more precise than "`Rel` monad + `Expr` reader"; recommended as the core type,
+  with `Rel r` as sugar/a special case (`Query () r`).
 
-**候选 C：`Rel r` + `Expr` reader + 显式 `select`。**
+[Superseded: Cagara's `Query` is not an indexed monad, and `&` is not its bind. `&` is
+plain function application — `_&_ : ?a -> (?a -> ?b) -> ?b = x => f => f x` in
+`prelude/core.cagara` — so `1 & (x => x + 1)` is accepted and a bind would require a `Query`
+on the left; pipelines compose because a stage's output schema matches the next stage's
+input schema. `Rel` is not a Cagara type. See EFFECT-SYSTEM.md §4.6 and §11.8.]
 
-- `do x <- q; ...; select e` 其中 `select : Expr r s -> Rel r -> Rel s`；
-  `pure` 只用于宿主行值/常量；`select` 用于表达式；
-- 简单，但 `do`/`pure` 的"表达式"语义不统一；`select` 不是核心 monad 操作；
-- 可能是最容易实现的折中。
+**Candidate C: `Rel r` + `Expr` reader + an explicit `select`.**
 
-> 我倾向 **候选 B**（`Query r s` 索引 monad）：它把"关系复合"和
-> "reader 表达式"分开，`do`/`pure`/`map`/`filter` 类型清楚，且能自然表达
-> join/子查询；`Rel r = Query () r` 是闭合查询的特例。
+- `do x <- q; ...; select e` where `select : Expr r s -> Rel r -> Rel s`;
+  `pure` is only for host row values/constants; `select` is for expressions;
+- simple, but the "expression" semantics of `do`/`pure` are inconsistent; `select` is not a
+  core monad operation;
+- possibly the easiest compromise to implement.
+
+> I lean towards **candidate B** (`Query r s` indexed monad): it separates "relational
+> composition" from "reader expression", `do`/`pure`/`map`/`filter` are clearly typed, and
+> it expresses join/subqueries naturally; `Rel r = Query () r` is the closed-query special
+> case.
+>
+> [Superseded: this preference was not taken up. The implemented pipeline is `&` —
+> application, not bind — and the query value is `query ?r`, with no `s` index. See
+> EFFECT-SYSTEM.md §4.6.]
 
 ---
 
-## 4. 自动 lift：类型类设计
+## 4. Automatic lift: type-class design
 
-### 4.1 同结果类型的 lift（可以直接用实例）
+### 4.1 Lifts with the same result type (can use instances directly)
 
-| 类/操作 | 结果 | 实现 |
+| Class/operation | Result | Implementation |
 |---|---|---|
 | `Num`/`Fractional` | `Expr r a` | `liftA2`/`fmap`/`pure` |
 | `Semigroup`/`Monoid` | `Expr r a` | `liftA2 (<>)` / `pure mempty` |
 | `IsString` | `Expr r String` | `pure . fromString` |
-| `Field`/`HasField` | `Expr r a` | `asks`/`Field` primitive |
+| `Field`/`HasField` | `Expr r a` | `asks`/the `Field` primitive |
 | `local`/`reindex` | `Expr r' a` | `contramap`/row map |
 | `ifThenElse` | `Expr r a` | primitive/class |
 
-### 4.2 结果类型变化的 lift（需要 lifted 类）
+### 4.2 Lifts that change the result type (need lifted classes)
 
-| 操作 | 结果 | 设计 |
+| Operation | Result | Design |
 |---|---|---|
 | `==`/`/=` | `Expr r Bool` | `LiftEq` |
 | `<`/`<=`/`>`/`>=` | `Expr r Bool` | `LiftOrd` |
@@ -359,79 +389,100 @@ join  : Query r s -> Query s t -> Query r t
 | `isNull`/`isNotNull` | `Expr r Bool` | `LiftMaybe` |
 | `coalesce`/`fromMaybe` | `Expr r a` | `LiftMaybe` |
 | `sum`/`count`/... | `Fold1 m`/`Fold0 m` | `Semigroup`/`Monoid` |
-| 窗口函数 | `Win ...` | 单独的类/grade |
+| window functions | `Win ...` | a separate class/grade |
 
-**为什么不能直接复用 Haskell 类：**
+**Why Haskell's classes cannot be reused directly:**
 
-- Haskell 的 `Eq a` 的 `(==) :: a -> a -> Bool`；如果 `a = Expr r Int`，
-  `(==)` 返回 `Bool`，不是 `Expr r Bool`；SQL 需要后者；
-- 同理 `Ord`/`(&&)`/`not`；
-- 解决：定义新的 lifted 类，方法返回 `Expr r Bool`；或者显式
-  `liftA2 (==)`（但那是"语法"，不是类；无糖原则下可以用函数）。
+- Haskell's `Eq a` has `(==) :: a -> a -> Bool`; if `a = Expr r Int`, `(==)` returns
+  `Bool`, not `Expr r Bool`; SQL needs the latter;
+- likewise `Ord`/`(&&)`/`not`;
+- the fix: define new lifted classes whose methods return `Expr r Bool`; or use explicit
+  `liftA2 (==)` (but that is "syntax", not a class; under the sugar-free principle a
+  function is acceptable).
 
-### 4.3 字面量、默认化、歧义
+### 4.3 Literals, defaulting, ambiguity
 
-- `fromInteger`/`fromRational`：`Num`/`Fractional` 实例；`1` 可以多态；
-- `IsString`：`"x"` 可以多态到 `Expr r String`；日期/timestamp 字面量
-  需要 `fromString` + 期望类型/默认化；
-- `Decimal p s`：`fromInteger`/`fromRational` 需要精度/尺度；可能需要
-  `Num (Decimal p s)` 或显式 `decimal` 构造；
-- 默认化：`default` 机制/类型注解；歧义（`IsString`/`Num`/overloaded）
-  需要错误信息；
-- `forall`/visible type application：`field @l`、`fromString @...`；
-- 无糖：字面量/操作符是类实例；不引入特制 `lit` 语法（除了数字/字符串本身）。
+- `fromInteger`/`fromRational`: `Num`/`Fractional` instances; `1` can be polymorphic;
+- `IsString`: `"x"` can be polymorphic to `Expr r String`; date/timestamp literals need
+  `fromString` + an expected type/defaulting;
+- `Decimal p s`: `fromInteger`/`fromRational` need precision/scale; this may need
+  `Num (Decimal p s)` or an explicit `decimal` constructor;
+- defaulting: the `default` mechanism/type annotations; ambiguity
+  (`IsString`/`Num`/overloaded) needs error messages;
+- `forall`/visible type application: `field @l`, `fromString @...`;
+- sugar-free: literals/operators are class instances; no bespoke `lit` syntax is
+  introduced (beyond numbers/strings themselves).
 
-### 4.4 类型类一致性
+### 4.4 Type-class consistency
 
-- 关闭孤儿/重叠实例；行类型是结构性的，`HasField` 每个字段唯一；
-- `Expr` 是 newtype，可以有 `Num`/`Semigroup` 等实例；
-- lifted 类为每个基础类型提供实例（Int/Float/Decimal/String/Date/...）；
-- 用户不能自定义实例（先封闭），避免 incoherence；
-- 类定律用 property test（不形式化证明）。
+- disable orphan/overlapping instances; row types are structural, and `HasField` is unique
+  per field;
+- `Expr` is a newtype, so it can have `Num`/`Semigroup` and other instances;
+- lifted classes provide instances for each base type
+  (Int/Float/Decimal/String/Date/...);
+- users cannot define their own instances (closed for now), avoiding incoherence;
+- class laws are tested with property tests (not formally proved).
 
 ---
 
-## 5. 行类型与推断
+## 5. Row types and inference
 
-### 5.1 行类型
+### 5.1 Row types
 
 ```text
 Row ::= { l : A, ... } | { l : A | rho } | rho
 ```
 
-- 标签 `l : Symbol`；`KnownSymbol`/`Label`；
-- 开放行 `{ l : A | rho }`（row polymorphism）；
-- 行操作（type families）：`Merge`、`Disjoint`、`Remove`、`KeyMap`、`MapValue`；
-- `HasField l r a` 约束；
-- join 两行的 merge 要求 `Disjoint`；冲突 = 类型错误；
-- `local`/`reindex` 用 row map（类型级，不是宿主函数）。
+- labels `l : Symbol`; `KnownSymbol`/`Label`;
+- open rows `{ l : A | rho }` (row polymorphism);
+- row operations (type families): `Merge`, `Disjoint`, `Remove`, `KeyMap`, `MapValue`;
+- the `HasField l r a` constraint;
+- merging the rows of a join requires `Disjoint`; a conflict = a type error;
+- `local`/`reindex` use row maps (type-level, not host functions).
 
-### 5.2 推断
+[Superseded: the row algebra is now four functions — `merge` (union, the right wins),
+`joinOverlay` (union, both kept, the right renamed `right_<l>`), `mapValue` and `removeKey` —
+plus `keyMap` for name rewriting; `Disjoint`, `Remove`, `KeyMap` and `MapValue` as they are
+named here do not exist. `joinOverlay`, not `merge`, is a join's output, and a join
+collision keeps both columns rather than being a type error. See EFFECT-SYSTEM.md §7.1 and
+§8.]
 
-- HM + row unification；`field @l` 产生 `HasField l r a` 约束；
-- `r` 可以是开放行变量；`Expr r a` 的 `r` 由上下文/上下文约束推断；
-- 歧义：`HasField` 多个可能、`Num`/`IsString` 默认化；需要注解/默认；
-- 显式 `forall r.`/`forall a.`；避免隐式类型变量拼错变成自由变量
-  （之前 Cagara 的 P0：`decimal` 拼错静默多态）；
-- 未知类型名 = 错误 + did-you-mean；类型变量必须有 binder/约定；
-- 错误信息：行不匹配、缺字段/冲突字段、`HasField` 未满足、grade 不匹配；
-- 类型别名/行别名：`type Orders = { ... }`；签名可读性；
-- 结构行 vs 名义 row type：可选（`newtype` 行别名）。
+### 5.2 Inference
 
-### 5.3 `HasField` 与 `.field`
+- HM + row unification; `field @l` generates a `HasField l r a` constraint;
+- `r` can be an open row variable; `Expr r a`'s `r` is inferred from the context/contexts'
+  constraints;
+- ambiguity: several possible `HasField`s, `Num`/`IsString` defaulting; annotations/defaults
+  are needed;
+- explicit `forall r.`/`forall a.`; avoid a misspelt implicit type variable becoming a free
+  variable (an earlier Cagara P0: a misspelt `decimal` silently became polymorphic);
+- unknown type name = error + did-you-mean; type variables must have a binder/convention;
+- error messages: row mismatch, missing/conflicting fields, unsatisfied `HasField`, grade
+  mismatch;
+- type aliases/row aliases: `type Orders = { ... }`; signature readability;
+- structural rows vs nominal row types: optional (`newtype` row aliases).
 
-- `.field` 是 `field @l` 的语法；`l` 由标签决定；`r`/`a` 推断；
-- 开放行：`.field` 在 `{ field : A | rho }` 上合法；
-- 闭行：缺失字段 = 类型错误；
-- 多个同名字段（join 未限定）应报错；用 row merge/qualified labels 解决；
-- `local`/`reindex` 后字段类型按 row map 变化；
-- `.field` 不是糖：它是 `HasField` 投影/`Field` primitive；语义是 `asks`。
+### 5.3 `HasField` and `.field`
+
+- `.field` is syntax for `field @l`; `l` is determined by the label; `r`/`a` are inferred;
+- open rows: `.field` is legal on `{ field : A | rho }`;
+- closed rows: a missing field = a type error;
+- several fields with the same name (an unqualified join) should be an error; solve it with
+  row merge/qualified labels;
+
+[Superseded: an unqualified duplicate from a join is not an error now — `joinOverlay`
+renames the right-hand column `right_<name>`, so both stay readable. See EFFECT-SYSTEM.md
+§7.1.]
+
+- after `local`/`reindex` the field types change according to the row map;
+- `.field` is not sugar: it is a `HasField` projection/a `Field` primitive; semantically it
+  is `asks`.
 
 ---
 
 ## 6. Phase / grade
 
-### 6.1 类型
+### 6.1 Types
 
 ```text
 data Phase = Row | Agg | Win
@@ -441,12 +492,18 @@ type family Combine (g :: Phase) (h :: Phase) :: Phase
 -- Win ⊗ Win = stuck; Agg ⊗ Win = stuck
 ```
 
-- `sum`/`count` 等只在 `Agg`（或 `Agg` 的表达式上下文）；
-- `rowNumber`/`lag` 等只在 `Win`；
-- `filter`/`map` 需要 `Row`；
-- `Combine` 一张表替代 `rules.rs` 的手写规则；
-- `Expr` 是 **graded monad**/`ReaderT` over `Grade`：`Expr g r a = ReaderT r (Grade g ExprM) a`；
-- 类型规则：
+- `sum`/`count` and so on only in `Agg` (or in an expression context of `Agg`);
+- `rowNumber`/`lag` and so on only in `Win`;
+- `filter`/`map` need `Row`;
+- a `Combine` table replaces the hand-written rules in `rules.rs`;
+- `Expr` is a **graded monad**/`ReaderT` over `Grade`: `Expr g r a = ReaderT r (Grade g ExprM) a`;
+- typing rules:
+
+[Superseded: `Expr` is **applicative**, not a graded monad. `join : Expr g r (Expr g' r A) →
+Expr (mix g g') r A` has no inhabitant, because the value slot of `Expr` holds scalars
+only; the grade composition is (App) with `mix`, and the rule that an aggregate cannot sit
+in a row expression follows from `mix` being undefined rather than from `join`. See
+EFFECT-SYSTEM.md §4.1, §4.2 and §11.7.]
 
 ```text
 Γ ⊢ e : Expr Row r a
@@ -462,35 +519,35 @@ type family Combine (g :: Phase) (h :: Phase) :: Phase
 Γ ⊢ window e : Expr Win r a
 ```
 
-### 6.2 与查询层
+### 6.2 Interaction with the query layer
 
-- `groupBy : Expr Row r k -> Query r (k, Group r)`；
-- `agg : (r -> Fold1 m) -> Group k r -> ...`；
-- `window : WindowSpec -> Query r (r, w)`；
-- `sortOn`/`page` 是 `Ordered`/list，不是 `Expr`；
-- 窗口不能嵌套；聚合不能嵌套；filter/map 只能 Row；
-- 无糖：phase 是类型索引，不是 `expr/agg/win` 三套语法。
+- `groupBy : Expr Row r k -> Query r (k, Group r)`;
+- `agg : (r -> Fold1 m) -> Group k r -> ...`;
+- `window : WindowSpec -> Query r (r, w)`;
+- `sortOn`/`page` are `Ordered`/list, not `Expr`;
+- windows cannot nest; aggregates cannot nest; filter/map are Row only;
+- sugar-free: phase is a type index, not three syntaxes `expr/agg/win`.
 
 ---
 
-## 7. 参数舞台：两个 Reader
+## 7. The parameter stage: two Readers
 
-### 7.1 类型
+### 7.1 Types
 
 ```text
-Param a          -- 宿主/编译期值
-Expr r a         -- 行表达式
-Code (Expr r a)  -- quoted expression（LID）
+Param a          -- host/compile-time value
+Expr r a         -- row expression
+Code (Expr r a)  -- quoted expression (LID)
 ```
 
-- 参数 Reader 与行 Reader 是**两个不同的环境**：
-  `ReaderT Param (ReaderT Row ExprM) a`；不要混成一个；
-- `Param` 值在归一化时替换；`~p` 反引用；一条 SQL；
-- 参数不会与行类型 unification；修"参数经 projection 丢失"和
-  "同一参数两次 join 丢一侧"的 bug；
-- 类型级标签区分（`ParamEnv` vs `RowEnv`）。
+- the parameter Reader and the row Reader are **two different environments**:
+  `ReaderT Param (ReaderT Row ExprM) a`; do not merge them into one;
+- `Param` values are substituted during normalisation; `~p` antiquotes; one SQL;
+- parameters are never unified with row types; this fixes the "parameter lost through
+  projection" and "one side of the same parameter lost across two joins" bugs;
+- distinguished by type-level labels (`ParamEnv` vs `RowEnv`).
 
-### 7.2 规则
+### 7.2 Rules
 
 ```text
 Γ, p : Param A ⊢ e : Expr r B
@@ -502,40 +559,46 @@ Code (Expr r a)  -- quoted expression（LID）
 Γ ⊢ ~p : Expr r A
 ```
 
-- `~p` 只能插入 `Param`，不能插入任意宿主值；
-- 归一化把 `~p` 变成 SQL 参数/字面量；
-- 两阶段类型保证 "one SQL"（在静态片段内）；
-- 无糖：`~` 是反引用原语，不是 `sql` 字符串拼接。
+- `~p` can only insert a `Param`, not an arbitrary host value;
+- normalisation turns `~p` into an SQL parameter/literal;
+- the two-stage type guarantees "one SQL" (within the static fragment);
+- sugar-free: `~` is an antiquotation primitive, not `sql` string concatenation.
 
 ---
 
-## 8. NULL 与 totality
+## 8. NULL and totality
 
 ### 8.1 NULL
 
-- `Maybe` 在值层：`Expr r (Maybe A)`；
-- 谓词要求 `Expr r Bool`；`Maybe Bool` 用 `whereTrue`/`isTrue` 显式降级；
-- `eqMaybe`/`isNull`/`coalesce` 是普通函数/类；
-- **不要** `MaybeT (ReaderT r m)`：那会让整个表达式可能失败，不是 SQL NULL；
-- SQL 3VL 与 `Maybe` 2VL 有差异；要么明确 2VL 边界，要么显式 3VL；
-- `Maybe` 的 `Ord` 不能直接用 Haskell `Maybe` 的 `Ord`（Nothing 最小）；
-  `Ordered`/`NullsOrder` 显式；
-- `sum` 对 `Maybe` 输入 → `Maybe`；`count` 忽略 `Nothing`；`whereTrue`。
+- `Maybe` at the value layer: `Expr r (Maybe A)`;
+- predicates require `Expr r Bool`; `Maybe Bool` is explicitly downgraded with
+  `whereTrue`/`isTrue`;
+- `eqMaybe`/`isNull`/`coalesce` are ordinary functions/classes;
+- **do not** use `MaybeT (ReaderT r m)`: that would make the whole expression possibly fail,
+  which is not SQL NULL;
+- SQL 3VL and `Maybe` 2VL differ; either make the 2VL boundary explicit or use explicit
+  3VL;
+- `Maybe`'s `Ord` cannot use Haskell `Maybe`'s `Ord` directly (Nothing is smallest);
+  `Ordered`/`NullsOrder` make it explicit;
+- `sum` over `Maybe` inputs → `Maybe`; `count` ignores `Nothing`; `whereTrue`.
 
 ### 8.2 totality
 
-- 无 `undefined`/`error`/异常；偏函数返回 `Maybe`/`Either`；
-- `safeDiv :: Int -> Int -> Maybe Int`；`NonZero` 精化；`div :: Int -> NonZero Int -> Int`；
-- `Nat`（limit/offset/page）；`NonEmpty`（组/分区）；`Decimal p s`；
-- `newtype`/ADT（UserId/Money/Status）；`SqlRep` 类；
-- `Group`/`Ordered` 类型保证非空/有序；
-- 整数溢出：`Integer`/`Decimal` 或 checked `Maybe`；不与引擎语义冲突；
-- 归一化 fuel/终止度量；递归单独 `fix`；
-- 类型正确性不是"零运行期错误"：DB/数据/引擎错误仍显式（`Maybe`/capability）。
+- no `undefined`/`error`/exceptions; partial functions return `Maybe`/`Either`;
+- `safeDiv :: Int -> Int -> Maybe Int`; `NonZero` refinement;
+  `div :: Int -> NonZero Int -> Int`;
+- `Nat` (limit/offset/page); `NonEmpty` (groups/partitions); `Decimal p s`;
+- `newtype`/ADT (UserId/Money/Status); the `SqlRep` class;
+- `Group`/`Ordered` types guarantee non-emptiness/ordering;
+- integer overflow: `Integer`/`Decimal` or checked `Maybe`; do not conflict with engine
+  semantics;
+- normalisation fuel/termination measure; recursion gets a separate `fix`;
+- type correctness is not "zero runtime errors": DB/data/engine errors remain explicit
+  (`Maybe`/capability).
 
 ---
 
-## 9. 方言 capability
+## 9. Dialect capabilities
 
 ```cagara-fragment
 data Dialect = Postgres | DuckDB | SQLite | BigQuery | ...
@@ -546,34 +609,35 @@ fullJoin :: Supports d 'FullJoin => Query r s -> ...
 compile  :: forall d. KnownDialect d => Query () r -> SQL d
 ```
 
-- 类型级 dialect；未支持 = 类型错误；
-- `Expr`/`Query` 不直接依赖 dialect；只有 lowering 阶段需要；
-- 避免"能生成 = 能运行"的虚假承诺；
-- 无糖：capability 是约束，不是运行期检查。
+- type-level dialects; unsupported = a type error;
+- `Expr`/`Query` do not depend on the dialect directly; only the lowering stage needs it;
+- avoid the false promise that "if it generates, it runs";
+- sugar-free: capabilities are constraints, not runtime checks.
 
 ---
 
-## 10. Deep / Tagless / Shallow 的取舍
+## 10. The trade-off between Deep / Tagless / Shallow
 
-| 需求 | Shallow Reader | Deep Reader | Tagless final |
+| Requirement | Shallow Reader | Deep Reader | Tagless final |
 |---|---|---|---|
-| `.field` 自动 lift | ✓ `asks` | ✓ `Field` | ✓ `field` |
-| 自动 `Num`/`Semigroup` | ✓ | ✓ `App`/类 | ✓ 类 |
-| lifted `Eq/Ord/Bool` | 需类/函数 | 需类/primitive | 需类 |
-| 可检查 SQL | ✗ | ✓ | 实例可 |
-| 归一化/重写 | 需 quotation | ✓ | 弱 |
-| 多后端 | quotation | `cata` | ✓ |
-| 参数舞台 | ✓ LID | ✓ | ✓ |
-| 类型推断 | 简单 | 行+类 | rank-2 |
-| 推荐 | 语义/参考 | **编译器核心** | 预置库/API |
+| Automatic `.field` lift | ✓ `asks` | ✓ `Field` | ✓ `field` |
+| Automatic `Num`/`Semigroup` | ✓ | ✓ `App`/classes | ✓ classes |
+| Lifted `Eq/Ord/Bool` | needs classes/functions | needs classes/primitives | needs classes |
+| Checkable SQL | ✗ | ✓ | per instance |
+| Normalisation/rewriting | needs quotation | ✓ | weak |
+| Multiple backends | quotation | `cata` | ✓ |
+| Parameter stage | ✓ LID | ✓ | ✓ |
+| Type inference | simple | rows+classes | rank-2 |
+| Recommended for | semantics/reference | **compiler core** | prelude libraries/API |
 
-**建议：** 核心用 **Deep Reader**；预置库用 **Tagless final**；参考语义/宿主
-嵌入用 **Shallow Reader/LID**。三者共享同一组类型类（`ExprLang`），
-`ReaderT` 是语义解释；`Field`/`HasField` 是 `.field` 的类型。
+**Recommendation:** use **Deep Reader** for the core; **Tagless final** for prelude
+libraries; **Shallow Reader/LID** for reference semantics/host embedding. All three share
+the same set of type classes (`ExprLang`), `ReaderT` is the semantic interpretation, and
+`Field`/`HasField` is the type of `.field`.
 
 ---
 
-## 11. 定律（陈述，不证明）
+## 11. Laws (stated, not proved)
 
 ### 11.1 Reader / Expr
 
@@ -583,7 +647,7 @@ local id           = id
 local f . local g  = local (g . f)
 asks f             = fmap f ask
 field @l           = asks (getField @l)
-local f (field @l) = field @l . f      -- 类型级 row map 时
+local f (field @l) = field @l . f      -- with type-level row maps
 ```
 
 ### 11.2 Applicative / Monad / lift
@@ -592,14 +656,14 @@ local f (field @l) = field @l . f      -- 类型级 row map 时
 pure id <*> v = v
 pure (.) <*> u <*> v <*> w = u <*> (v <*> w)
 liftA2 f x y = f <$> x <*> y
-Num/Fractional/Semigroup/Monoid/IsString 实例逐点
-LiftEq/LiftOrd/LiftBool 与基础类一致
+Num/Fractional/Semigroup/Monoid/IsString instances are pointwise
+LiftEq/LiftOrd/LiftBool agree with the base classes
 ```
 
 ### 11.3 Query
 
 ```text
-Query 是 indexed monad / category：
+Query is an indexed monad / category:
 pure >>= k = k
 q >>= pure = q
 (q >>= k) >>= h = q >>= (k >=> h)
@@ -607,109 +671,128 @@ filter p (q <> q') = filter p q <> filter p q'
 map f (q <> q') = map f q <> map f q'
 ```
 
+[Superseded: `Query` is not an indexed monad and has no bind. The pipeline operator `&` is
+function application, and two queries are combined by a join or a set operation. The
+law-shaped content that survives is that a stage's output schema matches the next stage's
+input schema. See EFFECT-SYSTEM.md §4.6 and §11.8.]
+
 ### 11.4 Folds / order / maybe
 
 ```text
 foldMap1 f (map g q) = foldMap1 (f ∘ g) q
 sortOn k (sortOn k q) = sortOn k q
-page 的合成律（明确 skip/take 顺序）
-Maybe 的 Functor/Monad/Alternative 律
+the composition law of page (with an explicit skip/take order)
+Maybe's Functor/Monad/Alternative laws
 ```
 
-### 11.5 类型可靠性（陈述）
+### 11.5 Type soundness (stated)
 
-- 若 `Γ ⊢ e : Expr r a`，则 `eval e` 是 `r -> a` 的纯函数；
-- 若 `Γ ⊢ q : Query r s`，则 `⟦q⟧` 是 `r` 到 `s` 的 bag/关系；
-- 行/phase/param/grade 的类型规则保证不会出现运行期"缺列/嵌套/参数丢失"；
-- `Maybe`/`NonEmpty`/`NonZero`/`Nat`/`Ordered` 保证 partiality/empty/order 被显式化；
-- 不做形式化证明；用 property test + compile-fail test 验证。
-
----
-
-## 12. 无糖的核心 surface
-
-**允许（核心）：**
-
-- `do`/`>>=`/`fmap`/`pure`（monad/indexed monad）；
-- `.field`（`HasField`/`field`，语义 `asks`）；
-- `liftA2`/`Num`/`Semigroup`/`Monoid`/`IsString` 实例；
-- lifted 类 `LiftEq`/`LiftOrd`/`LiftBool`；
-- `groupBy`/`foldMap`/`foldMap1`/`sortOn`/`take`/`page`；
-- `ifThenElse`/`case`/`let`/records/application/annotations；
-- `Param`/`~` 反引用；
-- `sql` 模板（typed holes）作为 escape hatch。
-
-**不允许（糖/第二套写法）：**
-
-- `summarize`/`window`/`select`/`update`/`agg` 等 stage 语法；
-- `&?`/`&=`/`&+`/`&*` 等符号简写；
-- 为每个 SQL 算子造特制 AST/关键字；
-- 隐式 cast/隐式默认化（除类型类默认化）；
-- 把 `.field` 做成特殊语法（它只是 `HasField` 投影）；
-- SQL 字符串拼接（`sql` 模板除外）。
-
-**`.field` 的地位：** 不是糖，而是 `HasField` 的投影/`Field` primitive；
-它的语义是 `ReaderT` 的 `asks`，类型是 `HasField l r a => Expr r a`。
-这正是"Reader Monad 隐式自动 lift"的严格版本。
+- if `Γ ⊢ e : Expr r a`, then `eval e` is a pure function of type `r -> a`;
+- if `Γ ⊢ q : Query r s`, then `⟦q⟧` is a bag/relation from `r` to `s`;
+- the typing rules for rows/phases/params/grades guarantee that no runtime
+  "missing column/nesting/lost parameter" can occur;
+- `Maybe`/`NonEmpty`/`NonZero`/`Nat`/`Ordered` guarantee that partiality/emptiness/order are
+  made explicit;
+- no formal proofs; verified with property tests + compile-fail tests.
 
 ---
 
-## 13. 开放问题（研究议程）
+## 12. The sugar-free core surface
 
-1. **Reader 的可检查性**：Deep Reader 的 `Field`/`Prim`/`Local` 最小集合；
-   `local` 的 row map 是类型级还是宿主函数；SQL 解释器如何处理 scope。
-2. **lifted `Eq/Ord/Bool`**：自定义类的设计、实例、默认化/歧义；
-   是否允许 `liftA2` 作为显式替代；与 Haskell 类的关系。
-3. **Query 类型**：`Rel r` monad vs indexed `Query r s`；`do`/`pure`/`map`
-   的规则；与 `Rel` 特例/语法糖；`join`/子查询的类型。
-4. **行推断**：`HasField` + 开放行的 HM 推断；歧义/默认化；显式 `forall`；
-   未知类型名报错；行别名/闭行；错误信息。
-5. **phase grade**：`Expr g r a` 的 grade monad；`Combine` 类型族；
-   与 `ReaderT`/`free` 的组合；推断/错误。
-6. **参数舞台**：两个 Reader（Param/Row）的分离；`~` 反引用；one-SQL；
-   与 `Code`/quotation 的关系。
-7. **NULL/3VL**：`Maybe` 值层 + 2VL 谓词 vs 完整 3VL；`MaybeT` 的取舍；
-   `NOT IN`/`EXISTS`；等价性。
-8. **totality/refinement**：`NonEmpty`/`NonZero`/`Nat`/`Decimal` 的类型类/精化
-   实现；与 `newtype`/ADT/`SqlRep` 的交互；安全除法/溢出。
-9. **dialect capability**：`Supports` 约束/类型级 dialect；与查询类型的交互。
-10. **Deep vs Tagless**：归一化/重写/多后端；能否共享同一组类；
-    性能/类型推断成本。
-11. **无糖的边界**：最小的核心 surface 是什么；`.field`/`do`/lifted 类
-    是否已足够；哪些语法是不可避免的（records/literals/if/case）。
-12. **类型可靠性/机械化**：Statement + property tests；未来 Coq/Lean；
-    与 U-semiring/NRC 语义的连接（上一轮研究）。
+**Allowed (core):**
+
+- `do`/`>>=`/`fmap`/`pure` (monad/indexed monad);
+- `.field` (`HasField`/`field`, semantically `asks`);
+- `liftA2`/`Num`/`Semigroup`/`Monoid`/`IsString` instances;
+- lifted classes `LiftEq`/`LiftOrd`/`LiftBool`;
+- `groupBy`/`foldMap`/`foldMap1`/`sortOn`/`take`/`page`;
+- `ifThenElse`/`case`/`let`/records/application/annotations;
+- `Param`/`~` antiquotation;
+- `sql` templates (typed holes) as an escape hatch.
+
+**Not allowed (sugar/a second spelling):**
+
+- stage syntax such as `summarize`/`window`/`select`/`update`/`agg`;
+- symbolic shorthands such as `&?`/`&=`/`&+`/`&*`;
+- a bespoke AST/keyword for each SQL operator;
+- implicit casts/implicit defaulting (other than type-class defaulting);
+- making `.field` special syntax (it is only a `HasField` projection);
+- SQL string concatenation (except `sql` templates).
+
+**The status of `.field`:** it is not sugar but a `HasField` projection/a `Field` primitive;
+its semantics is `ReaderT`'s `asks`, and its type is `HasField l r a => Expr r a`. This is
+exactly the strict version of "the Reader Monad's implicit automatic lift".
 
 ---
 
-## 14. 参考
+## 13. Open questions (research agenda)
 
-1. **Haskell `ReaderT` / `MonadReader`**（mtl）；`Reader`/`Env` comonad
-   （Uustalu–Vene, *The Essence of Dataflow Programming*）。
-2. **GHC `HasField` / `GHC.Records`**；`row-types`、`vinyl`、`superrecord`；
-   Leijen 的 row polymorphism；Rémy 的 row types。
-3. **Kiselyov 等, "Finally tagless, partially evaluated"**——类/多解释器。
-4. **Swierstra, "Data types à la carte"**；`Free` monad/initial algebra。
-5. **Atkey, parameterized/indexed monads**；**Orchard 等, graded monads**；
-   **Petricek 等, coeffects**——phase/grade。
-6. **Hughes, "Generalising Monads to Arrows"**；profunctors/lenses。
+1. **Reader's checkability**: the minimal set of Deep Reader's `Field`/`Prim`/`Local`;
+   whether `local`'s row map is type-level or a host function; how the SQL interpreter
+   handles scope.
+2. **lifted `Eq/Ord/Bool`**: the design of the custom classes, instances,
+   defaulting/ambiguity; whether `liftA2` is allowed as an explicit alternative; the
+   relationship with Haskell's classes.
+3. **Query types**: `Rel r` monad vs indexed `Query r s`; the rules for `do`/`pure`/`map`;
+   the special case/sugar for `Rel`; the types of `join`/subqueries.
+4. **Row inference**: HM inference for `HasField` + open rows; ambiguity/defaulting;
+   explicit `forall`; errors for unknown type names; row aliases/closed rows; error
+   messages.
+5. **phase grade**: the grade monad of `Expr g r a`; the `Combine` type family; composition
+   with `ReaderT`/`free`; inference/errors.
+6. **Parameter stage**: separating the two Readers (Param/Row); `~` antiquotation; one-SQL;
+   the relationship with `Code`/quotation.
+7. **NULL/3VL**: `Maybe` value layer + 2VL predicates vs full 3VL; the `MaybeT` trade-off;
+   `NOT IN`/`EXISTS`; equivalence.
+8. **totality/refinement**: implementing `NonEmpty`/`NonZero`/`Nat`/`Decimal` as type
+   classes/refinements; interaction with `newtype`/ADT/`SqlRep`; safe division/overflow.
+9. **dialect capability**: `Supports` constraints/type-level dialects; interaction with
+   query types.
+10. **Deep vs Tagless**: normalisation/rewriting/multiple backends; whether the same set of
+    classes can be shared; performance/type-inference cost.
+11. **The boundary of sugar-freedom**: what the minimal core surface is; whether
+    `.field`/`do`/lifted classes are already enough; which syntax is unavoidable
+    (records/literals/if/case).
+12. **Type soundness/mechanisation**: statements + property tests; Coq/Lean in the future;
+    the connection to the U-semiring/NRC semantics (the previous round of research).
+
+---
+
+## 14. References
+
+1. **Haskell `ReaderT` / `MonadReader`** (mtl); the `Reader`/`Env` comonad
+   (Uustalu–Vene, *The Essence of Dataflow Programming*).
+2. **GHC `HasField` / `GHC.Records`**; `row-types`, `vinyl`, `superrecord`;
+   Leijen's row polymorphism; Rémy's row types.
+3. **Kiselyov et al., "Finally tagless, partially evaluated"** — classes/several
+   interpreters.
+4. **Swierstra, "Data types à la carte"**; the `Free` monad/initial algebra.
+5. **Atkey, parameterized/indexed monads**; **Orchard et al., graded monads**;
+   **Petricek et al., coeffects** — phase/grades.
+6. **Hughes, "Generalising Monads to Arrows"**; profunctors/lenses.
 7. **Cheney, Lindley, Wadler, "A Practical Theory of Language-Integrated
-   Query"**——quotation/params/one-SQL。
-8. **Liquid Haskell**——精化类型（`NonEmpty`/`NonZero`/`Nat`）。
-9. **HaskellDB / Links / Ferry**——typed SQL embedding 的先例。
-10. **Cagara 现有文档**：`docs/CORE.md`、`docs/ROW-TYPES.md`、
-    `docs/NULLABILITY.md`——HM + 行类型 + 可空性的现状。
+   Query"** — quotation/params/one-SQL.
+8. **Liquid Haskell** — refinement types (`NonEmpty`/`NonZero`/`Nat`).
+9. **HaskellDB / Links / Ferry** — precedents for typed SQL embedding.
+10. **Cagara's existing documents**: `docs/CORE.md`, `docs/ROW-TYPES.md`,
+    `docs/NULLABILITY.md` — the current state of HM + row types + nullability.
 
 ---
 
-## 15. 一句话总结
+## 15. One-sentence summary
 
-> **`.field` 的 ReaderT 视角是对的：`Expr r a` 是行环境上的 reader，
-> `.field = asks`，同结果类型的算子靠 `Applicative`/类型类自动 lift；
-> 但 `Eq/Ord/Bool` 要 lifted 类，且 ReaderT 只是语义——SQL 生成需要
-> Deep Reader（`Field` primitive）或 Tagless 实例。**
+> **The ReaderT view of `.field` is right: `Expr r a` is a reader over a row environment,
+> `.field = asks`, and operators with the same result type lift automatically via
+> `Applicative`/type classes; but `Eq/Ord/Bool` need lifted classes, and ReaderT is only
+> semantics — SQL generation needs Deep Reader (`Field` primitives) or a Tagless instance.**
 >
-> 类型系统的核心应该是：**row types + `HasField` + Reader-indexed
-> expressions + indexed `Query r s` + phase grades + two-level params +
-> `Maybe`/totality + dialect capabilities**；表面只用 `do`/`fmap`/`field`/
-> `liftA2`/`groupBy`/`foldMap`/`sortOn`/`take`，不造第二套糖。
+> The core of the type system should be: **row types + `HasField` + Reader-indexed
+> expressions + indexed `Query r s` + phase grades + two-level params + `Maybe`/totality +
+> dialect capabilities**; the surface should use only `do`/`fmap`/`field`/`liftA2`/
+> `groupBy`/`foldMap`/`sortOn`/`take`, and invent no second layer of sugar.
+>
+> [Superseded: on both counts the implementation differs. `Expr` is *applicative*, not a
+> monad or a graded monad, with no `join`; the query layer's operator is `&`, plain
+> application, and `Query` carries no output index. Rows are ranked by a phase order whose
+> least upper bound is `mix`, and the row polymorphic parameter `??r` is rank-2 for the row
+> only. See EFFECT-SYSTEM.md §4, §6 and §7.]

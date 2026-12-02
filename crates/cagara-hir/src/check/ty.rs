@@ -11,22 +11,29 @@ pub(crate) enum Ty {
     Var(u32),
     /// Type variable from a signature; unifies only with itself.
     Rigid(u32, String),
-    /// A **row-polymorphic** variable, written `??r`.
+    /// A **per-use** index variable, written `??r` (a row) or `??g` (a phase).
     ///
-    /// `?r` is one row: every use of the value it types shares it, which is what
-    /// makes a helper taking a date unusable on both sides of a join — the two
-    /// sides are different rows, and unifying them reports a column of the *other*
-    /// operand.
+    /// The two sigils are the two modes, and they mean the same thing for either
+    /// index:
     ///
-    /// `??r` says each use instantiates its own row. It never unifies with
-    /// anything; a use site replaces it with a fresh variable (see
-    /// `Checker::freshen_poly`), so the uses are independent by construction
-    /// rather than by a rule that has to hold them apart.
+    /// * `?r` / `?g` — **one** index, shared by every mention. A helper taking
+    ///   `expr ?r date` reads one row, so using it on both sides of a join fails:
+    ///   the two sides are different rows.
+    /// * `??r` / `??g` — **each mention** gets its own. The marker never unifies
+    ///   with anything; a use site replaces it with a fresh variable (see
+    ///   `Checker::freshen_poly`), so the mentions are independent by
+    ///   construction rather than by a rule that has to hold them apart.
+    ///
+    /// The kind is what the marker quantifies: `Kind::Row` for `??r`, `Kind::Phase`
+    /// for `??g`. Carrying it here rather than assuming a row is what lets a
+    /// scalar helper's phase be per-use, which is exactly what the prelude meant
+    /// before the phase was written down: `sum : expr ??g ?r int -> …` takes its
+    /// argument at whatever phase each call site is in.
     ///
     /// The id is the *name's* identity within one annotation, so `??r` written
     /// twice means the same variable twice, and two different annotations never
     /// collide.
-    Poly(u32, String),
+    Poly(u32, String, Kind),
     /// A quantified variable of a type scheme (index into `Scheme::gens`).
     /// Schemes use these instead of arena variables, so they stand alone.
     Gen(u32),

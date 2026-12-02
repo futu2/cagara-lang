@@ -876,7 +876,7 @@ impl<'w> Checker<'w> {
                     }
                     let id = self.poly_next;
                     self.poly_next += 1;
-                    let t = Ty::Poly(id, head.clone());
+                    let t = Ty::Poly(id, head.clone(), Kind::Row);
                     names.insert(key, t.clone());
                     return Ok(t);
                 }
@@ -993,13 +993,6 @@ impl<'w> Checker<'w> {
                             )));
                         }
                         let g = self.conv_with_kind(&args[0], phase, names, Kind::Phase)?;
-                        if kind_of(&g, &self.vars) != Kind::Phase {
-                            return Err(Fail::from(format!(
-                                "`expr`'s first argument is a phase (`col`, `agg`, `win`, or a \
-                                 `?p` variable); found {}",
-                                self.show(&g)
-                            )));
-                        }
                         let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
                         // `expr ?r (row ?s)` is the public spelling for a
                         // record of column expressions used by select/update.
@@ -1215,7 +1208,10 @@ impl<'w> Checker<'w> {
                     // `Ty::Poly` whose `kind_of` is `Kind::Row` and then unified it
                     // against a value type, so the mistake surfaced later as
                     // "`??a` cannot unify" instead of at the declaration.
-                    if expected_kind != Kind::Row {
+                    // `??` marks a per-use index, and both index kinds have one:
+                    // `??r` a row, `??g` a phase. Anything else has no notion of
+                    // "each mention its own".
+                    if !matches!(expected_kind, Kind::Row | Kind::Phase) {
                         return Err(poly_out_of_place(head));
                     }
                     let key = format!("??{head}");
@@ -1224,7 +1220,7 @@ impl<'w> Checker<'w> {
                     }
                     let id = self.poly_next;
                     self.poly_next += 1;
-                    let t = Ty::Poly(id, head.clone());
+                    let t = Ty::Poly(id, head.clone(), expected_kind);
                     names.insert(key, t.clone());
                     return Ok(t);
                 }
@@ -1538,7 +1534,12 @@ impl<'w> Checker<'w> {
             // the wrong way round made the fresh variable refuse to stand where a
             // row belongs, and the failure surfaced as a phase error on the wrong
             // operand.
-            Ty::Poly(..) => Ty::Var(self.fresh_with(false, true, Kind::Row)),
+            // The fresh variable has the marker's own kind: `??r` becomes a row
+            // variable and `??g` a phase variable. The flags match what
+            // `rigid_with_kind` gives an ordinary `?r` — a row variable is *not*
+            // `row_or_win` (that flag marks "may be a row or a win", a different
+            // question) and it is non-null.
+            Ty::Poly(_, _, kind) => Ty::Var(self.fresh_with(false, true, *kind)),
             Ty::Con(n, args) => Ty::Con(n, args.iter().map(|a| self.freshen_poly(a)).collect()),
             Ty::Fun(a, b) => fun(self.freshen_poly(a), self.freshen_poly(b)),
             Ty::Row(fs, tail) => {
@@ -1572,7 +1573,7 @@ impl<'w> Checker<'w> {
             // `??r` is not a scheme variable: it is a *local* polymorphism marker,
             // and instantiation leaves it in place so that each use inside the body
             // freshens it independently (see `freshen_poly`).
-            Ty::Poly(v, n) => Ty::Poly(v, n.clone()),
+            Ty::Poly(v, n, k) => Ty::Poly(v, n.clone(), k),
             Ty::Con(n, args) => Ty::Con(n, args.iter().map(|a| self.inst(a, map, gens)).collect()),
             Ty::Fun(a, b) => fun(self.inst(&a, map, gens), self.inst(&b, map, gens)),
             Ty::Row(fs, tail) => {
@@ -1664,7 +1665,7 @@ impl<'w> Checker<'w> {
             }
             Ty::KeyAffix(n, s) => Ty::KeyAffix(n, s.clone()),
             Ty::Sym(s) => Ty::Sym(s),
-            Ty::Poly(v, n) => Ty::Poly(v, n.clone()),
+            Ty::Poly(v, n, k) => Ty::Poly(v, n.clone(), k),
             Ty::Con(n, args) => Ty::Con(n, args.iter().map(|a| self.gen(a, map, gens)).collect()),
             Ty::Fun(a, b) => fun(self.gen(&a, map, gens), self.gen(&b, map, gens)),
             Ty::Row(fs, tail) => {
@@ -3494,14 +3495,27 @@ impl<'w> Checker<'w> {
                 fun(xs, fun(query(r.clone()), query(merge_rows(r, extra))))
             }
             Lift => {
-                // `(expr ?r a -> expr ?r b) -> expr ?r (maybe a) -> expr ?r (maybe b)`
+                // `(expr g r a -> expr g r b) -> expr g r (maybe a) -> expr g r (maybe b)`
+                //
+                // The phase is a **variable**, not `col`: `lift` is how a
+                // nullable column is worked on, and in an `agg` stage the column
+                // is an aggregate's argument. Fixing `col` here made
+                // `lift toFloat (sum .x)` — which the reports use to read a sum
+                // as a float — an "aggregates cannot nest" error, while the
+                // signature written above it said `?g` and promised otherwise.
                 let (a, b, r) = (self.fresh(), self.fresh(), self.fresh_row());
-                let x = expr(con("col"), r.clone(), maybe(a.clone()));
+                // The phase variable must have kind `Phase`, not `Type`: it is
+                // unified against the phase of whatever is lifted, which in an
+                // `agg` stage is `agg`. A `Kind::Type` variable refuses that
+                // unification and the error surfaces as "aggregates cannot
+                // nest" at the wrong argument.
+                let g = Ty::Var(self.fresh_with(false, true, Kind::Phase));
+                let x = expr(g.clone(), r.clone(), maybe(a.clone()));
                 let f = fun(
-                    expr(con("col"), r.clone(), a),
-                    expr(con("col"), r.clone(), b.clone()),
+                    expr(g.clone(), r.clone(), a),
+                    expr(g.clone(), r.clone(), b.clone()),
                 );
-                let out = expr(con("col"), r, maybe(b));
+                let out = expr(g, r, maybe(b));
                 fun(f, fun(x, out))
             }
             Where => {

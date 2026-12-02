@@ -852,10 +852,10 @@ impl<'w> Checker<'w> {
         // to match. Say what it is instead of showing it twice.
         if matches!(a, Ty::Poly(..)) || matches!(e, Ty::Poly(..)) {
             let what = match (a, e) {
-                (Ty::Poly(_, n), Ty::Poly(_, m)) if n == m => format!("`??{n}` (written twice)"),
-                (Ty::Poly(_, n), Ty::Poly(_, m)) => format!("`??{n}` and `??{m}`"),
-                (Ty::Poly(_, n), _) => format!("`??{n}`"),
-                (_, Ty::Poly(_, m)) => format!("`??{m}`"),
+                (Ty::Poly(_, n, _), Ty::Poly(_, m, _)) if n == m => format!("`??{n}` (written twice)"),
+                (Ty::Poly(_, n, _), Ty::Poly(_, m, _)) => format!("`??{n}` and `??{m}`"),
+                (Ty::Poly(_, n, _), _) => format!("`??{n}`"),
+                (_, Ty::Poly(_, m, _)) => format!("`??{m}`"),
                 _ => unreachable!("guarded on a `Poly` operand"),
             };
             return Fail::kinded(

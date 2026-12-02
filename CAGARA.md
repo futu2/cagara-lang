@@ -145,7 +145,7 @@ at top level it is only the optional item terminator.
 ```cagara
 users : query { id = int, age = int } = table "public" "users"
 
-addOne : expr ?r int -> expr ?r int =
+addOne : expr ?g ?r int -> expr ?g ?r int =
   x => x + 1
 
 main = users & select { .id, next = addOne .age }
@@ -158,7 +158,7 @@ main = users & select { .id, next = addOne .age }
   fields, so it cannot be used; name the fields it needs and let `| r` stand for the rest:
 
 ```text
-byId : expr ?r int -> query ?r -> query ?r = i => q => where (.id == i) q
+byId : expr ?g ?r int -> query ?r -> query ?r = i => q => where (.id == i) q
 # error: `byId` does not match its signature: kind mismatch: cannot unify Row with Type
 ```
 
@@ -167,7 +167,7 @@ Use a field tail instead:
 ```cagara
 users : query { id = int, name = string } = table "public" "users"
 
-byId : expr { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
+byId : expr col { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
   i => q => where (.id == i) q
 
 main = users & byId 3
@@ -416,7 +416,7 @@ main = users & byName "ada" & select { .id, x = addOne .id, e = .name & clean }
 
 Annotating a parameter pins the type its body would otherwise leave open, the way a signature does
 for a whole definition. Its type variables relate what the annotation mentions — in
-`(least : expr ?r int)` one `r` is the row of the parameter and of the query it builds — but they are
+`(least : expr ?g ?r int)` one `r` is the row of the parameter and of the query it builds — but they are
 *filled in* by the argument rather than promised for every type the way a signature's are, because a
 parameter is monomorphic and has exactly one type at each use:
 
@@ -426,7 +426,7 @@ users : query { id = int, name = string, age = int } = table "public" "users"
 onlyAdults = (q : query { id = int, name = string, age = int }) =>
   q & where (.age >= 18)
 
-atLeast = (least : expr ?r int) => q => where (.age >= least) q
+atLeast = (least : expr ?g ?r int) => q => where (.age >= least) q
 
 main = users & onlyAdults & atLeast 21 & select { .id, .name }
 ```
@@ -580,8 +580,8 @@ A name defined more than once, each definition with a signature, is an overload 
 picks the candidate that fits the use. `+`, `-`, `*`, `/`, `sum`, `toInt`, etc. work this way.
 
 ```cagara
-double : expr ?r int -> expr ?r int = x => x + x
-double : expr ?r float -> expr ?r float = x => x + x
+double : expr ?g ?r int -> expr ?g ?r int = x => x + x
+double : expr ?g ?r float -> expr ?g ?r float = x => x + x
 
 users : query { age = int, score = float } = table "public" "users"
 main = users & select { a = double .age, b = double .score }
@@ -600,7 +600,7 @@ The axes that *are* overloads are what the prelude uses: a narrower or wider typ
 nullable one (`a`/`maybe a`), a source type (`string`/`int` into `toInt`), and a phase (`expr`/value).
 
 An expression that reads **no row** is also a value. A function like `yearOfDate` has one
-signature — `yearOfDate : expr ?r int` — and `yearOfDate .d` puts `d`'s column into the
+signature — `yearOfDate : expr ?g ?r int` — and `yearOfDate .d` puts `d`'s column into the
 expression's row, while `yearOfDate currentDate` leaves that row a variable, because nothing in it
 refers to a column. A row
 expression whose row is still unknown is read as its value wherever a scalar is expected:
@@ -612,7 +612,7 @@ cutoff : date = addDays (-7) currentDate  -- so parametric helpers compose
 ```
 
 That is why there is no second `date -> date` overload of `truncYear`. Adding one beside
-`expr ?r date -> expr ?r date` makes the two candidates tie whenever a column's type is not yet
+`expr ?g ?r date -> expr ?g ?r date` makes the two candidates tie whenever a column's type is not yet
 known, and the tie is a real ambiguity: only the row says whether `.d` is a `date` or a
 `timestamp`. `x : int = .a` stays an error for the same rule read backwards — a column reference
 *does* put a row into the expression, so it is not a value.
@@ -711,13 +711,13 @@ are expression constructors used *inside* stages, not query stages themselves.
 | Stage | Signature | Output row | Key rules |
 |---|---|---|---|
 | `table "s" "t"` | `string -> string -> query ?r` | declared row | closed annotation mandatory |
-| `where p` | `expr ?r bool -> query ?r -> query ?r` | same as input | `p` row-phase, non-null `bool` |
-| `select f` | `expr ?r (row ?s) -> query ?r -> query ?s` | exactly `f`'s fields | fields row/win/const; no aggregates |
-| `update f` | `expr ?r (row ?s) -> query ?r -> query (merge ?r ?s)` | input overlaid by `f` | right-wins; new names append |
-| `agg ?f` | `agg (expr ?r (row ?s)) -> query ?r -> query ?s` | exactly `f`'s fields | each field `group` or aggregate/const |
+| `where p` | `expr ?g ?r bool -> query ?r -> query ?r` | same as input | `p` row-phase, non-null `bool` |
+| `select f` | `expr ?g ?r (row ?s) -> query ?r -> query ?s` | exactly `f`'s fields | fields row/win/const; no aggregates |
+| `update f` | `expr ?g ?r (row ?s) -> query ?r -> query (merge ?r ?s)` | input overlaid by `f` | right-wins; new names append |
+| `agg ?f` | `expr agg ?r (row ?s) -> query ?r -> query ?s` | exactly `f`'s fields | each field `group` or aggregate/const |
 | `order ks` | `list (sortkey ?r) -> query ?r -> query ?r` | same as input | row-phase keys; NULLs last |
-| `limit n` | `expr ?r int -> query ?r -> query ?r` | same as input | non-negative literal/constant |
-| `offset n` | `expr ?r int -> query ?r -> query ?r` | same as input | non-negative literal/constant |
+| `limit n` | `expr ?g ?r int -> query ?r -> query ?r` | same as input | non-negative literal/constant |
+| `offset n` | `expr ?g ?r int -> query ?r -> query ?r` | same as input | non-negative literal/constant |
 | `distinct` | `query ?r -> query ?r` | same as input | deduplicates the whole row |
 | `omit "c"` | `symbol ?k -> query ?r -> query (removeKey ?k ?r)` | input without `c` | key is a literal |
 | `prefix "p"` | `symbol ?k -> query ?r -> query (keyMap ... r)` | every name prefixed | key is a literal |
@@ -734,9 +734,9 @@ are expression constructors used *inside* stages, not query stages themselves.
 | `unionAll q2` | same | left row | keeps duplicates |
 | `intersect q2` | same | left row | deduplicates |
 | `except q2` | same | left row | deduplicates |
-| `inList [..] e` | `list a -> expr ?r a -> expr ?r bool` | `bool` | members homogeneous |
-| `asc e`, `desc e` | `expr ?r a -> sortkey ?r` | sort key | only inside `order`/spec |
-| `group e` | `expr ?r a -> agg (expr ?r a)` | aggregate key | only inside `agg` |
+| `inList [..] e` | `list a -> expr ?g ?r a -> expr ?g ?r bool` | `bool` | members homogeneous |
+| `asc e`, `desc e` | `expr ?g ?r a -> sortkey ?r` | sort key | only inside `order`/spec |
+| `group e` | `expr ?g ?r a -> expr agg ?r a` | aggregate key | only inside `agg` |
 
 ### 5.1 `table`
 
@@ -1259,13 +1259,13 @@ function is missing, write a `sql` template (§8.4) or report it unavailable. Th
 summary: `cagara doc --prelude` prints the same catalog with each definition's own documentation,
 taken from the `---` blocks in `prelude/core.cagara` (and `prelude/std.cagara`).
 
-Notation: signatures are exact for the shown overloads; `expr ?r ?a` means an expression over the
+Notation: signatures are exact for the shown overloads; `expr ?g ?r ?a` means an expression over the
 current row. A name with several lines is overloaded. Two shorthands are used, because writing every
 overload out would bury the shape:
 
-- `same` means "the type of the argument this replaces" — `abs : expr ?r int -> same` is the `int`
+- `same` means "the type of the argument this replaces" — `abs : expr ?g ?r int -> same` is the `int`
   overload, and the `float` one returns `float`.
-- `a|b` lists the overloads of one parameter — `negate : expr ?r int|float -> same` is two
+- `a|b` lists the overloads of one parameter — `negate : expr ?g ?r int|float -> same` is two
   definitions.
 
 Every type *variable* is written with the `?` sigil (`?a`, `?r`), which is the spelling a signature
@@ -1279,7 +1279,7 @@ _$_    : (?a -> ?b) -> ?a -> ?b          f $ x      = f x
 _>>>_  : (?a -> ?b) -> (?b -> ?c) -> ?a -> ?c
 _<<<_  : (?b -> ?c) -> (?a -> ?b) -> ?a -> ?c
 id     : ?a -> ?a
-asc desc : expr ?r ?a -> sortkey ?r
+asc desc : expr ?g ?r ?a -> sortkey ?r
 nullsFirst nullsLast : sortkey ?r -> sortkey ?r
 rename   : symbol ?to -> symbol ?from -> query ?r -> query (keyMap (renameSym ?to ?from) ?r)
 ```
@@ -1287,53 +1287,53 @@ rename   : symbol ?to -> symbol ?from -> query ?r -> query (keyMap (renameSym ?t
 ### 7.2 Comparison, logic, arithmetic, strings
 
 ```text
-==  !=  <  <=  >  >=   : expr ?r ?a -> expr ?r ?a -> expr ?r bool
-&&  ||                 : expr ?r bool -> expr ?r bool -> expr ?r bool
-not                    : expr ?r bool -> expr ?r bool
-negate                 : expr ?r int|float -> same
+==  !=  <  <=  >  >=   : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r bool
+&&  ||                 : expr ?g ?r bool -> expr ?g ?r bool -> expr ?g ?r bool
+not                    : expr ?g ?r bool -> expr ?g ?r bool
+negate                 : expr ?g ?r int|float -> same
 
-ifThenElse             : expr ?r bool -> expr ?r ?a -> expr ?r ?a -> expr ?r ?a  (searched CASE)
+ifThenElse             : expr ?g ?r bool -> expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a  (searched CASE)
 caseWhen               : the same function under an alias
 
-+ - *                  : expr ?r int -> expr ?r int -> expr ?r int        (also float overloads)
-/                      : expr ?r int -> expr ?r int -> expr ?r int        (truncates toward zero)
-/                      : expr ?r float -> expr ?r float -> expr ?r float
-%                      : expr ?r int -> expr ?r int -> expr ?r int        (sign of dividend)
-<>                     : expr ?r string -> expr ?r string -> expr ?r string
-<>                     : expr ?r (maybe string) -> expr ?r (maybe string) -> expr ?r (maybe string)
-concat                 : expr ?r string -> expr ?r string -> expr ?r string
++ - *                  : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int        (also float overloads)
+/                      : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int        (truncates toward zero)
+/                      : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float
+%                      : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int        (sign of dividend)
+<>                     : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string
+<>                     : expr ?g ?r (maybe string) -> expr ?g ?r (maybe string) -> expr ?g ?r (maybe string)
+concat                 : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string
 
-upper lower trim ltrim rtrim : expr ?r string -> expr ?r string
-length                 : expr ?r string -> expr ?r int
-substring              : expr ?r int -> expr ?r int -> expr ?r string -> expr ?r string
-left right             : expr ?r int -> expr ?r string -> expr ?r string
-lpad rpad              : expr ?r int -> expr ?r string -> expr ?r string -> expr ?r string
-replaceAll             : expr ?r string -> expr ?r string -> expr ?r string -> expr ?r string
-strpos                 : expr ?r string -> expr ?r string -> expr ?r int
-contains               : expr ?r string -> expr ?r string -> expr ?r bool
-startsWith endsWith    : expr ?r string -> expr ?r string -> expr ?r bool
-like ilike             : expr ?r string -> expr ?r string -> expr ?r bool
+upper lower trim ltrim rtrim : expr ?g ?r string -> expr ?g ?r string
+length                 : expr ?g ?r string -> expr ?g ?r int
+substring              : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r string
+left right             : expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r string
+lpad rpad              : expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string
+replaceAll             : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string
+strpos                 : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r int
+contains               : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool
+startsWith endsWith    : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool
+like ilike             : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool
 
-abs                    : expr ?r int|float|decimal ?p ?s -> same
-negate                 : expr ?r int|float|decimal ?p ?s -> same
-round                  : expr ?r float -> expr ?r float
-roundTo                : expr ?r int -> expr ?r float -> expr ?r float
-floor ceil             : expr ?r float -> expr ?r float
-sqrt                   : expr ?r float -> expr ?r float
-cbrt                   : expr ?r float -> expr ?r float
-exp ln                 : expr ?r float -> expr ?r float
-log2 log10             : expr ?r float -> expr ?r float
-logBase                : expr ?r float -> expr ?r float -> expr ?r float
-power                  : expr ?r float -> expr ?r float -> expr ?r float
-radians degrees        : expr ?r float -> expr ?r float
-sign                   : expr ?r int -> expr ?r int;  expr r float -> expr r int
-greatest least         : expr ?r ?a -> expr ?r ?a -> expr ?r ?a     (two arguments)
+abs                    : expr ?g ?r int|float|decimal ?p ?s -> same
+negate                 : expr ?g ?r int|float|decimal ?p ?s -> same
+round                  : expr ?g ?r float -> expr ?g ?r float
+roundTo                : expr ?g ?r int -> expr ?g ?r float -> expr ?g ?r float
+floor ceil             : expr ?g ?r float -> expr ?g ?r float
+sqrt                   : expr ?g ?r float -> expr ?g ?r float
+cbrt                   : expr ?g ?r float -> expr ?g ?r float
+exp ln                 : expr ?g ?r float -> expr ?g ?r float
+log2 log10             : expr ?g ?r float -> expr ?g ?r float
+logBase                : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float
+power                  : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float
+radians degrees        : expr ?g ?r float -> expr ?g ?r float
+sign                   : expr ?g ?r int -> expr ?g ?r int;  expr r float -> expr r int
+greatest least         : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a     (two arguments)
 
-between                : expr ?r ?a -> expr ?r ?a -> expr ?r ?a -> expr ?r bool   between lo hi x
-ratio                  : expr ?r int|float -> ... -> expr ?r float            ratio whole part
-percentOf              : expr ?r int|float -> ... -> expr ?r float            percentOf whole part
-chr ascii              : expr ?r int -> expr ?r string / expr ?r string -> expr ?r int
-random                 : expr ?r float
+between                : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r bool   between lo hi x
+ratio                  : expr ?g ?r int|float -> ... -> expr ?g ?r float            ratio whole part
+percentOf              : expr ?g ?r int|float -> ... -> expr ?g ?r float            percentOf whole part
+chr ascii              : expr ?g ?r int -> expr ?g ?r string / expr ?g ?r string -> expr ?g ?r int
+random                 : expr ?g ?r float
 ```
 
 `select { r = random } & select { a = .r, b = .r }` returns the same draw in
@@ -1388,21 +1388,21 @@ main = orders & select {
 ### 7.3 Casts
 
 ```text
-toInt        : expr ?r float|string -> expr ?r int
-toFloat      : expr ?r int|string -> expr ?r float
-toBool       : expr ?r int|float|string -> expr ?r bool   (a string reads true/t/yes/y/1)
-toString     : expr ?r int|float|date|timestamp|bool -> expr ?r string
-toDate       : expr ?r timestamp|string -> expr ?r date
-toTimestamp  : expr ?r date|string -> expr ?r timestamp
-toDecimal    : expr ?r int -> expr ?r int -> expr ?r string|int|float -> expr ?r float
-tryInt       : expr ?r string -> expr ?r (maybe int)
-tryFloat     : expr ?r string -> expr ?r (maybe float)
-tryDate      : expr ?r string -> expr ?r (maybe date)
-tryTimestamp : expr ?r string -> expr ?r (maybe timestamp)
-tryDecimal   : expr ?r int -> expr ?r int -> expr ?r string -> expr ?r (maybe float)
-fromString   : expr ?r string -> expr ?r int|float|date     (overloaded; may be ambiguous)
-fromInt      : expr ?r int -> expr ?r float
-fromFloat    : expr ?r float -> expr ?r int
+toInt        : expr ?g ?r float|string -> expr ?g ?r int
+toFloat      : expr ?g ?r int|string -> expr ?g ?r float
+toBool       : expr ?g ?r int|float|string -> expr ?g ?r bool   (a string reads true/t/yes/y/1)
+toString     : expr ?g ?r int|float|date|timestamp|bool -> expr ?g ?r string
+toDate       : expr ?g ?r timestamp|string -> expr ?g ?r date
+toTimestamp  : expr ?g ?r date|string -> expr ?g ?r timestamp
+toDecimal    : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r string|int|float -> expr ?g ?r float
+tryInt       : expr ?g ?r string -> expr ?g ?r (maybe int)
+tryFloat     : expr ?g ?r string -> expr ?g ?r (maybe float)
+tryDate      : expr ?g ?r string -> expr ?g ?r (maybe date)
+tryTimestamp : expr ?g ?r string -> expr ?g ?r (maybe timestamp)
+tryDecimal   : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r (maybe float)
+fromString   : expr ?g ?r string -> expr ?g ?r int|float|date     (overloaded; may be ambiguous)
+fromInt      : expr ?g ?r int -> expr ?g ?r float
+fromFloat    : expr ?g ?r float -> expr ?g ?r int
 ```
 
 `toDecimal 18 2 .amount` emits `CAST(amount AS DECIMAL(18, 2))`; the language type stays `float`.
@@ -1412,42 +1412,42 @@ the backend casts to the matching SQL width rather than a 32-bit `INT`/`FLOAT`.
 ### 7.4 Dates and timestamps
 
 ```text
-currentDate      : expr ?r date
-currentTimestamp : expr ?r timestamp
-now              : expr ?r timestamp
-yesterday        : expr ?r date
+currentDate      : expr ?g ?r date
+currentTimestamp : expr ?g ?r timestamp
+now              : expr ?g ?r timestamp
+yesterday        : expr ?g ?r date
 
-toDate           : expr ?r timestamp|string -> expr ?r date
-toTimestamp      : expr ?r date|string -> expr ?r timestamp
-parseDate        : string -> expr ?r string -> expr ?r date
-parseTimestamp   : string -> expr ?r string -> expr ?r timestamp
-formatDate       : string -> expr ?r date -> expr ?r string
-formatTimestamp  : string -> expr ?r timestamp -> expr ?r string
+toDate           : expr ?g ?r timestamp|string -> expr ?g ?r date
+toTimestamp      : expr ?g ?r date|string -> expr ?g ?r timestamp
+parseDate        : string -> expr ?g ?r string -> expr ?g ?r date
+parseTimestamp   : string -> expr ?g ?r string -> expr ?g ?r timestamp
+formatDate       : string -> expr ?g ?r date -> expr ?g ?r string
+formatTimestamp  : string -> expr ?g ?r timestamp -> expr ?g ?r string
 
 addDays addWeeks addMonths addQuarters addYears
-                 : expr ?r int -> expr ?r date -> expr ?r date
-                 : expr ?r int -> expr ?r timestamp -> expr ?r timestamp
+                 : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date
+                 : expr ?g ?r int -> expr ?g ?r timestamp -> expr ?g ?r timestamp
 addHours addMinutes addSeconds
-                 : expr ?r int -> expr ?r timestamp -> expr ?r timestamp
+                 : expr ?g ?r int -> expr ?g ?r timestamp -> expr ?g ?r timestamp
 
 truncYear truncQuarter truncMonth truncWeek
-                 : expr ?r date|timestamp -> same
+                 : expr ?g ?r date|timestamp -> same
 truncDay truncHour truncMinute
-                 : expr ?r timestamp -> expr ?r timestamp
+                 : expr ?g ?r timestamp -> expr ?g ?r timestamp
 
 yearOfDate quarter monthOfYear dayOfMonth dayOfWeek dayOfYear weekOfYear
-                 : expr ?r date|timestamp -> expr ?r int
-hour minute      : expr ?r timestamp -> expr ?r int
+                 : expr ?g ?r date|timestamp -> expr ?g ?r int
+hour minute      : expr ?g ?r timestamp -> expr ?g ?r int
 monthName monthAbbrev dayName dayAbbrev
-                 : expr ?r date|timestamp -> expr ?r string
+                 : expr ?g ?r date|timestamp -> expr ?g ?r string
 
-daysBetween      : expr ?r date -> expr ?r date -> expr ?r int
-weeksBetween     : expr ?r date -> expr ?r date -> expr ?r int
-monthsBetween    : expr ?r date -> expr ?r date -> expr ?r int
-quartersBetween  : expr ?r date -> expr ?r date -> expr ?r int
-yearsBetween     : expr ?r date -> expr ?r date -> expr ?r int
+daysBetween      : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
+weeksBetween     : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
+monthsBetween    : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
+quartersBetween  : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
+yearsBetween     : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
 secondsBetween minutesBetween hoursBetween
-                 : expr ?r timestamp -> expr ?r timestamp -> expr ?r int
+                 : expr ?g ?r timestamp -> expr ?g ?r timestamp -> expr ?g ?r int
 ```
 
 A **field** and a **bucket** are different questions, and the names say which: `monthOfYear .d` is
@@ -1489,19 +1489,19 @@ main = orders & select {
 ### 7.5 Nulls
 
 ```text
-coalesce   : expr ?r ?a -> expr ?r (maybe ?a) -> expr ?r ?a
-coalesce   : expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r (maybe ?a)
-??         : expr ?r (maybe ?a) -> expr ?r ?a -> expr ?r ?a
-??         : expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r (maybe ?a)
-nothing    : expr ?r (maybe ?a)
-just       : expr ?r ?a -> expr ?r (maybe ?a)
-just       : expr ?r (maybe ?a) -> expr ?r (maybe ?a)
-nullIf     : expr ?r ?a -> expr ?r ?a -> expr ?r (maybe ?a)
-isNull     : expr ?r (maybe ?a) -> expr ?r bool
-isNotNull  : expr ?r (maybe ?a) -> expr ?r bool
-isTrue     : expr ?r (maybe bool) -> expr ?r bool
-eqMaybe    : expr ?r (maybe ?a) -> expr ?r (maybe ?a) -> expr ?r bool
-whereTrue  : expr ?r (maybe bool) -> query ?r -> query ?r     (the nullable filter)
+coalesce   : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) -> expr ?g ?r ?a
+coalesce   : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a)
+??         : expr ?g ?r (maybe ?a) -> expr ?g ?r ?a -> expr ?g ?r ?a
+??         : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a)
+nothing    : expr ?g ?r (maybe ?a)
+just       : expr ?g ?r ?a -> expr ?g ?r (maybe ?a)
+just       : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a)
+nullIf     : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r (maybe ?a)
+isNull     : expr ?g ?r (maybe ?a) -> expr ?g ?r bool
+isNotNull  : expr ?g ?r (maybe ?a) -> expr ?g ?r bool
+isTrue     : expr ?g ?r (maybe bool) -> expr ?g ?r bool
+eqMaybe    : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r bool
+whereTrue  : expr ?g ?r (maybe bool) -> query ?r -> query ?r     (the nullable filter)
 ```
 
 `coalesce fallback value` takes the nullable value **last**: `coalesce 0 .score`,
@@ -1525,8 +1525,8 @@ divisor produces SQL NULL. If the divisor can be zero, use `safeDiv` or `safeMod
 checker requires the caller to handle that possibility:
 
 ```text
-safeDiv    : expr ?r int -> expr ?r int -> expr ?r (maybe int)   safeDiv b a  = a / b, or NULL when b = 0
-safeMod    : expr ?r int -> expr ?r int -> expr ?r (maybe int)   safeMod b a  = a % b, or NULL when b = 0
+safeDiv    : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r (maybe int)   safeDiv b a  = a / b, or NULL when b = 0
+safeMod    : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r (maybe int)   safeMod b a  = a % b, or NULL when b = 0
 ```
 
 `toBool` and `tryBool` read the spellings warehouses actually hold (`"true"`/`"t"`/`"yes"`/`"y"`/`"1"`
@@ -1537,29 +1537,29 @@ not vocabulary to reach for.
 ### 7.6 Aggregates (only in `agg`)
 
 ```text
-count              : agg (expr ?r int)                              COUNT(*)
-countOf            : expr ?r ?a -> agg (expr ?r int)                  COUNT(x)
-countOf            : expr ?r (maybe ?a) -> agg (expr ?r int)          COUNT(x)
-countDistinct      : expr ?r ?a -> agg (expr ?r int)                  COUNT(DISTINCT x)
-countDistinct      : expr ?r (maybe ?a) -> agg (expr ?r int)          COUNT(DISTINCT x)
-countOfMaybe       : expr ?r (maybe ?a) -> agg (expr ?r int)          COUNT(x), stated as nullable
-countDistinctMaybe : expr ?r (maybe ?a) -> agg (expr ?r int)          COUNT(DISTINCT x), stated as nullable
+count              : expr agg ?r int                              COUNT(*)
+countOf            : expr ?g ?r ?a -> expr agg ?r int                  COUNT(x)
+countOf            : expr ?g ?r (maybe ?a) -> expr agg ?r int          COUNT(x)
+countDistinct      : expr ?g ?r ?a -> expr agg ?r int                  COUNT(DISTINCT x)
+countDistinct      : expr ?g ?r (maybe ?a) -> expr agg ?r int          COUNT(DISTINCT x)
+countOfMaybe       : expr ?g ?r (maybe ?a) -> expr agg ?r int          COUNT(x), stated as nullable
+countDistinctMaybe : expr ?g ?r (maybe ?a) -> expr agg ?r int          COUNT(DISTINCT x), stated as nullable
 
-sum : expr ?r int -> agg (expr ?r (maybe int))        sum : expr r (maybe int) -> agg (expr r (maybe int))
-sum : expr ?r float -> agg (expr ?r (maybe float))    sum : expr r (maybe float) -> agg (expr r (maybe float))
-avg : expr ?r int -> agg (expr ?r (maybe float))      avg : expr r (maybe int) -> agg (expr r (maybe float))
-avg : expr ?r float -> agg (expr ?r (maybe float))    avg : expr r (maybe float) -> agg (expr r (maybe float))
-min : expr ?r ?a -> agg (expr ?r (maybe ?a))            min : expr r (maybe a) -> agg (expr r (maybe a))
-max : expr ?r ?a -> agg (expr ?r (maybe ?a))            max : expr r (maybe a) -> agg (expr r (maybe a))
+sum : expr ?g ?r int -> expr agg ?r (maybe int)        sum : expr r (maybe int) -> agg (expr r (maybe int))
+sum : expr ?g ?r float -> expr agg ?r (maybe float)    sum : expr r (maybe float) -> agg (expr r (maybe float))
+avg : expr ?g ?r int -> expr agg ?r (maybe float)      avg : expr r (maybe int) -> agg (expr r (maybe float))
+avg : expr ?g ?r float -> expr agg ?r (maybe float)    avg : expr r (maybe float) -> agg (expr r (maybe float))
+min : expr ?g ?r ?a -> expr agg ?r (maybe ?a)            min : expr r (maybe a) -> agg (expr r (maybe a))
+max : expr ?g ?r ?a -> expr agg ?r (maybe ?a)            max : expr r (maybe a) -> agg (expr r (maybe a))
 
-arrayAgg : expr ?r ?a -> agg (expr ?r (list ?a))       ARRAY_AGG(x) — a list column
+arrayAgg : expr ?g ?r ?a -> expr agg ?r (list ?a)       ARRAY_AGG(x) — a list column
 
-filtered    : expr ?r bool -> agg (expr ?r ?a) -> agg (expr ?r ?a)
-distinctAgg : agg (expr ?r ?a) -> agg (expr ?r ?a)
-filtered    : expr ?r bool -> agg (expr ?r (maybe ?a)) -> agg (expr ?r (maybe ?a))
-distinctAgg : agg (expr ?r (maybe ?a)) -> agg (expr ?r (maybe ?a))
-over        : winspec ?r -> agg (expr ?r ?a) -> win (expr ?r ?a)
-over        : winspec ?r -> agg (expr ?r (maybe ?a)) -> win (expr ?r (maybe ?a))
+filtered    : expr ?g ?r bool -> expr agg ?r ?a -> expr agg ?r ?a
+distinctAgg : expr agg ?r ?a -> expr agg ?r ?a
+filtered    : expr ?g ?r bool -> expr agg ?r (maybe ?a) -> expr agg ?r (maybe ?a)
+distinctAgg : expr agg ?r (maybe ?a) -> expr agg ?r (maybe ?a)
+over        : winspec ?r -> expr agg ?r ?a -> expr win ?r ?a
+over        : winspec ?r -> expr agg ?r (maybe ?a) -> expr win ?r (maybe ?a)
 ```
 
 `count` is a value, not a call: write `n = count`, not `count ()`. `sum`/`avg`/`min`/`max` return
@@ -1598,18 +1598,18 @@ All fields are optional; `{}` is valid. `partition`/`order` keys are row-phase: 
 such as `truncMonth .ts` are fine, but aggregates and windows are not.
 
 ```text
-rowNumber rank denseRank : winspec ?r -> win (expr ?r int)
-lag lead                 : winspec ?r -> expr ?r ?a -> win (expr ?r (maybe ?a))
-lagBy leadBy             : winspec ?r -> expr ?r int -> expr ?r ?a -> win (expr ?r (maybe ?a))
-firstValue lastValue     : winspec ?r -> expr ?r ?a -> win (expr ?r (maybe ?a))
-ntile                    : winspec ?r -> expr ?r int -> win (expr ?r int)
-percentRank cumeDist     : winspec ?r -> win (expr ?r float)
+rowNumber rank denseRank : winspec ?r -> expr win ?r int
+lag lead                 : winspec ?r -> expr ?g ?r ?a -> expr win ?r (maybe ?a)
+lagBy leadBy             : winspec ?r -> expr ?g ?r int -> expr ?g ?r ?a -> expr win ?r (maybe ?a)
+firstValue lastValue     : winspec ?r -> expr ?g ?r ?a -> expr win ?r (maybe ?a)
+ntile                    : winspec ?r -> expr ?g ?r int -> expr win ?r int
+percentRank cumeDist     : winspec ?r -> expr win ?r float
 
 rows range groups        : bound -> bound -> frame
 unboundedPreceding       : bound
 unboundedFollowing       : bound
 currentRow               : bound
-preceding following      : expr ?r int -> bound
+preceding following      : expr ?g ?r int -> bound
 wholePartition           : frame
 runningFrame             : frame
 ```
@@ -1684,8 +1684,8 @@ gives the template its arity (number of `->` before the result) and its phase (`
 ```cagara
 users : query { id = int, name = string, amount = float } = table "public" "users"
 
-myUpper : expr ?r string -> expr ?r string = sql "UPPER($1)"
-mySum : expr ?r float -> agg (expr ?r (maybe float)) = sql "SUM($1)"
+myUpper : expr ?g ?r string -> expr ?g ?r string = sql "UPPER($1)"
+mySum : expr ?g ?r float -> expr agg ?r (maybe float) = sql "SUM($1)"
 
 report = users & agg { total = coalesce 0.0 (mySum .amount) }
 
@@ -1965,7 +1965,7 @@ orders : query { id = int, user_id = int, amount = float, status = string } =
   table "public" "orders"
 
 paidOnly = q => where (.status == "paid") q
-shout : expr ?r string -> expr ?r string = sql "UPPER($1)"
+shout : expr ?g ?r string -> expr ?g ?r string = sql "UPPER($1)"
 
 report =
   orders
@@ -2042,7 +2042,7 @@ The compiler names the column and often the fix. Match the wording, then apply t
 | `a \`case\` must end with a default arm, written \`true => value\`` | no default | append `true => value` |
 | `unknown name \`null\`` | SQL NULL literal | use `nothing` |
 | `integer literal is too large (the limit is 9223372036854775807)` | overflow | use a smaller literal |
-| `needs a type signature: a \`sql\` template...` | template without signature | add `name : expr ?r a -> expr ?r b` |
+| `needs a type signature: a \`sql\` template...` | template without signature | add `name : expr ?g ?r a -> expr ?g ?r b` |
 | `template uses placeholders up to $2 but its signature has 1 ...` | placeholder/arity mismatch | number placeholders `$1..$n` exactly |
 | `unknown operator \`&>>\`` | operator not in table | use a listed operator |
 | `the columns of table ... are unknown; give its definition a closed type` | table without annotation | add `query { ... }` |

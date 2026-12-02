@@ -56,14 +56,14 @@ struct Claim {
 /// testable without a model, and is deliberately absent.
 const CLAIMS: &[Claim] = &[
     Claim {
-        anchor: "`(1 : expr ?g {} int)` cannot be used as `int`",
+        anchor: "`(1 : expr {} int)` cannot be used as `int`",
         expect: Expect::Reject {
             phrase: "type mismatch",
         },
         source: || "q : int = (1 : expr ?g {} int)\n".to_string(),
     },
     Claim {
-        anchor: "while\n`(x : expr ?g ?r int)` can",
+        anchor: "`(x : expr ?r int)` can",
         expect: Expect::Accept,
         source: || "g = (x : expr ?g ?r int) => (x : int)\n".to_string(),
     },
@@ -96,7 +96,7 @@ const CLAIMS: &[Claim] = &[
         expect: Expect::Accept,
         source: || {
             "u : query { a = int } = table \"s\" \"u\"\n\
-                 s : expr ?g ?r (row { x = int }) -> query ?r -> query { x = int } = select\n\
+                 s : expr col ?r (row { x = int }) -> query ?r -> query { x = int } = select\n\
                  q = u & s { x = .a }\n"
                 .to_string()
         },
@@ -108,7 +108,7 @@ const CLAIMS: &[Claim] = &[
         },
         source: || {
             "u : query { a = int } = table \"s\" \"u\"\n\
-                 s : expr ?g ?r (row { x = expr { a = int } int }) -> query ?r \
+                 s : expr col ?r (row { x = expr col { a = int } int }) -> query ?r \
                  -> query { x = int } = select\n\
                  q = u & s { x = .a }\n"
                 .to_string()

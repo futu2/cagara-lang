@@ -1438,7 +1438,7 @@ it needs and use `| r` for the rest of the row. A bare `query ?r` says nothing
 about the row's fields, so it cannot be used for a column-reading helper:
 
 ```cagara
-byId : expr ?g { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
+byId : expr col { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
   i => q => where (.id == i) q
 ```
 

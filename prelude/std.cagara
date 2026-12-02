@@ -235,7 +235,8 @@ listLength : expr ?g ?r (list (maybe ?a)) -> expr ?g ?r int = sql "CAGARA_LIST_L
 --- `listContains xs x` — whether the list holds `x`. `CAGARA_LIST_CONTAINS` is
 --- `x = ANY(xs)` on PostgreSQL and `list_contains(xs, x)` on DuckDB, and it takes
 --- a list *value*: the literal membership operator is `in`.
-listContains : expr ?g ?r (list ?a) -> expr ?g ?r ?a -> expr ?g ?r bool = sql "CAGARA_LIST_CONTAINS($1, $2)"
+listContains : expr ?g ?r (list ?a) -> expr ?g ?r ?a -> expr ?g ?r bool =
+  sql "CAGARA_LIST_CONTAINS($1, $2)"
 
 --- `listAt i xs` — the element at 1-based position `i`, NULL when the list is shorter.
 ---
@@ -244,7 +245,8 @@ listContains : expr ?g ?r (list ?a) -> expr ?g ?r ?a -> expr ?g ?r bool = sql "C
 --- would mean the compiler had to add one to every call. Out of range is NULL rather
 --- than an error, which is what `element_at` does and what a query can handle; an
 --- engine that raises instead is one whose own semantics say so.
-listAt : expr ?g ?r int -> expr ?g ?r (list ?a) -> expr ?g ?r (maybe ?a) = sql "CAGARA_LIST_AT($2, $1)"
+listAt : expr ?g ?r int -> expr ?g ?r (list ?a) -> expr ?g ?r (maybe ?a) =
+  sql "CAGARA_LIST_AT($2, $1)"
 
 --- `lift f x` — apply a function to the value inside a `maybe`: `nothing` stays
 --- `nothing`, `just v` becomes `just (f v)`. The result is a `maybe`, so a
@@ -260,7 +262,8 @@ listAt : expr ?g ?r int -> expr ?g ?r (list ?a) -> expr ?g ?r (maybe ?a) = sql "
 --- The SQL is `CASE WHEN x IS NULL THEN NULL ELSE f(x) END`, so the function is
 --- never handed the NULL. `x` appears twice, so an expensive expression is
 --- evaluated twice — bind it with `let` first if that matters.
-lift : (expr ?g ?r ?a -> expr ?g ?r ?b) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?b) = primitive "__lift"
+lift : (expr ?g ?r ?a -> expr ?g ?r ?b) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?b) =
+  primitive "__lift"
 
 --- `unnest xs` — every input row once per element of the list, the element
 --- under `value`: `agg { k = group .id, ids = arrayAgg .id } & unnest .ids`
@@ -409,8 +412,10 @@ antiJoin : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query ?r = prim
 ---
 --- asks a question and then throws the answer away, which reads as "filter by
 --- existence" and is not. Use `semiJoin` for that, or keep the column.
-markExists : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (merge ?r { exists = bool }) =
-  primitive "__markExists"
+markExists : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (merge ?r { exists = bool }) = primitive "__markExists"
 
 -- The join shorthands: one operator per join kind, each an alias of the named
 -- form. `_?_` and `innerJoin` have the same signature, so the operator adds a
@@ -523,7 +528,8 @@ avg : expr col ?r int -> expr agg ?r (maybe float) = sql "AVG($1)"
 avg : expr col ?r float -> expr agg ?r (maybe float) = sql "AVG($1)"
 avg : expr col ?r (maybe int) -> expr agg ?r (maybe float) = sql "AVG($1)"
 avg : expr col ?r (maybe float) -> expr agg ?r (maybe float) = sql "AVG($1)"
-avg : expr col ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) = sql "CAGARA_EXACT_AVG($1)"
+avg : expr col ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) =
+  sql "CAGARA_EXACT_AVG($1)"
 avg : expr col ?r (maybe (decimal ?p ?s)) -> expr agg ?r (maybe (decimal 38 ?s)) =
   sql "CAGARA_EXACT_AVG($1)"
 
@@ -573,7 +579,8 @@ lagBy : winspec ?r -> expr ?g ?r int -> expr ?g ?r ?a -> expr win ?r (maybe ?a) 
 lead : winspec ?r -> expr ?g ?r ?a -> expr win ?r (maybe ?a) = sql "LEAD($1)"
 
 --- `leadBy spec n x`: the value of `x` on the row `n` rows after this one.
-leadBy : winspec ?r -> expr ?g ?r int -> expr ?g ?r ?a -> expr win ?r (maybe ?a) = sql "LEAD($2, $1)"
+leadBy : winspec ?r -> expr ?g ?r int -> expr ?g ?r ?a -> expr win ?r (maybe ?a) =
+  sql "LEAD($2, $1)"
 
 --- The first value of `x` in the window's frame. With the default frame this is
 --- the partition's first row; with a moving frame it is the frame's first row —
@@ -702,13 +709,15 @@ _||_ : expr ?g ?r bool -> expr ?g ?r bool -> expr ?g ?r bool = sql "$1 OR $2"
 --- is the declaration's promise about how large a value can be. A product is absent
 --- on purpose: its scale is the sum of the operands', which a signature cannot
 --- state (see `docs/PLAN.md`).
-_+_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "$1 + $2"
+_+_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) =
+  sql "$1 + $2"
 _+_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql "$1 + $2"
 _+_ : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "$1 + $2"
 
 --- Subtraction, overloaded on `int`, `float` and `decimal p s`. Money subtracts
 --- under the same rule as addition.
-_-_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "$1 - $2"
+_-_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) =
+  sql "$1 - $2"
 _-_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql "$1 - $2"
 _-_ : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "$1 - $2"
 
@@ -721,7 +730,8 @@ _-_ : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "$1 - $2"
 --- declared scale. Division is absent: DuckDB promotes a decimal quotient to
 --- `DOUBLE` (measured), so there is no same-type rule that stays exact on every
 --- target.
-_*_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "$1 * $2"
+_*_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) =
+  sql "$1 * $2"
 _*_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql "$1 * $2"
 _*_ : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "$1 * $2"
 
@@ -749,7 +759,8 @@ _%_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql "CAGARA_MOD($1, $
 --- last; it exists for partial application (`orZero = coalesce 0`), which the
 --- infix spelling cannot express.
 _??_ : expr ?g ?r (maybe ?a) -> expr ?g ?r ?a -> expr ?g ?r ?a = sql "COALESCE($1, $2)"
-_??_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) = sql "COALESCE($1, $2)"
+_??_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) =
+  sql "COALESCE($1, $2)"
 
 --- `coalesce fallback x` is `x ?? fallback`, with the subject last.
 ---
@@ -757,8 +768,9 @@ _??_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) =
 --- `orZero = coalesce 0` is a function, where `x => x ?? 0` is a lambda around
 --- one. A nullable fallback leaves the result nullable.
 coalesce : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) -> expr ?g ?r ?a = fallback => x => x ?? fallback
-coalesce : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) = fallback => x =>
-  x ?? fallback
+coalesce : expr ?g ?r (maybe ?a)
+    -> expr ?g ?r (maybe ?a)
+    -> expr ?g ?r (maybe ?a) = fallback => x => x ?? fallback
 
 --- Lift a value into SQL nullability. Lifting an already nullable value
 --- changes nothing: SQL has one NULL, not a separate `just nothing` value.
@@ -806,14 +818,18 @@ ifThenElse : expr ?g ?r bool -> expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a 
 --- that may be `maybe` — so the two spellings disagreed, and
 --- `ifThenElse p (just x) nothing` was rejected while
 --- `case { p => just x; true => nothing }` was accepted.
-ifThenElse : expr ?g ?r bool -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) =
-  sql "CASE WHEN $1 THEN $2 ELSE $3 END"
+ifThenElse : expr ?g ?r bool
+    -> expr ?g ?r (maybe ?a)
+    -> expr ?g ?r (maybe ?a)
+    -> expr ?g ?r (maybe ?a) = sql "CASE WHEN $1 THEN $2 ELSE $3 END"
 
 --- Case-style alias of `ifThenElse`, for reading a chain as if/else. Multi-way
 --- conditionals are written with the `case { p => a; ... }` form instead.
 caseWhen : expr col ?r bool -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r ?a = ifThenElse
-caseWhen : expr col ?r bool -> expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) =
-  ifThenElse
+caseWhen : expr col ?r bool
+    -> expr col ?r (maybe ?a)
+    -> expr col ?r (maybe ?a)
+    -> expr col ?r (maybe ?a) = ifThenElse
 
 --- `countOf` for a nullable column. `countOf` accepts one directly — `COUNT(x)`
 --- skips NULLs by definition, which is what counting the non-null values of a
@@ -950,7 +966,8 @@ strpos : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r int = sql "CAGARA_
 
 --- `contains "@" .email`: whether `s` contains `sub`. A plain substring test —
 --- `%` and `_` are not wildcards here, which is the difference from `like`.
-contains : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool = sql "CAGARA_STRPOS($2, $1) > 0"
+contains : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool =
+  sql "CAGARA_STRPOS($2, $1) > 0"
 
 --- `startsWith "@" .domain`: whether `s` begins with `prefix`.
 startsWith : expr col ?r string -> expr col ?r string -> expr col ?r bool =
@@ -1011,7 +1028,8 @@ round : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "ROUND($1
 --- `roundTo 2 .amount`: round to `digits` decimal places. Digits first, subject
 --- last, so `roundTo 2` is a reusable transformation.
 roundTo : expr ?g ?r int -> expr ?g ?r float -> expr ?g ?r float = sql "CAGARA_ROUND($2, $1)"
-roundTo : expr ?g ?r int -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "ROUND($2, $1)"
+roundTo : expr ?g ?r int -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) =
+  sql "ROUND($2, $1)"
 
 --- Round down to the nearest integer, as a `float`.
 floor : expr ?g ?r float -> expr ?g ?r float = sql "FLOOR($1)"
@@ -1100,11 +1118,13 @@ random : expr ?g ?r float = sql "CAGARA_RANDOM()"
 --- `greatest a b`: the larger of two non-null values, of any ordered type.
 --- SQLite has no `GREATEST`, so the `CASE` spelling is the portable one; with
 --- non-null arguments no NULL has to be resolved.
-greatest : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a = sql "CASE WHEN $1 >= $2 THEN $1 ELSE $2 END"
+greatest : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a =
+  sql "CASE WHEN $1 >= $2 THEN $1 ELSE $2 END"
 
 --- `least a b`: the smaller of two non-null values. Portable for the same
 --- reason as `greatest`.
-least : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a = sql "CASE WHEN $1 <= $2 THEN $1 ELSE $2 END"
+least : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a =
+  sql "CASE WHEN $1 <= $2 THEN $1 ELSE $2 END"
 
 --- Render a value as a string, overloading `int`, `float`, `date`, `timestamp`
 --- and `bool`. The bool form is a `CASE` giving `'true'` / `'false'`, because
@@ -1143,16 +1163,20 @@ toBool : expr ?g ?r float -> expr ?g ?r bool = sql "CAST($1 AS BOOLEAN)"
 --- `DECIMAL(18, 2)` is exact. The *language* type stays `float` — there is no
 --- separate decimal scalar — so this changes the SQL type without adding one.
 --- Usable from `string`, `int` and `float` sources.
-toDecimal : expr col ?r int -> expr col ?r int -> expr col ?r string -> expr col ?r (decimal ?p ?s) =
-  sql "CAGARA_TO_DECIMAL($3, $1, $2)"
+toDecimal : expr col ?r int
+    -> expr col ?r int
+    -> expr col ?r string
+    -> expr col ?r (decimal ?p ?s) = sql "CAGARA_TO_DECIMAL($3, $1, $2)"
 toDecimal : expr col ?r int -> expr col ?r int -> expr col ?r int -> expr col ?r (decimal ?p ?s) =
   sql "CAGARA_TO_DECIMAL($3, $1, $2)"
 toDecimal : expr col ?r int -> expr col ?r int -> expr col ?r float -> expr col ?r (decimal ?p ?s) =
   sql "CAGARA_TO_DECIMAL($3, $1, $2)"
 --- Re-scaling an existing decimal is a cast too, and the result's parameters are
 --- its own: the source's `(p,s)` do not constrain where the value is going.
-toDecimal : expr col ?r int -> expr col ?r int -> expr col ?r (decimal ?p ?s) -> expr col ?r (decimal ?q ?t) =
-  sql "CAGARA_TO_DECIMAL($3, $1, $2)"
+toDecimal : expr col ?r int
+    -> expr col ?r int
+    -> expr col ?r (decimal ?p ?s)
+    -> expr col ?r (decimal ?q ?t) = sql "CAGARA_TO_DECIMAL($3, $1, $2)"
 
 -- A `from*` name says where the value came from rather than where it is going,
 -- which is the more useful reading at a call site: `fromString .man_grade` says
@@ -1221,8 +1245,10 @@ tryTimestamp : expr ?g ?r string -> expr ?g ?r (maybe timestamp) = sql "CAGARA_T
 
 --- `tryDecimal precision scale x`: `toDecimal` for a `string` that may not be a
 --- number, NULL on failure.
-tryDecimal : expr col ?r int -> expr col ?r int -> expr col ?r string -> expr col ?r (maybe (decimal ?p ?s)) =
-  sql "CAGARA_TRY_DECIMAL($3, $1, $2)"
+tryDecimal : expr col ?r int
+    -> expr col ?r int
+    -> expr col ?r string
+    -> expr col ?r (maybe (decimal ?p ?s)) = sql "CAGARA_TRY_DECIMAL($3, $1, $2)"
 
 -- ── dates and timestamps ───────────────────────────────────────────────────
 -- String literals widen to `date` / `timestamp`: `.created_at >= "2024-01-01"`.
@@ -1258,18 +1284,21 @@ toTimestamp : expr ?g ?r string -> expr ?g ?r timestamp = sql "CAGARA_TO_TIMESTA
 ---
 --- The week, quarter and year shifts below are defined from this one: 7 days,
 --- 3 months, 1 year. So the library needs only `DAY` and `MONTH`.
-addDays : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_ADD('DATE', 'DAY', $2, $1)"
+addDays : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
+  sql "CAGARA_ADD('DATE', 'DAY', $2, $1)"
 addDays : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
   sql "CAGARA_ADD('TIMESTAMP', 'DAY', $2, $1)"
 
 --- `addWeeks 2 .d`: move by whole weeks, spelled as `addDays` of `n * 7`.
-addWeeks : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_ADD('DATE', 'DAY', $2, $1 * 7)"
+addWeeks : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
+  sql "CAGARA_ADD('DATE', 'DAY', $2, $1 * 7)"
 addWeeks : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
   sql "CAGARA_ADD('TIMESTAMP', 'DAY', $2, $1 * 7)"
 
 --- `addMonths 1 .d`: move by calendar months. The engine decides what the 31st
 --- of a month without a 31st becomes.
-addMonths : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_ADD('DATE', 'MONTH', $2, $1)"
+addMonths : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
+  sql "CAGARA_ADD('DATE', 'MONTH', $2, $1)"
 addMonths : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
   sql "CAGARA_ADD('TIMESTAMP', 'MONTH', $2, $1)"
 
@@ -1280,7 +1309,8 @@ addQuarters : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp 
   sql "CAGARA_ADD('TIMESTAMP', 'MONTH', $2, $1 * 3)"
 
 --- `addYears 1 .d`: move by calendar years.
-addYears : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_ADD('DATE', 'YEAR', $2, $1)"
+addYears : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
+  sql "CAGARA_ADD('DATE', 'YEAR', $2, $1)"
 addYears : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
   sql "CAGARA_ADD('TIMESTAMP', 'YEAR', $2, $1)"
 
@@ -1302,7 +1332,8 @@ addSeconds : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
 --- `truncYear .d`: the first instant of the containing year, in the input's own
 --- type.
 truncYear : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'YEAR', $1)"
-truncYear : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC('TIMESTAMP', 'YEAR', $1)"
+truncYear : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'YEAR', $1)"
 
 --- `truncQuarter .d`: the first day of the containing quarter.
 truncQuarter : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'QUARTER', $1)"
@@ -1312,20 +1343,24 @@ truncQuarter : expr col ?r timestamp -> expr col ?r timestamp =
 --- `truncMonth .d`: the first day of the containing month — the usual spelling
 --- of a monthly bucket.
 truncMonth : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'MONTH', $1)"
-truncMonth : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC('TIMESTAMP', 'MONTH', $1)"
+truncMonth : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'MONTH', $1)"
 
 --- `truncWeek .d`: the Monday of the containing week.
 truncWeek : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'WEEK', $1)"
-truncWeek : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC('TIMESTAMP', 'WEEK', $1)"
+truncWeek : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'WEEK', $1)"
 
 --- `truncDay .t`: midnight of the containing day, as a timestamp.
 truncDay : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC('TIMESTAMP', 'DAY', $1)"
 
 --- `truncHour .t`: the start of the containing hour.
-truncHour : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC('TIMESTAMP', 'HOUR', $1)"
+truncHour : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'HOUR', $1)"
 
 --- `truncMinute .t`: the start of the containing minute.
-truncMinute : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC('TIMESTAMP', 'MINUTE', $1)"
+truncMinute : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'MINUTE', $1)"
 
 -- Fields as integers.
 
@@ -1380,7 +1415,8 @@ second : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 
 --- `daysBetween start end`: whole days from `start` to `end`, negative if `end`
 --- is earlier. Subject last, so `daysBetween .created_at` is a function of the
 --- end — an age in days.
-daysBetween : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_DAYS_BETWEEN($1, $2)"
+daysBetween : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int =
+  sql "CAGARA_DAYS_BETWEEN($1, $2)"
 
 --- `monthsBetween start end`: whole calendar months from `start` to `end`.
 ---
@@ -1401,7 +1437,8 @@ monthsBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b
 --- `yearsBetween start end`: whole calendar years from `start` to `end`, elapsed in
 --- the same sense as `monthsBetween` — `2020-05-01` to `2024-03-20` is `3`, because
 --- the fourth year is not complete.
-yearsBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b => monthsBetween a b / 12
+yearsBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b =>
+  monthsBetween a b / 12
 
 --- `secondsBetween start end`: whole seconds between two timestamps.
 ---
@@ -1456,9 +1493,9 @@ between : expr col ?r ?a -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r bool
 --- Two overloads rather than one polymorphic definition: the language has no
 --- numeric type class, so a body cannot do arithmetic on an `?a`. The `int` form
 --- is the one a raw column needs; the `float` form is what a `sum` produces.
-ratio : expr col ?r int -> expr col ?r int -> expr col ?r float = whole => part => ifThenElse (whole == 0) 0.0 (
-  toFloat part / toFloat whole
-)
+ratio : expr col ?r int -> expr col ?r int -> expr col ?r float = whole => part => ifThenElse (
+  whole == 0
+) 0.0 (toFloat part / toFloat whole)
 ratio : expr col ?r float -> expr col ?r float -> expr col ?r float = whole => part => ifThenElse (
   whole == 0.0
 ) 0.0 (part / whole)
@@ -1466,7 +1503,8 @@ ratio : expr col ?r float -> expr col ?r float -> expr col ?r float = whole => p
 --- `percentOf whole part`: the same share out of a hundred —
 --- `percentOf .total .paid` is the paid share as a percentage. Zero when `whole`
 --- is zero, so a percentage column never needs a guard of its own.
-percentOf : expr col ?r int -> expr col ?r int -> expr col ?r float = whole => part => 100.0 * ratio whole part
+percentOf : expr col ?r int -> expr col ?r int -> expr col ?r float = whole => part =>
+  100.0 * ratio whole part
 percentOf : expr col ?r float -> expr col ?r float -> expr col ?r float = whole => part =>
   100.0 * ratio whole part
 
@@ -1485,11 +1523,13 @@ safeMod : expr col ?r int -> expr col ?r int -> expr col ?r (maybe int) =
 
 --- `weeksBetween start end`: whole weeks, from `daysBetween` so the two cannot
 --- disagree.
-weeksBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b => daysBetween a b / 7
+weeksBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b =>
+  daysBetween a b / 7
 
 --- `quartersBetween start end`: whole quarters, from `monthsBetween` for the same
 --- reason.
-quartersBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b => monthsBetween a b / 3
+quartersBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b =>
+  monthsBetween a b / 3
 
 --- The ISO week number, 1–53: the week containing the year's first Thursday is
 --- week 1, which is what `truncWeek` buckets by. Written from `dayOfYear` and
@@ -1516,7 +1556,9 @@ toBool : expr col ?r string -> expr col ?r bool = s =>
 --- `CASE` is past the width: `tryBoolTrue` recognises the true spellings, and
 --- this falls back to it. Composing two `maybe bool` values needs no `ifThenElse`
 --- (whose type variable is non-null, so it cannot join a `just` with a `nothing`).
-tryBool : expr col ?r string -> expr col ?r (maybe bool) = s => tryBoolOr (tryBoolTrue s) (tryBoolFalse s)
+tryBool : expr col ?r string -> expr col ?r (maybe bool) = s => tryBoolOr (tryBoolTrue s) (
+  tryBoolFalse s
+)
 
 --- The first present `maybe bool`, still nullable when both are NULL.
 tryBoolOr : expr col ?r (maybe bool) -> expr col ?r (maybe bool) -> expr col ?r (maybe bool) = _??_

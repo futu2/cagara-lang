@@ -1243,7 +1243,7 @@ fn a_generic_aggregate_keeps_the_overload_and_scale_of_each_use() {
 mean = avg
 presentMean = x => mean (just x)
 doubledMean = x => filtered true (mean (x + x))
-signed : expr ?g ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) = x => avg (just x)
+signed : expr col ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) = x => avg (just x)
 colMean = avg .d
 wrapped = t & agg { a = presentMean .i, b = presentMean .d, c = presentMean .e, d = doubledMean .d, e = signed .d, f = colMean }
 direct = t & agg { a = avg (just .i), b = avg (just .d), c = avg (just .e), d = filtered true (avg (.d + .d)), e = avg .d, f = avg .d }

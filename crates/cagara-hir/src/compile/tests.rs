@@ -2122,7 +2122,7 @@ fn a_long_chain_of_definitions_does_not_overflow_the_stack() {
 ///
 /// `filtered`, `distinctAgg` and `over` take an aggregate. The checker accepts a
 /// plain expression there — `filtered true 1` type-checks, and `1` even generalizes
-/// to `agg (expr ?a ?b)` — so the refusal happens during normalization. It was
+/// to `expr agg ?a ?b` — so the refusal happens during normalization. It was
 /// written as a capability gap, which renders as
 ///
 ///     internal error in `q`: only an aggregate can be filtered, …

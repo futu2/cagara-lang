@@ -558,9 +558,9 @@ mod tests {
     #[test]
     fn an_overload_set_is_one_object() {
         let mut a = def("sum", Some("Adds them up."));
-        a.ty = Some("expr ?r int -> agg (expr ?r (maybe int))".into());
+        a.ty = Some("expr ?g ?r int -> expr agg ?r (maybe int)".into());
         let mut b = def("sum", None);
-        b.ty = Some("expr ?r float -> agg (expr ?r (maybe float))".into());
+        b.ty = Some("expr ?g ?r float -> expr agg ?r (maybe float)".into());
         b.line = 9;
         let mut c = def("other", None);
         c.line = 12;

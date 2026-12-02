@@ -34,7 +34,7 @@ respectively. `expr int r a` is **not** well formed.
 ordinary type mismatch:
 
 ```cagara-fragment
-q : expr ?r int = { a = 1 }
+q : expr ?g ?r int = { a = 1 }
 -- error: `q` does not match its signature: kind mismatch: cannot unify Row with Type
 ```
 
@@ -53,7 +53,7 @@ A, B ::= int | float | string | bool | date | timestamp
        | decimal p s                  p, s ∈ Nat
        | maybe A
        | list A
-       | expr g r A                   g : Phase, r : Row
+       | expr ?g g r A                   g : Phase, r : Row
        | agg A                        ≡ expr agg r A  (syntax alias)
        | win A                        ≡ expr win r A
        | query r                      r : Row
@@ -207,22 +207,22 @@ See `EFFECT-SYSTEM.md` §10.
 ## 4. Expressions
 
 ```text
-Γ, (r.l : A) ⊢ e : expr g r A
+Γ, (r.l : A) ⊢ e : expr ?g g r A
 ────────────────────────────── (Field)
-Γ ⊢ .l : expr g r A
+Γ ⊢ .l : expr ?g g r A
 
 
-Γ ⊢ e₁ : expr g r A    Γ ⊢ e₂ : expr g r A    A has Num
+Γ ⊢ e₁ : expr ?g g r A    Γ ⊢ e₂ : expr ?g g r A    A has Num
 ────────────────────────────────────────────────────── (Arith)
-Γ ⊢ e₁ + e₂ : expr g r A
+Γ ⊢ e₁ + e₂ : expr ?g g r A
 
 
-Γ ⊢ p : expr g r bool   Γ ⊢ a : expr g r A   Γ ⊢ b : expr g r A
+Γ ⊢ p : expr ?g g r bool   Γ ⊢ a : expr ?g g r A   Γ ⊢ b : expr ?g g r A
 ─────────────────────────────────────────────────────────────── (If)
-Γ ⊢ if p then a else b : expr g r A
+Γ ⊢ if p then a else b : expr ?g g r A
 
 
-Γ ⊢ e : expr row r A
+Γ ⊢ e : expr ?g row r A
 ───────────────────── (Agg)
 Γ ⊢ agg e : expr agg r A
 ```
@@ -232,7 +232,7 @@ See `EFFECT-SYSTEM.md` §10.
 When a signature says a bare `expr ?r A`, the `g` is a **quantified variable**:
 
 ```text
-Γ ⊢ e : ∀g. expr g r A   ⟹   each use instantiates its own gᵢ
+Γ ⊢ e : ∀g. expr ?g g r A   ⟹   each use instantiates its own gᵢ
 ```
 
 **The rule (shape-driven)**: `g` is decided by the signature's own shape.
@@ -247,8 +247,8 @@ When a signature says a bare `expr ?r A`, the `g` is a **quantified variable**:
 **Measured**:
 
 ```
-expr ?r int -> expr ?r int        → row position ✅   agg position ✅
-agg (expr ?r int) -> ...          → row position ❌   agg position ✅
+expr ?g ?r int -> expr ?g ?r int        → row position ✅   agg position ✅
+expr agg ?r int -> ...          → row position ❌   agg position ✅
 ```
 
 This is the HM form of `∀g. expr g ?r A` — **phase polymorphism already exists and
@@ -269,7 +269,7 @@ needs no new syntax**.
 which joins need.
 
 ```cagara-fragment
-q = (p : expr ??r string) =>
+q = (p : expr ?g ??r string) =>
   (x & where (.pt_dt == p)) & leftJoin (y & where (.pt_dt == p)) (.<id == .>id)
 ```
 
@@ -388,15 +388,15 @@ solving.
 ## 7. Queries
 
 ```text
-Γ ⊢ q : query r      Γ ⊢ e : expr row r s
+Γ ⊢ q : query r      Γ ⊢ e : expr ?g row r s
 ──────────────────────────────────────── (Select)
 Γ ⊢ q & select e : query s
 
-Γ ⊢ q : query r      Γ ⊢ p : expr row r bool
+Γ ⊢ q : query r      Γ ⊢ p : expr ?g row r bool
 ────────────────────────────────────────── (Where)
 Γ ⊢ q & where p : query r
 
-Γ ⊢ q : query r      Γ ⊢ f : expr row r (row s)
+Γ ⊢ q : query r      Γ ⊢ f : expr ?g row r (row s)
 ────────────────────────────────────────────── (Update)
 Γ ⊢ q & update f : query (merge r s)
 ```
@@ -639,9 +639,9 @@ let one parameter be used at two different rows, its type must be **rank-2**
 quantified:
 
 ```text
-two = (p : expr ?r date) => (x & where (.d == p)) & leftJoin (y & where (.d == p)) …
+two = (p : expr ?g ?r date) => (x & where (.d == p)) & leftJoin (y & where (.d == p)) …
 -- error: no column `id`                                  ← standard HM, correct
-two = (p : expr ??r date) => …                            ← accepted
+two = (p : expr ?g ??r date) => …                            ← accepted
 ```
 
 `??r` is the hand-written form of that rank-2 quantification (`Ty::Poly` never

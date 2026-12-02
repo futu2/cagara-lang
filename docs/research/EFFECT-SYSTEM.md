@@ -184,8 +184,8 @@ join : Expr g r (Expr g' r A) → Expr (mix g g') r A
 whose **value slot holds another `Expr`**. Cagara cannot express that. Measured:
 
 ```text
-q : query { x = expr ?r int } = u & select { x = .a }
--- error: field `x`: type mismatch: expected expr ?r int, found int
+q : query { x = expr ?g ?r int } = u & select { x = .a }
+-- error: field `x`: type mismatch: expected expr ?g ?r int, found int
 ```
 
 The value slot of `Expr` holds **scalar values** only (`int`, `float`, `string`,
@@ -419,7 +419,7 @@ conflated:
 `record_expr(g, r, fields, out)` has **two rows**:
 
 ```text
-select : expr ?r (row ?s) -> query ?r -> query ?s
+select : expr ?g ?r (row ?s) -> query ?r -> query ?s
 ```
 
 `?s` names the **output** row. The argument literal's own type is the **field
@@ -600,9 +600,9 @@ Standard row polymorphism: `∀r. Query ⟨a | r⟩ -> …`.
 **What HM cannot give**: generalisation happens at `let`, not at `λ`.
 
 ```text
-two = (p : expr ?r date) => (x & where (.d == p)) & leftJoin (y & where (.d == p)) …
+two = (p : expr ?g ?r date) => (x & where (.d == p)) & leftJoin (y & where (.d == p)) …
 -- error: no column `id`                                ← standard HM, correct
-two = (p : expr ??r date) => …                          ← accepted
+two = (p : expr ?g ??r date) => …                          ← accepted
 ```
 
 `p` is a lambda parameter, and its type is **monomorphic inside the body**: the
@@ -610,7 +610,7 @@ first use binds `?r` to `x`'s row, and the second requires `y` to have that same
 row. To accept it, the parameter must be **rank-2** quantified:
 
 ```text
-two : (∀r. expr r date -> …) -> …
+two : (∀r. expr ?g r date -> …) -> …
 ```
 
 **`??r` is the hand-written form of that rank-2 quantification**: `Ty::Poly` never
@@ -742,7 +742,7 @@ one checked the condition.
 
 ```text
 u : query { a = int } = table "s" "u"
-g = (x : expr { a = int } int) => (x : int)
+g = (x : expr ?g { a = int } int) => (x : int)
 main : query { v = int } = u & select { v = g .a }
 -- the type says v = int, the SQL still reads a:
 SELECT a AS v FROM s.u;

@@ -1225,8 +1225,8 @@ fn overloads_dispatch_to_sql() {
     assert!(s.contains("AS a"), "{s}");
     assert!(s.contains("amount + amount AS b"), "{s}");
     let s = sql(
-        "describe : expr ?r int -> expr ?r string = sql \"CAST($1 AS TEXT)\"\n\
-         describe : expr ?r bool -> expr ?r string = sql \"CASE WHEN $1 THEN 'yes' ELSE 'no' END\"\n\
+        "describe : expr ?g ?r int -> expr ?g ?r string = sql \"CAST($1 AS TEXT)\"\n\
+         describe : expr ?g ?r bool -> expr ?g ?r string = sql \"CASE WHEN $1 THEN 'yes' ELSE 'no' END\"\n\
          q = users & select { a = describe .age, b = describe .active }\n",
         "q",
     );
@@ -1243,7 +1243,7 @@ fn a_generic_aggregate_keeps_the_overload_and_scale_of_each_use() {
 mean = avg
 presentMean = x => mean (just x)
 doubledMean = x => filtered true (mean (x + x))
-signed : expr ?r (decimal ?p ?s) -> agg (expr ?r (maybe (decimal 38 ?s))) = x => avg (just x)
+signed : expr ?g ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) = x => avg (just x)
 colMean = avg .d
 wrapped = t & agg { a = presentMean .i, b = presentMean .d, c = presentMean .e, d = doubledMean .d, e = signed .d, f = colMean }
 direct = t & agg { a = avg (just .i), b = avg (just .d), c = avg (just .e), d = filtered true (avg (.d + .d)), e = avg .d, f = avg .d }
@@ -1778,7 +1778,7 @@ fn date_functions_compose_and_type_check() {
 fn unknown_intrinsic_is_an_error() {
     // A `sql` template naming a `CAGARA_*` function the backend does not
     // know must be a diagnostic, not invalid SQL passed through verbatim.
-    let q = "nope : expr ?r int -> expr ?r int = sql \"CAGARA_NOPE($1)\"\n\
+    let q = "nope : expr ?g ?r int -> expr ?g ?r int = sql \"CAGARA_NOPE($1)\"\n\
              q = users & select { v = nope .id }\n";
     let e = dialect(q, "q", "ansi").unwrap_err();
     assert!(e.contains("CAGARA_NOPE"), "{e}");
@@ -3781,8 +3781,8 @@ fn the_padding_helpers_pass_their_arguments_in_sql_order() {
 /// A one-argument function works over a value as well as over a column, and the
 /// two uses emit the same SQL.
 ///
-/// There is one signature and no second overload: `truncYear` is `expr ?r date ->
-/// expr ?r date`, and an expression that reads no row *is* its value (see the
+/// There is one signature and no second overload: `truncYear` is `expr ?g ?r date ->
+/// expr ?g ?r date`, and an expression that reads no row *is* its value (see the
 /// checker's coercion). So `truncYear currentDate` is a `date` and `truncYear
 /// .d` reads the column, both through the same template.
 #[test]

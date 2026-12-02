@@ -116,8 +116,8 @@ fn every_construct_is_actually_reformatted() {
             "t : query { x = decimal 10 2, y = int } = table \"s\" \"t\"\n",
         ),
         (
-            "f : expr ?r (decimal 10 2) -> expr ?r (decimal 38 0)  =  primitive \"x\"\n",
-            "f : expr ?r (decimal 10 2) -> expr ?r (decimal 38 0) = primitive \"x\"\n",
+            "f : expr ?g ?r (decimal 10 2) -> expr ?g ?r (decimal 38 0)  =  primitive \"x\"\n",
+            "f : expr ?g ?r (decimal 10 2) -> expr ?g ?r (decimal 38 0) = primitive \"x\"\n",
         ),
     ] {
         assert_eq!(fmt(src), want, "input: {src:?}");
@@ -415,10 +415,10 @@ fn a_lambda_body_stays_on_the_arrow_line_while_it_fits() {
     // With a signature the definition stays one line, as §1.1's `addOne`
     // does, whether the source moved the body or not.
     for src in [
-        "f : expr ?r int -> expr ?r int = a => a + 1\n",
-        "f : expr ?r int -> expr ?r int = a =>\n  a + 1\n",
+        "f : expr ?g ?r int -> expr ?g ?r int = a => a + 1\n",
+        "f : expr ?g ?r int -> expr ?g ?r int = a =>\n  a + 1\n",
     ] {
-        check(src, "f : expr ?r int -> expr ?r int = a => a + 1\n");
+        check(src, "f : expr ?g ?r int -> expr ?g ?r int = a => a + 1\n");
     }
     // A record body is hugged to the arrow; it folds like any record that
     // fits and breaks on its own when it does not (see the long-lambda test).
@@ -636,8 +636,8 @@ fn spacing_is_normalized() {
     check("x={a=1,b=[1,2]}\n", "x = { a = 1, b = [1, 2] }\n");
     check("f   =  x=>y   =>  x+y\n", "f = x => y => x + y\n");
     check(
-        "t : expr ?r int->agg (expr ?r int) = sql   \"SUM($1)\"\n",
-        "t : expr ?r int -> agg (expr ?r int) = sql \"SUM($1)\"\n",
+        "t : expr ?g ?r int->expr agg ?r int = sql   \"SUM($1)\"\n",
+        "t : expr ?g ?r int -> expr agg ?r int = sql \"SUM($1)\"\n",
     );
     check(
         "r : query {id=int|?r} = table \"t\"\n",
@@ -801,8 +801,8 @@ fn types_break_at_the_width() {
     );
     // Operator names are kept; what does not parse stays on one line.
     assert!(
-        format_type("_+_", "expr ?r int -> expr ?r int -> expr ?r int", 20)
-            .starts_with("_+_ : expr ?r int\n")
+        format_type("_+_", "expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int", 20)
+            .starts_with("_+_ : expr ?g ?r int\n")
     );
     assert_eq!(format_type("x", "(type error)", 80), "x : (type error)");
 }

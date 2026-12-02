@@ -268,10 +268,15 @@ pub(crate) const CONS: &[(&str, usize)] = &[
     ("maybe", 1),
     ("list", 1),
     ("query", 1),
-    ("expr", 2),
+    ("expr", 3),
     ("join", 2),
-    ("agg", 1),
-    ("win", 1),
+    // `col`, `agg` and `win` are **phases**, not constructors: they appear as
+    // `expr`'s first argument and nowhere else. They are listed because a
+    // signature writes them as bare names, and the closed-type-name rule would
+    // otherwise reject them.
+    ("col", 0),
+    ("agg", 0),
+    ("win", 0),
     ("winspec", 1),
     ("sortkey", 1),
     ("frame", 0),

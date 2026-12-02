@@ -1695,7 +1695,7 @@ mod tests {
 
     #[test]
     fn types_parse() {
-        let p = parse("u : query { id = int, age = int | ?r } -> expr ?r bool = x");
+        let p = parse("u : query { id = int, age = int | ?r } -> expr ?g ?r bool = x");
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         let ann = p
             .syntax()
@@ -1726,7 +1726,7 @@ mod tests {
         }
         // The word still introduces its own form where that form is expected.
         assert!(parse("q = case { true => 1 }\n").errors.is_empty());
-        assert!(parse("q = 1\nr : expr ?r int = sql \"1\"\n")
+        assert!(parse("q = 1\nr : expr ?g ?r int = sql \"1\"\n")
             .errors
             .is_empty());
     }
@@ -1748,7 +1748,7 @@ mod tests {
 
     #[test]
     fn operator_definition() {
-        let p = parse("_+_ : expr ?r int -> expr ?r int -> expr ?r int = sql \"$1 + $2\"");
+        let p = parse("_+_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql \"$1 + $2\"");
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert!(p.syntax().descendants().any(|n| n.kind() == K::SqlExpr));
     }

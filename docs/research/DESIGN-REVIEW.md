@@ -297,7 +297,7 @@ The documentation (`docs/LEARN.md:1451`, `CAGARA.md:1110`, `prelude.cagara:614`)
 `lpad n fill s` → `LPAD(s, n, fill)`; the template is:
 
 ```cagara
-lpad : expr r int -> expr r string -> expr r string -> expr r string = sql "LPAD($2, $1, $3)"
+lpad : expr ?g r int -> expr ?g r string -> expr ?g r string -> expr ?g r string = sql "LPAD($2, $1, $3)"
 ```
 
 I.e. the actual argument order is `width, subject, fill`, the reverse of the documentation's

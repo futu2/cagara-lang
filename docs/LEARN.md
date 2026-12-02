@@ -1305,7 +1305,7 @@ the whole of what the Rust core provides:
 
 ```cagara
 table : string -> string -> query ?r = primitive "__table"
-upper : expr ?r string -> expr ?r string = sql "UPPER($1)"
+upper : expr ?g ?r string -> expr ?g ?r string = sql "UPPER($1)"
 ```
 
 A body form is syntax, not a name, so `primitive "__table"` needs no import —
@@ -1404,8 +1404,8 @@ A name defined more than once, each with a type signature, is an **overload
 set**. The compiler picks the definition whose signature fits each use:
 
 ```cagara-fragment
-_+_ : expr r int -> expr r int -> expr r int
-_+_ : expr r float -> expr r float -> expr r float
+_+_ : expr ?g r int -> expr ?g r int -> expr ?g r int
+_+_ : expr ?g r float -> expr ?g r float -> expr ?g r float
 ```
 
 This is how `+` works on both numeric types while still refusing to mix them.
@@ -1438,7 +1438,7 @@ it needs and use `| r` for the rest of the row. A bare `query ?r` says nothing
 about the row's fields, so it cannot be used for a column-reading helper:
 
 ```cagara
-byId : expr { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
+byId : expr ?g { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
   i => q => where (.id == i) q
 ```
 
@@ -1938,7 +1938,7 @@ When the prelude does not have what you need, a `sql` template drops down to
 SQL text with `$1`, `$2`, ... placeholders:
 
 ```cagara
-myUpper : expr ?r string -> expr ?r string = sql "UPPER($1)"
+myUpper : expr ?g ?r string -> expr ?g ?r string = sql "UPPER($1)"
 ```
 
 **The type signature is required.** It gives the template its arity (from the
@@ -1946,7 +1946,7 @@ arrows) and its phase (from the result head, `expr` / `agg` / `win`):
 
 ```
 error: `bad` needs a type signature: a `sql` template takes its arity and phase
-       from it, e.g. `bad : expr ?r string -> expr ?r string = sql "UPPER($1)"`
+       from it, e.g. `bad : expr ?g ?r string -> expr ?g ?r string = sql "UPPER($1)"`
 ```
 
 Placeholders are validated at the definition: they must be exactly `$1` through

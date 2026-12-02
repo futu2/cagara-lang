@@ -513,7 +513,7 @@ impl<'w> Checker<'w> {
                 Some(t) => Ok(t),
                 None => Err(at(def.span)(format!(
                     "`{}` needs a type signature: a `sql` template takes its arity and phase \
-                     from it, e.g. `{} : expr ?r string -> expr ?r string = sql \"UPPER($1)\"`",
+                     from it, e.g. `{} : expr ?g ?r string -> expr ?g ?r string = sql \"UPPER($1)\"`",
                     def.name, def.name
                 ))),
             };
@@ -981,7 +981,7 @@ impl<'w> Checker<'w> {
                         // representation was always
                         // `Con("expr", [phase, row, value])`.
                         //
-                        // Now the phase is written. `expr ?p ?r a` still gives
+                        // Now the phase is written. `expr ?g ?r a` still gives
                         // phase polymorphism, and it says what it means instead
                         // of letting the shape of an argument decide it.
                         if args.len() != 3 {
@@ -1716,7 +1716,7 @@ impl<'w> Checker<'w> {
                             return Err(at(e.span)(Fail::from(
                                 "an ascription to a bare type erases the expression, and this \
                                  one reads a row — its value depends on which row it is read \
-                                 from. Ascribe it to `expr ?r t` to keep that, or write it as \
+                                 from. Ascribe it to `expr ?g ?r t` to keep that, or write it as \
                                  the field of a `select`",
                             )));
                         }
@@ -3077,7 +3077,7 @@ impl<'w> Checker<'w> {
         }
     }
 
-    /// Does this expression read a row? `expr ?p r a` does when `r` is bound to
+    /// Does this expression read a row? `expr ?g r a` does when `r` is bound to
     /// one. A free row means the expression is built from constants, which is
     /// what makes `year currentDate` a value.
     ///
@@ -4340,7 +4340,7 @@ impl<'w> Checker<'w> {
         let Cons::Ascribe { inner, want } = c else {
             unreachable!("dispatched on Cons::Ascribe")
         };
-        // An expression's type is `expr ?phase ?row ?a`, and the annotation is
+        // An expression's type is `expr ?ghase ?row ?a`, and the annotation is
         // about `?a` — the value's type. The row and the phase are properties of
         // *where the expression was written*, not of what the ascription says, so
         // they are not part of the check: `(.a : int)` constrains the column's

@@ -1362,7 +1362,7 @@ pub(crate) fn placement(message: String) -> Fail {
 pub(crate) fn poly_out_of_place(head: &str) -> Fail {
     Fail::from(format!(
         "`??{head}` is a row-polymorphic variable, so it stands where a row belongs \
-         (`expr ??{head} int`, `query ??{head}`); this position wants a value type — write \
+         (`expr ?g ?? {head} int`, `query ??{head}`); this position wants a value type — write \
          `?{head}` for a type variable"
     ))
 }

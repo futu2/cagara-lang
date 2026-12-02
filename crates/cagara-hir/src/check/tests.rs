@@ -239,7 +239,7 @@ fn a_decimal_cast_names_its_parameters() {
     // Two different precisions are two different types.
     let e = err(
         "m : query { total = decimal 10 2 } = table \"s\" \"m\"\n\
-         f : expr ?r (decimal 12 2) -> expr ?r string = sql \"CAGARA_TO_STRING($1)\"\n\
+         f : expr ?g ?r (decimal 12 2) -> expr ?g ?r string = sql \"CAGARA_TO_STRING($1)\"\n\
          q = m & select { x = f .total }\n",
         "q",
     );
@@ -433,11 +433,11 @@ fn row_polymorphic_predicate() {
     // The literal stays polymorphic until the column type is known.
     assert_eq!(
         ty("adult = .age >= 18\n", "adult"),
-        "expr { age = ?a | ?b } bool"
+        "expr ?g { age = ?a | ?b } bool"
     );
     assert_eq!(
         ty("named = .name == \"x\"\n", "named"),
-        "expr { name = ?a | ?b } bool"
+        "expr ?g { name = ?a | ?b } bool"
     );
 }
 
@@ -614,7 +614,7 @@ fn a_stage_with_no_argument_says_what_it_needs() {
         let e = err(src, "q");
         assert!(e.contains(want), "{src:?}: expected {want:?}, got {e}");
         // The internal type is gone, and the fix is named.
-        assert!(!e.contains("expr ?a b"), "no leaked type: {e}");
+        assert!(!e.contains("expr ?g ?a b"), "no leaked type: {e}");
         assert!(e.contains("`&` supplies the query"), "{e}");
     }
     // A stage that *has* its argument is untouched, and so is a prelude definition that
@@ -652,7 +652,7 @@ fn a_negative_stage_argument_explains_the_precedence() {
             "{stage} names the fix: {e}"
         );
         // The internal type is gone.
-        assert!(!e.contains("expr ?a b"), "no leaked type: {e}");
+        assert!(!e.contains("expr ?g ?a b"), "no leaked type: {e}");
     }
     // The parenthesised spelling reaches the stage's own check instead. That check
     // is a *lowering* refusal (`limit` rejects a negative count), not a checker one,
@@ -1195,12 +1195,12 @@ fn polymorphic_field_helpers_are_independent_of_definition_order() {
             let rs = types(&source);
             assert_eq!(
                 result(&rs, "adult").as_deref(),
-                Ok("expr { age = ?a | ?b } bool"),
+                Ok("expr ?g { age = ?a | ?b } bool"),
                 "the helper scheme changed with declaration/use order: {rs:?}"
             );
             assert_eq!(
                 result(&rs, "named").as_deref(),
-                Ok("expr { name = ?a | ?b } bool"),
+                Ok("expr ?g { name = ?a | ?b } bool"),
                 "the helper scheme changed with declaration/use order: {rs:?}"
             );
             // Row field order is a separate presentation detail of the
@@ -1281,10 +1281,10 @@ fn a_parameter_annotation_meets_the_expected_type() {
 /// to be — which is why `where (p && .active)` type-checks.
 #[test]
 fn a_parameter_annotation_can_relate_rows() {
-    let src = "keep = (p : expr ?r bool) => where p\n\
+    let src = "keep = (p : expr col ?r bool) => where p\n\
                    a = users & keep .active\n\
                    b = orders & keep (.amount > 1.0)\n";
-    assert_eq!(ty(src, "keep"), "expr ?a bool -> query ?a -> query ?a");
+    assert_eq!(ty(src, "keep"), "expr col ?a bool -> query ?a -> query ?a");
     assert_eq!(
         ty(src, "a"),
         "query { active = bool, id = int, name = string, age = int }"
@@ -1298,10 +1298,10 @@ fn a_parameter_annotation_can_relate_rows() {
     // is a universal and could not.
     assert_eq!(
             ty(
-                "keep2 = (p : expr ?r bool) => q => where (p && .active) q\n",
+                "keep2 = (p : expr col ?r bool) => q => where (p && .active) q\n",
                 "keep2"
             ),
-            "expr { active = bool | ?a } bool -> query { active = bool | ?a } -> query { active = bool | ?a }"
+            "expr col { active = bool | ?a } bool -> query { active = bool | ?a } -> query { active = bool | ?a }"
         );
 }
 
@@ -1311,7 +1311,7 @@ fn signatures_are_checked() {
     assert!(err("g : ?a -> int = x => x\n", "g").contains("signature"));
     ty("h : ?a -> ?a = x => x\n", "h");
     ty(
-        "a : agg (expr ?r (row ?s)) -> query ?r -> query ?s = agg\n",
+        "a : expr agg ?r (row ?s) -> query ?r -> query ?s = agg\n",
         "a",
     );
     assert!(err("bad : agg (int) = count\n", "bad").contains("wraps an expression type"));
@@ -1412,7 +1412,7 @@ fn join_errors() {
 fn update_merges_over_the_input_row() {
     assert_eq!(
         ty("u = update\n", "u"),
-        "expr ?a (row ?b) -> query ?a -> query (merge ?a ?b)"
+        "expr ?g ?a (row ?b) -> query ?a -> query (merge ?a ?b)"
     );
     // An overwritten field keeps its position; the rest pass through.
     assert_eq!(
@@ -1845,12 +1845,12 @@ fn an_ascription_to_a_bare_type_does_not_drop_a_row() {
     // Refused, and the message names both ways to keep the row.
     let e = ty_err(
         "u : query { a = int } = table \"s\" \"u\"\n\
-         g = (x : expr { a = int } int) => (x : int)\n",
+         g = (x : expr ?g { a = int } int) => (x : int)\n",
         "g",
     )
     .expect("a row-reading expression has no bare type");
     assert!(e.contains("reads a row"), "{e}");
-    assert!(e.contains("expr ?r t"), "{e}");
+    assert!(e.contains("expr ?g ?r t"), "{e}");
     // The ordinary use is untouched: in a `select` field the result keeps its
     // `expr` shape, so the ascription erases nothing.
     assert_eq!(
@@ -1892,8 +1892,8 @@ fn a_type_name_must_be_known() {
 
     // `?x` is a type variable, in a signature as well as in a row tail.
     let poly = concat!(
-        "keep : expr ?r int -> expr ?r int = x => x\n",
-        "byId : expr { id = int | ?t } int -> query { id = int | ?t } -> query { id = int | ?t } =\n",
+        "keep : expr ?g ?r int -> expr ?g ?r int = x => x\n",
+        "byId : expr col { id = int | ?t } int -> query { id = int | ?t } -> query { id = int | ?t } =\n",
         "  i => q => where (.id == i) q\n",
         "q = users & byId (keep 3)\n"
     );
@@ -1905,12 +1905,12 @@ fn a_type_name_must_be_known() {
 
 #[test]
 fn user_overloads() {
-    let src = "describe : expr ?r int -> expr ?r string = sql \"CAST($1 AS TEXT)\"\n\
-               describe : expr ?r bool -> expr ?r string = sql \"CASE WHEN $1 THEN 'yes' ELSE 'no' END\"\n\
+    let src = "describe : expr ?g ?r int -> expr ?g ?r string = sql \"CAST($1 AS TEXT)\"\n\
+               describe : expr ?g ?r bool -> expr ?g ?r string = sql \"CASE WHEN $1 THEN 'yes' ELSE 'no' END\"\n\
                q = users & select { a = describe .age, b = describe .active }\n";
     assert_eq!(ty(src, "q"), "query { a = string, b = string }");
-    let amb = "pick2 : expr ?r int -> expr ?r int = sql \"$1\"\n\
-               pick2 : expr ?r int -> expr ?r float = sql \"$1\"\n\
+    let amb = "pick2 : expr ?g ?r int -> expr ?g ?r int = sql \"$1\"\n\
+               pick2 : expr ?g ?r int -> expr ?g ?r float = sql \"$1\"\n\
                q = users & select { a = pick2 .age }\n";
     assert!(err(amb, "q").contains("ambiguous use of `pick2`"));
 }
@@ -1925,14 +1925,14 @@ fn residual_overloads_have_a_readable_result_type_and_stay_polymorphic() {
     let above = ty(src, "above");
     assert!(above.contains("unresolved overload `_>_`"), "{above}");
     assert!(
-        above.starts_with("expr { amount = ?a | ?b } ?a -> expr { amount = ?a | ?b } ?c"),
+        above.starts_with("expr ?g { amount = ?a | ?b } ?a -> expr ?g { amount = ?a | ?b } ?c"),
         "field access should retain one shared open row: {above}"
     );
     assert!(
         above.contains("possible scalar results: bool | maybe bool"),
         "{above}"
     );
-    assert_eq!(ty(src, "large"), "expr { amount = float | ?a } bool");
+    assert_eq!(ty(src, "large"), "expr ?g { amount = float | ?a } bool");
     assert_eq!(ty(src, "nullableLarge"), "query { amount = maybe float }");
 }
 
@@ -1957,8 +1957,8 @@ fn overloads_need_signatures() {
 #[test]
 fn overloads_share_one_parameter_count() {
     let ws = Workspace::from_source(
-        "f : expr ?r int -> expr ?r int = sql \"($1)\"\n\
-         f : expr ?r int -> expr ?r int -> expr ?r int = sql \"($1 + $2)\"\n",
+        "f : expr ?g ?r int -> expr ?g ?r int = sql \"($1)\"\n\
+         f : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql \"($1 + $2)\"\n",
     );
     assert!(
         ws.diags
@@ -1969,8 +1969,8 @@ fn overloads_share_one_parameter_count() {
     );
     // Same arity, different types, is the shape overloading is for.
     let ok = Workspace::from_source(
-        "g : expr ?r int -> expr ?r int = sql \"ABS($1)\"\n\
-         g : expr ?r (maybe int) -> expr ?r (maybe int) = sql \"ABS($1)\"\n",
+        "g : expr ?g ?r int -> expr ?g ?r int = sql \"ABS($1)\"\n\
+         g : expr ?g ?r (maybe int) -> expr ?g ?r (maybe int) = sql \"ABS($1)\"\n",
     );
     assert!(ok.diags.is_empty(), "{:?}", ok.diags);
 }
@@ -2209,7 +2209,7 @@ fn aggregate_nullability_is_explicit() {
     // Explicit nullable aggregates are the escape hatch: the signature says
     // `maybe`, so the template is the place that decides what NULL means.
     let t = ty(
-        "sumMaybeCustom : expr ?r (maybe ?a) -> agg (expr ?r (maybe ?a)) = sql \"SUM($1)\"\n",
+        "sumMaybeCustom : expr ?g ?r (maybe ?a) -> expr agg ?r (maybe ?a) = sql \"SUM($1)\"\n",
         "sumMaybeCustom",
     );
     assert!(t.contains("agg"), "{t}");
@@ -2454,7 +2454,7 @@ fn unused_definitions_still_report_impossible_overloads() {
     // usable at more than one type.
     let poly = "twice = x => x + x\n";
     let twice = ty(poly, "twice");
-    assert!(twice.starts_with("expr ?a ?b -> expr ?a ?b"), "{twice}");
+    assert!(twice.starts_with("expr ?g ?a ?b -> expr ?g ?a ?b"), "{twice}");
     assert!(
         twice.contains("unresolved overload `_+_`")
             && twice.contains("possible scalar results:")
@@ -2482,7 +2482,7 @@ fn constants_keep_their_polymorphic_type_when_unused() {
     // `.age >= 18` may be int or float; checking it must not narrow the
     // literal, so the definition stays usable at both widths.
     let src = "adult = .age >= 18\n";
-    assert_eq!(ty(src, "adult"), "expr { age = ?a | ?b } bool");
+    assert_eq!(ty(src, "adult"), "expr ?g { age = ?a | ?b } bool");
     // Used on an int column.
     ty(
         &format!("{src}q = users & where (adult) & select {{ a = .age }}\n"),
@@ -2505,8 +2505,8 @@ fn overload_candidates_resolve_their_own_overloads() {
     // literals) instead of leaving a hole no use can fill. This used to hit
     // an `unreachable!` in the checker.
     let src = "k = x => y => x\n\
-               f : expr ?r int -> expr ?r int = x => k x (1 + 2)\n\
-               f : expr ?r float -> expr ?r float = x => x\n\
+               f : expr ?g ?r int -> expr ?g ?r int = x => k x (1 + 2)\n\
+               f : expr ?g ?r float -> expr ?g ?r float = x => x\n\
                q = users & select { v = f .age, w = f 1.5 }\n";
     assert_eq!(ty(src, "q"), "query { v = int, w = float }");
     let ws = Workspace::from_source(&format!("{TABLES}{src}"));
@@ -2703,10 +2703,10 @@ fn windows_compose_in_an_expression() {
 #[test]
 fn a_scalar_template_over_an_aggregate_is_an_aggregate() {
     let rs = consistent_src(
-        "inc : agg (expr ?r int) -> expr ?r int = sql \"$1 + 1\"\n\
+        "inc : expr agg ?r int -> expr ?g ?r int = sql \"$1 + 1\"\n\
          bad = users & select { v = inc count, id = .id }\n\
          good = users & agg { v = inc count }\n\
-         both : agg (expr ?r int) -> win (expr ?r int) -> expr ?r int = sql \"$1 + $2\"\n",
+         both : expr agg ?r int -> expr win ?r int -> expr ?g ?r int = sql \"$1 + $2\"\n",
     );
     assert!(
         result(&rs, "bad")
@@ -3938,7 +3938,7 @@ mod bidirectional {
         // Two different fields with the same name in one record literal.
         assert!(
             ty_err(
-                "h : expr ?r (row { a = string }) -> expr ?r string = sql \"$1\"\n\
+                "h : expr ?g ?r (row { a = string }) -> expr ?g ?r string = sql \"$1\"\n\
                  q = users & select { x = h { a = \"1\", a = \"2\" } }\n",
                 "q"
             )
@@ -4900,15 +4900,15 @@ fn a_double_question_variable_belongs_where_a_row_does() {
     assert_eq!(
         ty(
             "u : query { pt_dt = date } = table \"s\" \"u\"\n\
-             f = (p : expr ??r date) => u & where (.pt_dt == p)\n",
+             f = (p : expr ?g ??r date) => u & where (.pt_dt == p)\n",
             "f"
         ),
-        "expr ??r date -> query { pt_dt = date }"
+        "expr ?g ??r date -> query { pt_dt = date }"
     );
     // And the *value* slot of the same `expr` refuses it: the two slots share a
     // syntax, which is why the check is told which position it is in rather than
     // reading the text.
-    let e = ty_err("f = (p : expr ?r ??a) => p\n", "f")
+    let e = ty_err("f = (p : expr ?g ?r ??a) => p\n", "f")
         .expect("the value slot of `expr` is not a row position");
     assert!(e.contains("row-polymorphic variable"), "{e}");
 }
@@ -4944,12 +4944,12 @@ fn an_infinite_type_names_what_the_reader_did() {
 /// `EFFECT-SYSTEM.md` §7.4's one remaining requirement on the implementation.
 #[test]
 fn two_double_question_rows_are_not_the_same_row() {
-    let e = ty_err("f : expr ??r date -> expr ??r date = x => x\n", "f")
+    let e = ty_err("f : expr ?g ??r date -> expr ?g ??r date = x => x\n", "f")
         .expect("`??r` in the result position cannot be satisfied");
     assert!(e.contains("written twice"), "{e}");
     assert!(e.contains("each use gets its own row"), "{e}");
     // Written with two names, the message names both rather than one of them.
-    let e = ty_err("f : expr ??a date -> expr ??b date = x => x\n", "f")
+    let e = ty_err("f : expr ?g ??a date -> expr ?g ??b date = x => x\n", "f")
         .expect("two different `??` markers are still not a match");
     assert!(e.contains("`??a`") && e.contains("`??b`"), "{e}");
     // The advice must be actionable: `?r` is the spelling that does mean one row.
@@ -4979,23 +4979,23 @@ fn a_polymorphic_row_parameter_is_fresh_at_each_use() {
     // One use works with either annotation.
     assert_eq!(
         ty(
-            &format!("{tables}q = (p : expr ??r string) => x & where (.pt_dt == p)\n"),
+            &format!("{tables}q = (p : expr ?g ??r string) => x & where (.pt_dt == p)\n"),
             "q"
         ),
         // `??r` survives into the printed type: it is what parses back.
-        "expr ??r string -> query { pt_dt = string, id = int, amt = float }"
+        "expr ?g ??r string -> query { pt_dt = string, id = int, amt = float }"
     );
     // Two uses on different rows: this is what `?r` could not express.
     assert_eq!(
         ty(
             &format!(
-                "{tables}q = (p : expr ??r string) =>\n\
+                "{tables}q = (p : expr ?g ??r string) =>\n\
                  \x20 (x & where (.pt_dt == p))\n\
                  \x20 & leftJoin (y & where (.pt_dt == p)) (.<id == .>id)\n"
             ),
             "q"
         ),
-        "expr ??r string -> query { pt_dt = string, id = int, amt = float, \
+        "expr ?g ??r string -> query { pt_dt = string, id = int, amt = float, \
          right_pt_dt = maybe string, right_id = maybe int, name = maybe string }"
     );
     // `?r` still means one shared row, so the same program without the extra `?`
@@ -5003,7 +5003,7 @@ fn a_polymorphic_row_parameter_is_fresh_at_each_use() {
     assert!(
         ty_err(
             &format!(
-                "{tables}q = (p : expr ?r string) =>\n\
+                "{tables}q = (p : expr ?g ?r string) =>\n\
                  \x20 (x & where (.pt_dt == p))\n\
                  \x20 & leftJoin (y & where (.pt_dt == p)) (.<id == .>id)\n"
             ),
@@ -5019,17 +5019,17 @@ fn a_polymorphic_row_parameter_is_fresh_at_each_use() {
 fn the_row_sigils_are_distinct_and_round_trip() {
     // `??r` in the parameter, `?a` in the value: the printed type keeps both.
     assert_eq!(
-        ty("f = (p : expr ??r string) => p\n", "f"),
-        "expr ??r string -> expr ?a string"
+        ty("f = (p : expr ?g ??r string) => p\n", "f"),
+        "expr ?g ??r string -> expr ?g ?a string"
     );
     // A row variable of kind `Row` can stand where a row belongs.
     assert_eq!(
         ty(
             "t : query { a = int } = table \"s\" \"t\"\n\
-             f = (p : expr ??r string) => t & where (true)\n",
+             f = (p : expr ?g ??r string) => t & where (true)\n",
             "f"
         ),
-        "expr ??r string -> query { a = int }"
+        "expr ?g ??r string -> query { a = int }"
     );
 }
 

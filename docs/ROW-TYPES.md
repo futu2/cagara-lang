@@ -10,7 +10,7 @@ resolved.
 A row type may name the fields a helper needs and leave the rest open:
 
 ```cagara
-byId : expr { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
+byId : expr ?g { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r } =
   i => q => where (.id == i) q
 ```
 

@@ -112,7 +112,7 @@ fn a_shared_failure_is_reported_once() {
     let dir = TempDir::new("dup");
     let f = dir.write(
         "dup.cagara",
-        "bad : expr ?r int -> expr ?r int = sql \"$0\"\n\
+        "bad : expr ?g ?r int -> expr ?g ?r int = sql \"$0\"\n\
          t : query { a = int } = table \"s\" \"t\"\n\
          q = t & select { x = bad .a }\n",
     );
@@ -149,7 +149,7 @@ fn an_unused_failing_definition_is_reported_once() {
     let dir = TempDir::new("unused");
     let f = dir.write(
         "unused.cagara",
-        "bad : expr ?r int -> expr ?r int = sql \"$0\"\n",
+        "bad : expr ?g ?r int -> expr ?g ?r int = sql \"$0\"\n",
     );
     let out = run(&f);
     let err = stderr(&out);
@@ -975,7 +975,7 @@ fn a_negative_stage_argument_explains_the_precedence() {
             err.contains(&format!("Write `{stage} (-1)`")),
             "{stage} names the fix: {err}"
         );
-        assert!(!err.contains("expr ?a b"), "{stage}: no leaked type: {err}");
+        assert!(!err.contains("expr ?g ?a b"), "{stage}: no leaked type: {err}");
     }
     // The parenthesised spelling gets the stage's own refusal, which is about the
     // value rather than about parsing.

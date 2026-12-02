@@ -75,7 +75,7 @@ A, B ::= int | float | string | bool | date | timestamp
        | decimal p s              p, s ∈ Nat
        | maybe A
        | list A
-       | expr g r A               g : Phase, r : Row
+       | expr ?g g r A               g : Phase, r : Row
        | agg A                    A must be expr-shaped
        | win A                    A must be expr-shaped
        | query r                  r : Row
@@ -107,7 +107,7 @@ In the implementation `agg`/`win` are phase values of `expr`, and
 implementation, this calculus stipulates:
 
 ```text
-agg ⟨ e : expr row r A ⟩  ⟹  expr agg r A      (merge)
+agg ⟨ e : expr ?g row r A ⟩  ⟹  expr agg r A      (merge)
 ```
 
 That is, `agg` is sugar for `expr agg`. **But both can be written on the surface**,
@@ -199,19 +199,19 @@ a vague "phase conflict".
 ### 4.1 Expressions
 
 ```text
-Γ, (r.l : A) ⊢ e : expr g r A
+Γ, (r.l : A) ⊢ e : expr ?g g r A
 ────────────────────────────── (Field)
-Γ ⊢ .l : expr g r A
+Γ ⊢ .l : expr ?g g r A
 
-Γ ⊢ e₁ : expr g r A     Γ ⊢ e₂ : expr g r A     A has Num
+Γ ⊢ e₁ : expr ?g g r A     Γ ⊢ e₂ : expr ?g g r A     A has Num
 ──────────────────────────────────────────────────────────── (Arith)
-Γ ⊢ e₁ + e₂ : expr g r A
+Γ ⊢ e₁ + e₂ : expr ?g g r A
 
-Γ ⊢ p : expr g r bool    Γ ⊢ a : expr g r A    Γ ⊢ b : expr g r A
+Γ ⊢ p : expr ?g g r bool    Γ ⊢ a : expr ?g g r A    Γ ⊢ b : expr ?g g r A
 ───────────────────────────────────────────────────────────────── (If)
-Γ ⊢ if p then a else b : expr g r A
+Γ ⊢ if p then a else b : expr ?g g r A
 
-Γ ⊢ e : expr row r A
+Γ ⊢ e : expr ?g row r A
 ───────────────────── (Agg)
 Γ ⊢ agg e : expr agg r A
 ```
@@ -226,11 +226,11 @@ The four `coerce` rules of audit §4 are written as two rules:
 ```text
 s ∈ {int, float, string, bool, date, timestamp}
 ────────────────────────────────────────────── (ScalarToExpr)
-Γ ⊢ e : s   ⟹   Γ ⊢ e : expr g r s
+Γ ⊢ e : s   ⟹   Γ ⊢ e : expr ?g g r s
 
-Γ ⊢ e : expr row r A     g ≤ row
+Γ ⊢ e : expr ?g row r A     g ≤ row
 ──────────────────────────────────── (PhaseSub)
-Γ ⊢ e : expr g r A
+Γ ⊢ e : expr ?g g r A
 ```
 
 The second rule uses the partial order of §3: `const ≤ row ≤ win`, `const ≤ agg`.
@@ -269,16 +269,16 @@ polymorphism".
 
 ```text
 Γ ⊢ q : query r
-Γ ⊢ e : expr row r s
+Γ ⊢ e : expr ?g row r s
 ──────────────────────── (Select)
 Γ ⊢ q & select e : query s
 
 Γ ⊢ q : query r
-Γ ⊢ p : expr row r bool
+Γ ⊢ p : expr ?g row r bool
 ────────────────────────── (Where)
 Γ ⊢ q & where p : query r
 
-Γ ⊢ q : query r     Γ ⊢ f : expr row r (row s)
+Γ ⊢ q : query r     Γ ⊢ f : expr ?g row r (row s)
 ──────────────────────────────────────────────── (Update)
 Γ ⊢ q & update f : query (merge r s)
 ```
@@ -376,9 +376,9 @@ The implementation's scoring cannot be formalised. The calculus proposes:
 prefer(p, q)  ⟺  p is more specific than q (a partial order)
 
 The specificity partial order:
-  expr ?r A  <:  expr ?r (maybe A)      (non-null is more specific)
-  A          <:  expr ?r A              (a value is more specific than an expression)
-  expr ?r A  <:  expr ?r B   if A <: B
+  expr ?g ?r A  <:  expr ?g ?r (maybe A)      (non-null is more specific)
+  A          <:  expr ?g ?r A              (a value is more specific than an expression)
+  expr ?g ?r A  <:  expr ?g ?r B   if A <: B
 ```
 
 **Theorem (uniqueness of overloading)**: if `C` contains a candidate that is
@@ -397,7 +397,7 @@ classes of programs affected.
 ### A. Explicit phase
 
 ```cagara-fragment
-f : expr row ?r int
+f : expr ?g row ?r int
 g : expr agg ?r int
 ```
 
@@ -412,8 +412,8 @@ EFFECT-SYSTEM.md §8.]
 ### B. An outer constructor
 
 ```cagara-fragment
-f : expr ?r int
-g : agg (expr ?r int)
+f : expr ?g ?r int
+g : expr agg ?r int
 ```
 
 - Pro: `expr` has a single meaning.
@@ -423,7 +423,7 @@ g : agg (expr ?r int)
 ### C. Explicit kind quantification
 
 ```cagara-fragment
-_+_ : ∀ (g : Phase). expr g ?r int -> expr g ?r int -> expr g ?r int
+_+_ : ∀ (g : Phase). expr ?g g ?r int -> expr ?g g ?r int -> expr ?g g ?r int
 ```
 
 - Pro: **the only explanation of "`_+_` works for both row and agg"**, and it
@@ -619,7 +619,7 @@ signature itself**:
 
 ```rust
 let phase = match res {
-    // the return type is `agg (...)` or `win (...)` → the inner expr is row phase
+    // the return type is `agg (...)` or `win (...)` → the inner expr ?g is row phase
     TypeExpr::App { head, .. } if head == "agg" || head == "win" => con("row"),
     _ => match wrapped.as_slice() {
         []          => self.fresh(),          // ← bare `expr` → a polymorphic variable
@@ -829,7 +829,7 @@ at different rows.
 **Measured** (the shape at `crates/cagara-hir/src/check/tests.rs:4712`):
 
 ```cagara-fragment
-q = (p : expr ??r string) =>
+q = (p : expr ?g ??r string) =>
   (x & where (.pt_dt == p))
   & leftJoin (y & where (.pt_dt == p)) (.<id == .>id)
 ```
@@ -873,7 +873,7 @@ The standard approach is ∀-elimination:
 Measured:
 
 ```cagara-fragment
-f : expr ??r int -> expr ?r int = x => x
+f : expr ?g ??r int -> expr ?g ?r int = x => x
 -- error: expected ?r, found ??r
 ```
 
@@ -967,9 +967,9 @@ device without principles.**
 **The candidate proposal**: define a specificity partial order
 
 ```
-expr ?r T   ≺  expr ?r (maybe T)        non-null is more specific
-Con T        ≺  expr ?r T                a value is more specific than an expression
-expr ?r T    ≺  expr ?r T'   if T ≺ T'
+expr ?g ?r T   ≺  expr ?g ?r (maybe T)        non-null is more specific
+Con T        ≺  expr ?g ?r T                a value is more specific than an expression
+expr ?g ?r T    ≺  expr ?g ?r T'   if T ≺ T'
 ```
 
 Rule: if exactly one candidate is strictly most specific, choose it; otherwise it
@@ -1067,16 +1067,16 @@ Notation: `a` is the argument type and `e` is the expected type, both after
 
 ```
 ──────────────────────────────────── (1) RowToRecord
-Γ ⊢ r : Row     record_expr g r' fields out
+Γ ⊢ r : Row     record_expr ?g g r' fields out
 Γ ⊢ r : record_expr  ⟹  r' = r
 
 ──────────────────────────────────── (2) RecordToExpr
-Γ ⊢ x : record_expr g r fields out
-Γ ⊢ x : expr g r out
+Γ ⊢ x : record_expr ?g g r fields out
+Γ ⊢ x : expr ?g g r out
 
 ──────────────────────────────────── (3) ScalarToExpr
 s ∈ SCALARS
-Γ ⊢ v : s   ⟹   Γ ⊢ v : expr g r s
+Γ ⊢ v : s   ⟹   Γ ⊢ v : expr ?g g r s
 
 ──────────────────────────────────── (4) ScalarToScalar
 s ∈ SCALARS    Γ ⊢ v : s
@@ -1084,15 +1084,15 @@ s ∈ SCALARS    Γ ⊢ v : s
 
 ──────────────────────────────────── (5) ListToExpr
 Γ ⊢ xs : list a
-Γ ⊢ xs : expr g r (list a)
+Γ ⊢ xs : expr ?g g r (list a)
 
 ──────────────────────────────────── (6) RowFreeExprToScalar
-Γ ⊢ e : expr g r a    r is a free variable (reads no row)
+Γ ⊢ e : expr ?g g r a    r is a free variable (reads no row)
 Γ ⊢ e : a            (discard the expr wrapper)
 
 ──────────────────────────────────── (7) JoinPredicateNullable
-Γ ⊢ p : expr row r (maybe bool)     r = join r₁ r₂
-Γ ⊢ p : expr row r bool             (value unchanged, see 15.3)
+Γ ⊢ p : expr ?g row r (maybe bool)     r = join r₁ r₂
+Γ ⊢ p : expr ?g row r bool             (value unchanged, see 15.3)
 
 ──────────────────────────────────── (10) ListMap
 Γ ⊢ xs : list a    a ⟹ b
@@ -1107,7 +1107,7 @@ sense.
 Rule 6 says: **a row-free `expr` can be used as the value inside it**.
 
 ```
-Γ ⊢ e : expr g r a     r free
+Γ ⊢ e : expr ?g g r a     r free
 ────────────────────────────
 Γ ⊢ e : a
 ```
@@ -1120,8 +1120,8 @@ to a constant, and `expr g r a` and `a` are semantically equivalent.
 **Measured** (the comment at `infer.rs:2755` says the same):
 
 ```cagara-fragment
--- the type of `year currentDate` is `expr ?r int`, with r unconstrained
-n : expr ?r int = year currentDate
+-- the type of `year currentDate` is `expr ?g ?r int`, with r unconstrained
+n : expr ?g ?r int = year currentDate
 ```
 
 **The paper must argue** that the test for `r` being free (`is_row_free`) is
@@ -1133,7 +1133,7 @@ misjudges a genuinely row-reading expression as a constant.
 ```
 Γ ⊢ p : expr row (join r₁ r₂) (maybe bool)
 ────────────────────────────────────────────
-Γ ⊢ p : expr row (join r₁ r₂) bool
+Γ ⊢ p : expr ?g row (join r₁ r₂) bool
 ```
 
 **The value is unchanged; only the type is relaxed**. The reason (a code
@@ -1163,16 +1163,16 @@ literal **can** be used as a decimal.
 Measured (on `cagara 0.5.1`):
 
 ```cagara-fragment
-q  : expr ?r (decimal 18 2) = 1      -- passes (goes through lift's int→decimal)
-q2 : expr ?r (decimal 18 2) = 1.5    -- fails
-q3 : expr ?r (decimal 18 2) = "1.5"  -- fails
+q  : expr ?g ?r (decimal 18 2) = 1      -- passes (goes through lift's int→decimal)
+q2 : expr ?g ?r (decimal 18 2) = 1.5    -- fails
+q3 : expr ?g ?r (decimal 18 2) = "1.5"  -- fails
 ```
 
 And:
 
 ```cagara-fragment
 t : query { f = float, d = decimal 18 2 } = table "s" "t"
-r : expr ?r (decimal 18 2) = f-column   -- fails
+r : expr ?g ?r (decimal 18 2) = f-column   -- fails
 ```
 
 ### 15.6 The exact shape of this gap
@@ -1210,14 +1210,14 @@ On closer inspection this gap is not a defect:
 **`toDecimal` explicitly supports `float`** (`std.cagara:366`):
 
 ```cagara-fragment
-toDecimal : expr ?r int -> expr ?r int -> expr ?r float -> expr ?r (decimal ?p ?s)
+toDecimal : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r float -> expr ?g ?r (decimal ?p ?s)
 ```
 
 Measured:
 
 ```cagara-fragment
-q : expr ?r (decimal 18 2) = 1.5                    -- fails
-q : expr ?r (decimal 18 2) = toDecimal 18 2 1.5     -- passes
+q : expr ?g ?r (decimal 18 2) = 1.5                    -- fails
+q : expr ?g ?r (decimal 18 2) = toDecimal 18 2 1.5     -- passes
 ```
 
 So `float → decimal` is **allowed, but must be explicit**. This is the right

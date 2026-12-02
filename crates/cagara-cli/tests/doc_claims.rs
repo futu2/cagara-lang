@@ -56,16 +56,16 @@ struct Claim {
 /// testable without a model, and is deliberately absent.
 const CLAIMS: &[Claim] = &[
     Claim {
-        anchor: "`(1 : expr {} int)` cannot be used as `int`",
+        anchor: "`(1 : expr ?g {} int)` cannot be used as `int`",
         expect: Expect::Reject {
             phrase: "type mismatch",
         },
-        source: || "q : int = (1 : expr {} int)\n".to_string(),
+        source: || "q : int = (1 : expr ?g {} int)\n".to_string(),
     },
     Claim {
-        anchor: "while\n`(x : expr ?r int)` can",
+        anchor: "while\n`(x : expr ?g ?r int)` can",
         expect: Expect::Accept,
-        source: || "g = (x : expr ?r int) => (x : int)\n".to_string(),
+        source: || "g = (x : expr ?g ?r int) => (x : int)\n".to_string(),
     },
     Claim {
         anchor: "`f (count)` and `f (rowNumber)` are both **refused**",
@@ -96,7 +96,7 @@ const CLAIMS: &[Claim] = &[
         expect: Expect::Accept,
         source: || {
             "u : query { a = int } = table \"s\" \"u\"\n\
-                 s : expr ?r (row { x = int }) -> query ?r -> query { x = int } = select\n\
+                 s : expr ?g ?r (row { x = int }) -> query ?r -> query { x = int } = select\n\
                  q = u & s { x = .a }\n"
                 .to_string()
         },
@@ -108,7 +108,7 @@ const CLAIMS: &[Claim] = &[
         },
         source: || {
             "u : query { a = int } = table \"s\" \"u\"\n\
-                 s : expr ?r (row { x = expr { a = int } int }) -> query ?r \
+                 s : expr ?g ?r (row { x = expr { a = int } int }) -> query ?r \
                  -> query { x = int } = select\n\
                  q = u & s { x = .a }\n"
                 .to_string()
@@ -123,10 +123,10 @@ const CLAIMS: &[Claim] = &[
         expect: Expect::Reject {
             phrase: "no column",
         },
-        source: || TWO_USES.replace("expr ??r date", "expr ?r date"),
+        source: || TWO_USES.replace("expr ?g ??r date", "expr ?g ?r date"),
     },
     Claim {
-        anchor: "two = (p : expr ??r date)",
+        anchor: "two = (p : expr ?g ??r date)",
         expect: Expect::Accept,
         source: || TWO_USES.to_string(),
     },
@@ -184,7 +184,7 @@ const CLAIMS: &[Claim] = &[
         },
         source: || {
             "u : query { a = int } = table \"s\" \"u\"\n\
-             q : query { x = expr ?r int } = u & select { x = .a }\n"
+             q : query { x = expr ?g ?r int } = u & select { x = .a }\n"
                 .to_string()
         },
     },
@@ -214,14 +214,14 @@ const CLAIMS: &[Claim] = &[
 /// The two-sided `?r` / `??r` example, with the sigil substituted.
 const TWO_USES: &str = "x : query { pt_dt = date, id = int } = table \"s\" \"x\"\n\
                         y : query { pt_dt = date, oid = int } = table \"s\" \"y\"\n\
-                        two = (p : expr ??r date) =>\n\
+                        two = (p : expr ?g ??r date) =>\n\
                         \x20 (x & where (.pt_dt == p))\n\
                         \x20 & leftJoin (y & where (.pt_dt == p)) (.<id == .>oid)\n";
 
 /// A `??r` parameter applied to a literal (accepted) or to a column (refused).
 const RANK_TWO_APPLIED: &str = "x : query { amt = float, id = int } = table \"s\" \"x\"\n\
                                 y : query { amt = float, oid = int } = table \"s\" \"y\"\n\
-                                f = (p : expr ??r float) =>\n\
+                                f = (p : expr ?g ??r float) =>\n\
                                 \x20 (x & where (p > 1.0))\n\
                                 \x20 & leftJoin (y & where (p > 1.0)) (.<id == .>oid)\n\
                                 g = f {}\n";

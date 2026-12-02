@@ -83,8 +83,7 @@ that needs a decision.**
 ```rust
 "expr" => {
     let r = self.conv(&args[0], phase, names)?;
-    // expr ?r (row ?s) is a special case; it goes through record_expr
-    if is_row_app(&args[1]) { return Ok(record_expr(phase, r, fresh_row(), output)); }
+    // expr ?g ?r (row ?s) is a special case; it goes through record_expr ?g if is_row_app(&args[1]) { return Ok(record_expr(phase, r, fresh_row(), output)); }
     let a = self.conv(&args[1], phase, names)?;
     Ok(expr(phase.clone(), r, a))   // ← inserts the third argument the user never wrote
 }
@@ -225,7 +224,7 @@ subsumption:
 ```
 s ∈ {int,float,string,bool,date,timestamp}
 ────────────────────────────────────────── (scalar→expr)
-Γ ⊢ e : s    ⟹    Γ ⊢ e : expr g r s
+Γ ⊢ e : s    ⟹    Γ ⊢ e : expr ?g g r s
 ```
 
 Note that there is **no reverse rule** (`expr` cannot be demoted to a scalar) --

@@ -876,7 +876,7 @@ fn atom_hover(ws: &Workspace, occs: &[Occ], offset: usize) -> Option<String> {
     let (span, (start, end), atom) = found?;
     let ty = check_reachable(ws).use_type(ws.root, span)?.to_string();
     let shown = match atom {
-        Atom::Column(side) => format!("expr {} {}", row_of(side), value_arg(&ty)),
+        Atom::Column(side) => format!("expr ?g {} {}", row_of(side), value_arg(&ty)),
         Atom::Literal => ty,
     };
     let mut out = format!("```cagara\n{}\n```", sig(md.text.get(start..end)?, &shown));
@@ -2565,7 +2565,7 @@ mod tests {
             hover(&ws, at_in(src, needle, within)).unwrap_or_default()
         };
         // `.score` as the expression type it has: a column is row-phase, so it
-        // is `expr ?r float`, not the bare value type.
+        // is `expr ?g ?r float`, not the bare value type.
         let h = at("where (.score", 8);
         assert!(h.contains(".score : expr ?r float"), "{h}");
         // `18` lifted to the column's type.
@@ -2583,7 +2583,7 @@ mod tests {
     /// A column hovers as the expression type it has, not as its value type.
     ///
     /// A column is not a bare value: it is row-phase, which is what every
-    /// `expr ?r a` parameter accepts, and writing `string` for it hides both the
+    /// `expr ?g ?r a` parameter accepts, and writing `string` for it hides both the
     /// phase and the row — a reader copying the hover into a helper's signature
     /// wrote `string -> string`, which the checker then refused. `r` is the row
     /// variable a signature would name, so the hover is the shape the reader has
@@ -2745,7 +2745,7 @@ mod tests {
                 .iter()
                 .map(|(r, _)| *r)
                 .collect::<Vec<_>>(),
-            // `expr ?r int` is one character longer than the old `expr r int`,
+            // `expr ?g ?r int` is one character longer than the old `expr ?g r int`,
             // so the two uses after the annotation sit one column further on.
             vec![range(1, 9, 10), range(1, 29, 30), range(1, 33, 34)]
         );

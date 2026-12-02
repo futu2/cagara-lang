@@ -243,19 +243,29 @@ impl Printer {
                 }
                 paren(s, prec >= 2)
             }
-            Ty::Con("expr", a) => {
-                let inner = format!("expr {} {}", self.ty(&a[1], 2), self.ty(&a[2], 2));
-                match &a[0] {
-                    Ty::Con(p @ ("agg" | "win"), _) => paren(format!("{p} ({inner})"), prec >= 2),
-                    _ => paren(inner, prec >= 2),
-                }
+            // `expr <phase> <row> <value>` — all three slots, in that order.
+            //
+            // The phase used to be *hidden*: a type with the aggregate phase
+            // printed as `agg (expr ?g ?r int)`, which is the nested spelling the
+            // language no longer accepts. Printing it that way meant `--types`
+            // told a reader to write something that would not parse.
+            Ty::Con("expr", a) if a.len() == 3 => {
+                let s = format!(
+                    "expr {} {} {}",
+                    self.ty(&a[0], 2),
+                    self.ty(&a[1], 2),
+                    self.ty(&a[2], 2)
+                );
+                paren(s, prec >= 2)
             }
             Ty::Con("record_expr", a) if a.len() == 4 => {
-                let inner = format!("expr {} (row {})", self.ty(&a[1], 2), self.ty(&a[3], 2));
-                match &a[0] {
-                    Ty::Con(p @ ("agg" | "win"), _) => paren(format!("{p} ({inner})"), prec >= 2),
-                    _ => paren(inner, prec >= 2),
-                }
+                let s = format!(
+                    "expr {} {} (row {})",
+                    self.ty(&a[0], 2),
+                    self.ty(&a[1], 2),
+                    self.ty(&a[3], 2)
+                );
+                paren(s, prec >= 2)
             }
             // A key affix prints as its constructor applied to the literal, so
             // `keyMap (prefix "u_") r` reads back the way it was written.

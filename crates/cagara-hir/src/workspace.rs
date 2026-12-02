@@ -2025,7 +2025,7 @@ mod tests {
             // `upper` is the prelude's, so it resolving proves the prelude is
             // still there.
             let ws = Workspace::from_source(&format!(
-                "{src}r : expr ?r string -> expr ?r string = upper\n"
+                "{src}r : expr ?g ?r string -> expr ?g ?r string = upper\n"
             ));
             let tc = crate::check::check(&ws);
             assert!(

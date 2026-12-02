@@ -22,7 +22,7 @@ K ::= Type | Row | Phase | KeyMap | ValueMap | Nat
 |---|---|---|
 | `Type` | scalars, `maybe`, `list`, `expr`, `agg`, `win`, `query`, functions | value types |
 | `Row` | `⟨⟩`, `⟨l₁:T₁, …, lₙ:Tₙ \| r⟩`, row variables | sets of columns |
-| `Phase` | `const`, `row`, `agg`, `win` | index: at which stage a value is usable |
+| `Phase` | `const`, `col`, `agg`, `win` | index: at which stage a value is usable |
 | `KeyMap` | `id`, `prefix "s"`, `suffix "s"`, `compose f g` | type-level column renaming |
 | `ValueMap` | `nullable`, `nonnull` | type-level value wrapping |
 | `Nat` | `0`, `1`, `2`, … | `decimal` precision/scale |
@@ -173,9 +173,9 @@ derive from it:
 
 | Position | `cap` |
 |---|---|
-| `where` | `row` |
-| sort key / partition key | `row` |
-| join predicate | `row` |
+| `where` | `col` |
+| sort key / partition key | `col` |
+| join predicate | `col` |
 | `select` | `win` |
 | `agg` | `agg` |
 
@@ -194,8 +194,8 @@ The two undefined cases get different messages:
 | `row ⊔ agg` | "aggregates cannot mix with ungrouped columns" |
 | `agg ⊔ win` | "use `agg` first, then `select` the window" |
 
-**`over` is not an edge of the order.** `over : winspec ?r -> expr agg expr ?r a ->
-expr win expr ?r a` is a function that turns an `agg` into a `win`; it does not imply
+**`over` is not an edge of the order.** `over : winspec ?r -> expr agg ?r a ->
+expr win ?r a` is a function that turns an `agg` into a `win`; it does not imply
 `agg ≤ win` (measured: a `win` still cannot appear where only `agg` is accepted).
 See `EFFECT-SYSTEM.md` §10.
 
@@ -229,41 +229,50 @@ See `EFFECT-SYSTEM.md` §10.
 
 ### 4.1 Phase polymorphism
 
-When a signature says a bare `expr ?r A`, the `g` is a **quantified variable**:
+A signature writes the phase as `expr`'s **first argument**, so there are exactly
+two cases and no inference rule:
 
-```text
-Γ ⊢ e : ∀g. expr ?g g r A   ⟹   each use instantiates its own gᵢ
-```
-
-**The rule (shape-driven)**: `g` is decided by the signature's own shape.
-
-| Argument/result shape in the signature | `g` |
+| Written | Meaning |
 |---|---|
-| bare `expr ?r A` | a fresh variable (polymorphic) |
-| an argument is `expr agg expr ?r A` | `agg` |
-| an argument is `expr win expr ?r A` | `win` |
-| both at once | error (§3's undefined case) |
+| `expr ?g ?r A` | a **variable**: the use site picks the phase |
+| `expr col ?r A` / `agg` / `win` / `const` | that phase, fixed |
+
+There is no third form. The shape-driven rule this section used to describe — a
+bare `expr ?r A` recovering `g` from where the `expr` appeared — was deleted with
+the change that made the phase explicit (§11.10 of `EFFECT-SYSTEM.md`). It existed
+only to undo an omission.
 
 **Measured**:
 
 ```
-expr ?g ?r int -> expr ?g ?r int        → row position ✅   agg position ✅
-expr agg ?r int -> ...          → row position ❌   agg position ✅
+expr ?g  ?r int  →  where/select ✅   agg ✅   (the variable takes either)
+expr agg ?r int  →  where/select ❌   agg ✅   (agg ≰ col)
 ```
 
-This is the HM form of `∀g. expr g ?r A` — **phase polymorphism already exists and
-needs no new syntax**.
+`?g` is a signature variable (`Ty::Rigid`), so `∀g. expr g r A` is the positioning
+of the *definition*; `?g` is what makes a helper work in every stage.
 
-↳ Evidence: §11; implementation `infer.rs`.
+**Known limit**: because `?g` is rigid, a definition whose body fixes the phase
+cannot serve a different one at a use. Passing an aggregate-phase result to such a
+helper — `inc (coalesce 0 (sum .x))` — is refused at normalization with "aggregates
+cannot nest" although nothing is nested. Recorded in
+`check::tests::a_scalar_template_over_an_aggregate_is_an_aggregate`.
 
-### 4.2 Row polymorphism: `??r`
+↳ Evidence: §11.10 / §11.11 of `EFFECT-SYSTEM.md`; implementation `infer.rs`.
 
-`??r` and `?r` are **two different mechanisms**:
+### 4.2 Index polymorphism: `??r` and `??g`
+
+`??` marks a **per-use index**, and both indices have one. `?` and `??` are two
+mechanisms:
 
 | Spelling | Type | Behaviour |
 |---|---|---|
-| `?r` | `Var`/`Rigid` | one row, shared by every use |
-| `??r` | `Ty::Poly` | **never unifies**; `freshen_poly` replaces it with a fresh variable at each use |
+| `?r` / `?g` | `Var`/`Rigid` | one index, shared by every mention |
+| `??r` / `??g` | `Ty::Poly(id, name, kind)` | **never unifies**; `freshen_poly` replaces it with a fresh variable of `kind` at each mention |
+
+`Poly` carries the `Kind` it quantifies — `Kind::Row` for `??r`, `Kind::Phase` for
+`??g` — and `kind_of` reads it from the marker. That is what lets a scalar helper's
+argument phase be chosen per call (`sum : expr ??g ?r int -> …`).
 
 **Its use** (the only one): let a parameter read a different row at each use —
 which joins need.
@@ -278,9 +287,18 @@ q = (p : expr ?g ??r string) =>
 | `??r` | ✅ accepted |
 | `?r` | ❌ refused (one row cannot be two rows) |
 
-**The limit**: `??r` **cannot appear in a result position** — there it would have
-to unify with some type, and it never unifies. Its mechanism is "a fresh variable
-per *use*", and a result position has no use.
+**The limit applies to both**: a marker **cannot appear in a result position** — it
+would have to unify with some type, and it never unifies. Its mechanism is "a fresh
+variable per *mention*", and a result position has no mention.
+
+**Two markers never unify with each other either**, so a signature cannot relate a
+parameter's phase to its result's:
+
+```cagara-fragment
+toF : expr ??g ?r float -> expr ??h ?r float   -- `??g` and `??h` cannot unify
+```
+
+That is what the marker *is*, not a gap in its support.
 
 ↳ Evidence: `EFFECT-SYSTEM.md` §7.3; implementation `ty.rs` (`Poly`),
 `infer.rs` (`freshen_poly`).
@@ -323,7 +341,7 @@ so it simply *is* a value.
 | Half | What it excludes | Without it |
 |---|---|---|
 | `g ≤ row` | aggregates | `sum .v`'s row is free, so it would be taken for a constant |
-| `r` unbound | expressions that really read a row | `.a`'s grade is `row`, so it would be taken for a constant |
+| `r` unbound | expressions that really read a row | `.a`'s grade is `col`, so it would be taken for a constant |
 
 `is_row_free` checks both, so an expression that really reads a row is never
 mistaken for a constant.
@@ -613,7 +631,7 @@ why none of them should be resolved by changing the definition.
 
 | # | Definition (`EFFECT-SYSTEM.md`) | Implementation | Verdict |
 |---|---|---|---|
-| 1 | §4 `Expr` is **applicative**, not a monad (`join` has no inhabitant) | behaviour agrees; rejecting `agg` inside `row` follows from `mix` being undefined | ✅ agrees (this row once said "graded monad", **corrected**) |
+| 1 | §4 `Expr` is **applicative**, not a monad (`join` has no inhabitant) | behaviour agrees; rejecting `agg` inside `col` follows from `mix` being undefined | ✅ agrees (this row once said "graded monad", **corrected**) |
 | 2 | §5 the coercions split into A/B/C/D | **split into four functions**: `coerce_record_slot` / `coerce_value` / `coerce_sql_bridge` / `coerce_stage_entry` | ✅ done |
 | 3 | §5.5 in class D only `sortkey`/`winspec`/the fallback are not type rules | present as `coerce` arms, labelled D | not type rules, but removing them costs more than it gains |
 | 3b | §5.5.1 `record_expr`'s **two row slots** (field expressions vs output values) carry real information | four slots; the third is `fresh_row()` filled by `coerce` | ✅ agrees; should be promoted, not deleted (this row once said "implementation detail", **corrected**) |

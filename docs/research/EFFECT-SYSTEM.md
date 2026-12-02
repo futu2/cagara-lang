@@ -47,7 +47,7 @@ K ::= Type | Row | Phase | KeyMap | ValueMap
 |---|---|---|
 | `Type` | scalars, `maybe`, `list`, `Expr`, `Query`, functions | values |
 | `Row` | `⟨⟩`, `⟨l:T, … \| r⟩`, row variables | sets of columns |
-| `Phase` | `const`, `row`, `agg`, `win` | **effect grade** |
+| `Phase` | `const`, `col`, `agg`, `win` | **effect grade** |
 | `KeyMap` | `id`, `prefix s`, `suffix s`, `compose f g` | column renaming |
 | `ValueMap` | `nullable`, `nonnull` | value wrapping |
 
@@ -94,6 +94,33 @@ share a row but differ in grade.
 **`agg` and `win` are not types**: there is no `Agg A`. An aggregate *is*
 `Expr agg r A`.
 
+### 2.2 One spelling for `Expr`
+
+`Expr`'s three indices are all written, in order:
+
+```text
+expr  col   ?r                     int      -- a column read
+expr  agg   ?r                     (maybe int)  -- a sum
+expr  win   ?r                     int      -- a row number
+expr  const {}                     int      -- a literal
+expr  ?g    ?r                     int      -- a helper: the phase is the caller's
+```
+
+There is no second spelling. The phase used to be **implicit** — a signature wrote
+`expr ?r a` and the phase was recovered from the signature's shape, with
+`agg (expr ?r a)` / `win (expr ?r a)` for the other two. That gave one type two
+forms, and the nested form carried the same information as the outer one, so it was
+deleted: `agg` and `win` are now **phase literals** that appear only as `expr`'s
+first argument.
+
+Two consequences are worth stating because they were the reason the change was
+worth making:
+
+* the internal representation was *always* `Con("expr", [phase, row, value])`, so
+  the surface no longer says something the representation does not;
+* `agg`/`win` take **no arguments**. `agg (int)` is a type error ("takes 0 type
+  arguments"), which removes a shape that could be mistaken for an application.
+
 ---
 
 ## 3. Grade: an effect system
@@ -103,7 +130,7 @@ share a row but differ in grade.
 | grade | Meaning | What it reads |
 |---|---|---|
 | `const` | reads no row | a literal |
-| `row` | reads one row | `.col` |
+| `col` | reads one row | `.col` |
 | `agg` | reads a whole group | `sum .v` |
 | `win` | reads one partition | `over … count` |
 
@@ -162,11 +189,11 @@ Every question of the form "which grades does this position accept" is an instan
 
 | Position | `cap` | Accepts |
 |---|---|---|
-| `where` / keys / join predicates | `row` | `{const, row}` |
-| `select` | `win` | `{const, row, win}` |
+| `where` / keys / join predicates | `col` | `{const, col}` |
+| `select` | `win` | `{const, col, win}` |
 | `agg` | `agg` | `{const, agg}` |
 
-`row` does not accept `agg` because `agg ≰ row`, not because of another rule. The
+`col` does not accept `agg` because `agg ≰ col`, not because of another rule. The
 eight `place` branches in the old eleven-rule table are the 20 instances of (Sub).
 
 ---
@@ -368,8 +395,8 @@ Expr g r A ⟹ A     if g ≤ row and r is not yet bound
 | Case | `g` | `r` | May drop? |
 |---|---|---|---|
 | `1 + 1` | `const` | unbound | yes |
-| `yearOfDate currentDate` | `row` | unbound | yes |
-| `.a` | `row` | `{ a = int }` | no — it read a row |
+| `yearOfDate currentDate` | `col` | unbound | yes |
+| `.a` | `col` | `{ a = int }` | no — it read a row |
 | `sum .v` | `agg` | unbound | no — not a value |
 
 Looking only at `g` would admit `sum .v` (its `g` is `agg`, stopped by the first
@@ -593,7 +620,7 @@ Neutral ::= stuck(op, [args])
 neutral term; once the operands are known it reduces. This is isomorphic to weak
 head normal form in the lambda calculus.
 
-### 7.3 Row polymorphism and `??r`
+### 7.3 Index polymorphism: `??` is about indices, not rows
 
 Standard row polymorphism: `∀r. Query ⟨a | r⟩ -> …`.
 
@@ -624,7 +651,28 @@ mechanism is "a fresh variable per **use**", and a result position has no use. A
 result-position rank-2 would need `∀r. expr r A -> expr r A` — the same variable
 round-tripping — which is a different kind of quantification.
 
-**`??` is only meaningful in row positions** (§11.3).
+**`??` applies to either index.** The mechanism is "a fresh variable per *use*",
+which is a statement about **mentions**, not about rows — so a phase has it too:
+
+```text
+sum : expr ??g ?r int -> expr agg ?r (maybe int)
+```
+
+`??g` means the argument's phase is chosen at each call. `Ty::Poly` carries the
+`Kind` it quantifies (`Kind::Row` for `??r`, `Kind::Phase` for `??g`), and
+`freshen_poly` gives the fresh variable that kind.
+
+**A marker quantifies only its own index.** `??r` and `??g` are independent, and a
+signature that writes a marker on both sides of the arrow is refused, because two
+markers never unify with each other:
+
+```text
+toF : expr ??g ?r float -> expr ??i ?r (maybe float)   -- `??g` and `??i` cannot unify
+```
+
+That is not a gap: it is what the marker *is*. A signature cannot say "take any
+phase and return the one you were given" — the same restriction `??r` already has,
+and for the same reason (§7.3's note on result positions).
 
 ### 7.4 No full rank-2
 
@@ -725,7 +773,7 @@ travels in the scheme and is re-decided at each use — the same `k` serves `int
 
 ### 11.2 (Drop) needs only the grade condition — wrong
 
-I claimed `is_row_free` accepting `row` was a defect, since `row` means a row was
+I claimed `is_row_free` accepting `col` was a defect, since `col` means a row was
 read.
 
 Measurement refuted it: `f (count)` and `f (rowNumber)` are both **refused** —
@@ -859,3 +907,57 @@ I claimed `both = k => a => b => (k a) & (k b)` needed rank-2.
 It is lambda-parameter monomorphism: `k` can have only one type inside the body, so
 `a` and `b` must be the same type. rank-1 HM behaving as specified, nothing to do
 with rank-2.
+
+### 11.10 The phase can be recovered from a signature's shape — wrong
+
+`expr` took two arguments and the phase was **inferred from the signature**:
+
+```text
+where  : expr ?r bool      -> query ?r -> query ?r    -- the signature says `col`
+sum    : expr ?r int       -> agg (expr ?r int)       -- the nested form says `agg`
+```
+
+This was a mistake on two counts.
+
+**It gave one type two spellings.** The nested `agg (expr ?r a)` and the outer
+`expr agg ?r a` denote the same `Con`, so `check::print` had to decide which to
+emit and the answer depended on which one the reader had used.
+
+**It made the shape carry information the type already had.** Recovering the phase
+from "where does the `expr` appear" is a rule with no independent justification; the
+phase is one of three indices and can simply be written.
+
+The change also deleted a whole inference rule from `annotation`. What survived is
+`declared_template_kind` reading the phase — and it still accepts the nested form,
+so a file written before the change means what it meant.
+
+### 11.11 `??` is only meaningful in row positions — wrong
+
+I wrote this, and the reason given was that `??r`'s mechanism is "a fresh variable
+per *use*", which a result position does not have.
+
+**The mechanism is a fact about indices, not about rows.** A phase is an index and
+has mentions, so `??g` is the same mode for it:
+
+```text
+sum : expr ??g ?r int -> expr agg ?r (maybe int)
+```
+
+`Ty::Poly` now carries the `Kind` it quantifies and `freshen_poly` gives the fresh
+variable that kind.
+
+**The limit I hit while wiring it is worth recording**, because it is the reason
+`??g` did *not* fix the case that prompted it. A marker quantifies **one mention**
+and never unifies — with another marker or with anything else — so a signature
+cannot say "take any phase and return the one you were given":
+
+```text
+toF : expr ??g ?r float -> expr ??h ?r float    -- `??g` and `??h` cannot unify
+```
+
+That is the same restriction `??r` already had. The case that prompted the work —
+passing an aggregate-phase result to a `?g` helper, `inc (coalesce 0 (sum .age))` —
+is therefore **still refused**, and recorded as a known limit in
+`check::tests::a_scalar_template_over_an_aggregate_is_an_aggregate` rather than
+papered over. Fixing it needs a decision about whether a signature's `?g` is
+specialisable by the use site, which is a separate question from `??`.

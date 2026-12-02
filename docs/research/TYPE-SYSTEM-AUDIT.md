@@ -413,7 +413,7 @@ at HM's decidability.
 `record_expr(phase, row, fields, output)`:
 
 - `phase`: the same phase as `expr`
-- `row`: the input row
+- `col`: the input row
 - `fields`: a row of field expressions (each field is an `expr`)
 - `output`: the output row
 

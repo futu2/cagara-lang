@@ -196,9 +196,9 @@ const CLAIMS: &[Claim] = &[
         source: || "q = 1 & (x => x + 1)\n".to_string(),
     },
     Claim {
-        anchor: "`??` is only meaningful in row positions",
+        anchor: "**`??` applies to either index.**",
         expect: Expect::Reject {
-            phrase: "row-polymorphic variable",
+            phrase: "marks a per-use index",
         },
         source: || "apply2 = (f : ??a -> ??a) => x => f x\n".to_string(),
     },

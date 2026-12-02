@@ -1366,9 +1366,12 @@ pub(crate) fn placement(message: String) -> Fail {
 /// `conv_with_kind`) must agree: they see the same mistake from different
 /// callers, and a second wording is how the two would come to describe it
 /// differently.
+///
+/// The marker quantifies an **index** — a row (`??r`) or a phase (`??g`) — so
+/// the message names both slots it may occupy rather than only the row one.
 pub(crate) fn poly_out_of_place(head: &str) -> Fail {
     Fail::from(format!(
-        "`??{head}` is a row-polymorphic variable, so it stands where a row belongs \
+        "`??{head}` marks a per-use index, so it stands where a row or a phase belongs \
          (`expr ?g ?? {head} int`, `query ??{head}`); this position wants a value type — write \
          `?{head}` for a type variable"
     ))

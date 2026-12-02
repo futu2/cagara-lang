@@ -4928,13 +4928,14 @@ fn a_let_can_bind_several_names() {
 /// row to instantiate, so the marker has no meaning. It used to be accepted
 /// there, building a `Ty::Poly` whose kind is `Row` and then unifying it against
 /// a value type — which surfaced much later, as "`??a` cannot unify", at a use
-/// site rather than at the declaration.
+/// site rather than at the declaration. A marker quantifies an **index**, which is
+/// a row or a phase, so the message names both.
 #[test]
 fn a_double_question_variable_belongs_where_a_row_does() {
     // A value position is refused, and the message says which sigil to use.
     let e = ty_err("apply2 = (f : ??a -> ??a) => x => f x\n", "apply2")
         .expect("`??a` at kind `Type` must be refused");
-    assert!(e.contains("row-polymorphic variable"), "{e}");
+    assert!(e.contains("per-use index"), "{e}");
     assert!(e.contains("`?a`"), "{e}");
     // The row slots of `expr` and `query` still accept it.
     assert_eq!(
@@ -4949,8 +4950,8 @@ fn a_double_question_variable_belongs_where_a_row_does() {
     // syntax, which is why the check is told which position it is in rather than
     // reading the text.
     let e = ty_err("f = (p : expr ?g ?r ??a) => p\n", "f")
-        .expect("the value slot of `expr` is not a row position");
-    assert!(e.contains("row-polymorphic variable"), "{e}");
+        .expect("the value slot of `expr` is not an index position");
+    assert!(e.contains("per-use index"), "{e}");
 }
 
 /// An infinite type says what the program did, not what the unifier computed.

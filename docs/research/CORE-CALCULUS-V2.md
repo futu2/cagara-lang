@@ -8,6 +8,12 @@
 >
 > The style follows the Haskell tradition: kinds first, then types, then terms,
 > then typing; each step introduces only the concepts it needs.
+>
+> **Status**: the proposal in §0 and §7 was **adopted**. `expr` now takes its phase
+> as the first argument and the nested `agg (expr …)` / `win (expr …)` spellings are
+> gone, so the `expr ?r a` forms quoted below are the *pre-change* syntax this
+> document argued against. They are kept as the record of that argument, not
+> corrected in place; `EFFECT-SYSTEM.md` is the definition and it writes the phase.
 
 ---
 
@@ -45,7 +51,7 @@ implementation's `Ty::Nat` has no kind).
 |---|---|---|
 | `Type` | `int` `float` `string` `bool` `date` `timestamp` `decimal p s` `maybe A` `list A` `expr g r a` `agg χ` `win χ` `query r` | `Con`，`Fun` |
 | `Row` | `{ l₁ : T₁, …, lₙ : Tₙ }`, row variable `r` | `Row`, `Empty`, `Var` with `Kind::Row` |
-| `Phase` | `const` `row` `agg` `win` | the implementation's `Ty::Con("const"/"row"/"agg"/"win", [])` |
+| `Phase` | `const` `col` `agg` `win` | the implementation's `Ty::Con("const"/"row"/"agg"/"win", [])` |
 | `KeyMap` | `id` `prefix "s"` `suffix "s"` `compose f g` | `MapKey`, `KeyAffix` |
 | `ValueMap` | `nullable` `nonnull` | `MapValue`, `Ty::Sym` |
 | `Nat` | `0` `1` `2` … | `Ty::Nat` |
@@ -93,7 +99,7 @@ r, s ::= ⟨⟩                     empty row
 
 The three positions mean different things:
 
-- `g` — at which stage the value is available (`const`/`row`/`agg`/`win`)
+- `g` — at which stage the value is available (`const`/`col`/`agg`/`win`)
 - `r` — which row is read
 - `A` — the type produced by evaluation
 
@@ -152,7 +158,7 @@ and `const` is the unit.
   const ≤ agg
 ```
 
-`agg` is **incomparable** with `row` and `win`, so `row ⊔ agg` and `agg ⊔ win` are
+`agg` is **incomparable** with `col` and `win`, so `row ⊔ agg` and `agg ⊔ win` are
 **undefined**.
 
 **Proof**: read directly off the table for `mix`; commutativity/associativity are a
@@ -184,7 +190,7 @@ Four representative cases, all run on `cagara 0.5.1`:
 | `.a + sum .a` (row + agg) | undefined | `error: aggregates cannot mix with ungrouped columns` ✅ |
 | `coalesce 0 (sum .a) + rank {..}` (agg + win) | undefined | `error: mixes an aggregate with a window function` ✅ |
 | `coalesce 0 (sum .a) + 1` (agg + const) | `agg` | generates `COALESCE(SUM(a), 0) + 1` ✅ |
-| `ifThenElse true 1 2` (const + row) | `row` | generates ✅ |
+| `ifThenElse true 1 2` (const + row) | `col` | generates ✅ |
 
 **Note the second row**: the `agg + win` error is deliberately different from
 `row + agg` ("use `agg` first, then `select` the window" vs "wrap columns in

@@ -471,7 +471,7 @@ fn saturated<'a>(ev: &Normalizer<'a, 'a>, template: TemplateFn) -> Result<Value<
 /// Is this expression the `nothing` sentinel — a scalar template whose whole
 /// body is `NULL`, with no arguments?
 ///
-/// `nothing : expr ?r (maybe ?a) = sql "NULL"` is the only way the language
+/// `nothing : expr ?g ?r (maybe ?a) = sql "NULL"` is the only way the language
 /// writes NULL, so a template of exactly `NULL` reached through a definition is
 /// that definition. It is recognised structurally rather than by name because
 /// `nothing` may be aliased (`n = nothing`).

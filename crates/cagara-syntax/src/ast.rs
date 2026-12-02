@@ -871,7 +871,7 @@ mod tests {
     #[test]
     fn records_lambdas_sql() {
         let (m, errs) = lower_source(
-            "p = { id = .id, label = upper .name }\nf = x => x\nup : expr ?r string -> expr ?r string = sql \"UPPER($1)\"\n",
+            "p = { id = .id, label = upper .name }\nf = x => x\nup : expr ?g ?r string -> expr ?g ?r string = sql \"UPPER($1)\"\n",
         );
         assert!(errs.is_empty(), "{errs:?}");
         let ExprKind::Record(fs) = &m.defs[0].body.kind else {
@@ -975,7 +975,7 @@ mod tests {
         // The same unescaping serves `sql` templates, so a literal backslash
         // reaches the backend as one rather than vanishing.
         let (m, _) =
-            lower_source("f : expr ?r string -> expr ?r string = sql \"REPLACE($1, '\\')\"\n");
+            lower_source("f : expr ?g ?r string -> expr ?g ?r string = sql \"REPLACE($1, '\\')\"\n");
         assert_eq!(
             m.defs[0].body.kind,
             ExprKind::Sql(r"REPLACE($1, '\')".into())

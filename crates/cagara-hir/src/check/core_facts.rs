@@ -19,9 +19,9 @@ pub type DefId = (usize, usize);
 /// Which checked constructor a `sql` template lowers to.
 ///
 /// Read from the template's **declared** signature, not from its resolved
-/// scheme: `upper : expr ?r string -> expr ?r string` is a scalar template,
-/// `sum : expr ?r a -> expr agg expr ?r a` an aggregate, `rowNumber : winspec ?r a ->
-/// expr win expr ?r a` a window function. The declared form is the only place that
+/// scheme: `upper : expr ?g ?r string -> expr ?g ?r string` is a scalar template,
+/// `sum : expr ?g ?r a -> expr agg expr ?g ?r a` an aggregate, `rowNumber : winspec ?r a ->
+/// expr win expr ?g ?r a` a window function. The declared form is the only place that
 /// distinction survives, because once a template is applied its scheme says
 /// what it *returned*, not which node built it.
 ///
@@ -32,11 +32,11 @@ pub type DefId = (usize, usize);
 /// answers rather than a compile error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplateKind {
-    /// A scalar template: `expr ?r a`.
+    /// A scalar template: `expr ?g ?r a`.
     Scalar,
-    /// An aggregate template: `expr agg expr ?r a`.
+    /// An aggregate template: `expr agg expr ?g ?r a`.
     Agg,
-    /// A window function: `expr win expr ?r a`.
+    /// A window function: `expr win expr ?g ?r a`.
     Win,
 }
 
@@ -99,7 +99,7 @@ impl Resolved {
 ///
 /// The phase is `expr`'s **first** argument now: `expr agg ?r int` is an
 /// aggregate template and `expr win ?r int` is a window. The older nested
-/// spelling (`agg (expr ?r int)`) is accepted here too, because a `.cagara` file
+/// spelling (`agg (expr ?g ?r int)`) is accepted here too, because a `.cagara` file
 /// written before the change should still be read as what it meant rather than
 /// silently becoming a scalar template.
 pub fn declared_template_kind(d: &ast::Def) -> TemplateKind {

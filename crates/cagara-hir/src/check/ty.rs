@@ -17,7 +17,7 @@ pub(crate) enum Ty {
     /// index:
     ///
     /// * `?r` / `?g` — **one** index, shared by every mention. A helper taking
-    ///   `expr ?r date` reads one row, so using it on both sides of a join fails:
+    ///   `expr ?g ?r date` reads one row, so using it on both sides of a join fails:
     ///   the two sides are different rows.
     /// * `??r` / `??g` — **each mention** gets its own. The marker never unifies
     ///   with anything; a use site replaces it with a fresh variable (see
@@ -467,8 +467,8 @@ pub(crate) fn remove_key(k: Ty, r: Ty) -> Ty {
 
 /// The type of a projection/update record argument.
 ///
-/// Surface signatures spell this as `expr ?r (row ?s)` (or
-/// `expr agg expr ?r (row ?s)` for the aggregate stage), but a record literal is
+/// Surface signatures spell this as `expr ?g ?r (row ?s)` (or
+/// `expr agg expr ?g ?r (row ?s)` for the aggregate stage), but a record literal is
 /// not itself a scalar expression. The extra `fields` slot retains the record
 /// of column expressions that the stage constraint consumes, while `output` is
 /// the row of resulting column values exposed by the signature.
@@ -557,7 +557,7 @@ pub(crate) enum Cons {
     /// against is known.
     ///
     /// Deferred for the same reason [`Cons::Lit`] is: a field's type is
-    /// `expr ?r ?a`, and `?r` is pinned by the enclosing stage. Comparing it with
+    /// `expr ?g ?r ?a`, and `?r` is pinned by the enclosing stage. Comparing it with
     /// the annotation immediately would reject `(.a : int)` on a program that is
     /// perfectly well typed.
     Ascribe { inner: Ty, want: Ty },
@@ -786,14 +786,14 @@ pub(crate) fn scheme_view(t: &Ty) -> SchemeView {
             }
         }
         Ty::Var(_) | Ty::Rigid(..) | Ty::Gen(_) | Ty::Empty | Ty::Poly(..) => SchemeView::Open,
-        // `expr ?r a` is the *scalar* `a` together with a phase and a row. A
+        // `expr ?g ?r a` is the *scalar* `a` together with a phase and a row. A
         // consumer asking for the type of an expression wants `a`: the row is
         // what the column is read from and the phase is where it may be used,
         // and both are query-level facts carried elsewhere.
         //
         // Unwrapping here rather than at each call site matters because
         // `use_ty` is one of several readers. Without it, `upper .name` had the
-        // recorded type `expr ?r string` and every reader saw `Unknown`, since
+        // recorded type `expr ?g ?r string` and every reader saw `Unknown`, since
         // `ty_to_scalar` has no `expr` case — the type was present and
         // unreadable, which is worse than absent because it looks recorded.
         Ty::Con("expr", args) if args.len() == 3 => scheme_view(&args[2]),
@@ -803,13 +803,13 @@ pub(crate) fn scheme_view(t: &Ty) -> SchemeView {
 
 /// The phase a scheme's result sits in, and the scalar inside it.
 ///
-/// `sum : expr ?r int -> expr agg expr ?r (maybe int)` returns an *aggregate*
+/// `sum : expr ?g ?r int -> expr agg expr ?g ?r (maybe int)` returns an *aggregate*
 /// expression, so a call to it is `CheckedExpr::agg_template`, not a scalar
 /// template.
 ///
 /// The phase is the **first argument of the `expr` constructor**, not an outer
 /// head: the checker writes `expr(con("agg"), r, a)`, which prints as
-/// `expr agg expr ?r a`. The match on `args[0]` below is therefore against
+/// `expr agg expr ?g ?r a`. The match on `args[0]` below is therefore against
 /// `Con("agg", [])` — the *phase value*, zero arguments — and not against an
 /// expression wrapped in an aggregate, which is the form that no longer exists
 /// (see `docs/research/TYPE-SYSTEM-SPEC.md` §2.2).
@@ -847,12 +847,12 @@ pub(crate) fn scheme_result_expr(t: &Ty) -> Option<(Phase, ScalarType)> {
     }
 }
 
-/// A definition's result type, with the arguments stripped and any `expr ?r a`
+/// A definition's result type, with the arguments stripped and any `expr ?g ?r a`
 /// wrapper unwrapped to `a`.
 ///
 /// A call site needs the type the callee *returns*, and a definition's scheme
 /// is where that is declared: `_>_` is
-/// `expr ?r a -> expr ?r a -> expr ?r bool`, and the call's type is the `bool`
+/// `expr ?g ?r a -> expr ?g ?r a -> expr ?g ?r bool`, and the call's type is the `bool`
 /// inside the final `expr`.
 ///
 /// `None` when the scheme's result is not a scalar (a query, a function
@@ -1232,9 +1232,9 @@ pub(crate) struct Checker<'w> {
     /// every type, and `f = x => x + 1` is rejected because `a` is a string
     /// there too. A *parameter's* annotation makes no such promise — it says
     /// what this argument is — so its names are ordinary unification
-    /// variables, and `(p : expr ?r bool) => ...` lets the row of the argument
+    /// variables, and `(p : expr ?g ?r bool) => ...` lets the row of the argument
     /// fill in `r` instead of demanding a universal row. Without this, the most
-    /// useful annotation in this language (`expr ?r a`) could not be used
+    /// useful annotation in this language (`expr ?g ?r a`) could not be used
     /// anywhere a column is read: `r` would clash with the row of that column.
     pub(crate) par_ann: bool,
 }

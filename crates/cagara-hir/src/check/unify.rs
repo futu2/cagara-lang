@@ -645,10 +645,10 @@ impl<'w> Checker<'w> {
                 let (a1, r1, a2, r2) = (a1.clone(), r1.clone(), a2.clone(), r2.clone());
                 // A stage handed the query where it wanted its own argument.
                 //
-                // `u & where` is `_&_ u where`, so `where : expr ?r bool -> query ?r ->
+                // `u & where` is `_&_ u where`, so `where : expr ?g ?r bool -> query ?r ->
                 // query ?r` is unified against `query {…} -> b` — measured, those are the
                 // two types this arm receives. Unifying the parameters then fails between
-                // `expr ?r bool` and `query {…}`, which is reported one level up as
+                // `expr ?g ?r bool` and `query {…}`, which is reported one level up as
                 // `expected query {…}, found expr ?a b`: a shape the reader never wrote,
                 // and one that never says the stage is short of an argument.
                 //
@@ -725,7 +725,7 @@ impl<'w> Checker<'w> {
                 Ty::Con("agg", _) => ("an aggregate", "& agg { n = count }"),
                 _ => ("a record of fields", "& select { x = .id }"),
             },
-            // `expr ?r a` with the value type still open or known: `where`'s predicate and
+            // `expr ?g ?r a` with the value type still open or known: `where`'s predicate and
             // `limit`/`offset`'s count, which are the two that are not records.
             Ty::Con("expr", ea) if ea.len() == 3 => match self.resolve(&ea[2]) {
                 Ty::Con("bool", _) => ("a predicate", "& where (.id > 1)"),

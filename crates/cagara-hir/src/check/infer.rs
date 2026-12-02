@@ -525,8 +525,8 @@ impl<'w> Checker<'w> {
             // and describes the primitive's behavior.
             return match ann {
                 Some(t) => {
-                    // A **projection** primitive exposes `expr ?r (row ?s)` (or,
-                    // for the aggregate stage, `expr agg expr ?r (row ?s)`) at the
+                    // A **projection** primitive exposes `expr ?g ?r (row ?s)` (or,
+                    // for the aggregate stage, `expr agg expr ?g ?r (row ?s)`) at the
                     // surface, while its internal type carries the row of field
                     // expressions separately so the constraint solver can
                     // validate and lower the stage. Every other primitive's
@@ -834,7 +834,7 @@ impl<'w> Checker<'w> {
     /// declaration as "`??a` cannot unify".
     ///
     /// `row_pos` is threaded rather than looked up because the same *syntax*
-    /// (`?r`) names a row in one slot and a value in another: `expr ?r ?a` has one
+    /// (`?r`) names a row in one slot and a value in another: `expr ?g ?r ?a` has one
     /// of each, and `conv` cannot tell them apart from the text.
     fn conv_in(
         &mut self,
@@ -869,7 +869,7 @@ impl<'w> Checker<'w> {
                     }
                     // Same name in one annotation means the same variable; the
                     // `??` prefix keeps it in a separate namespace from `?r`, so
-                    // `expr ??r ?a -> expr ?r ?a` names two different things.
+                    // `expr ??r ?a -> expr ?g ?r ?a` names two different things.
                     let key = format!("??{head}");
                     if let Some(t) = names.get(&key) {
                         return Ok(t.clone());
@@ -890,7 +890,7 @@ impl<'w> Checker<'w> {
                 }
                 let Some(&(name, arity)) = CONS.iter().find(|(n, _)| *n == head.as_str()) else {
                     // `row ?s` marks a *record of columns* in expression
-                    // position, as in `select : expr ?r (row ?s) -> ...`. It is a
+                    // position, as in `select : expr ?g ?r (row ?s) -> ...`. It is a
                     // one-argument wrapper whose argument is a Row, and it is
                     // erased on conversion — `row ?s` becomes the row `s`, so the
                     // same variable can also appear in `query ?s`. It is handled
@@ -973,9 +973,9 @@ impl<'w> Checker<'w> {
                         // `expr <phase> <row> <value>` — three explicit arguments.
                         //
                         // The phase used to be **implicit**: a signature wrote
-                        // `expr ?r a` and the phase was recovered from the
-                        // signature's shape, with `expr agg expr ?r a` /
-                        // `expr win expr ?r a` as the way to say "the aggregate
+                        // `expr ?g ?r a` and the phase was recovered from the
+                        // signature's shape, with `expr agg expr ?g ?r a` /
+                        // `expr win expr ?g ?r a` as the way to say "the aggregate
                         // phase". That gave one type two spellings, and the
                         // nested one was the redundant one — the internal
                         // representation was always
@@ -994,7 +994,7 @@ impl<'w> Checker<'w> {
                         }
                         let g = self.conv_with_kind(&args[0], phase, names, Kind::Phase)?;
                         let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
-                        // `expr ?r (row ?s)` is the public spelling for a
+                        // `expr ?g ?r (row ?s)` is the public spelling for a
                         // record of column expressions used by select/update.
                         // The aggregate stage wraps this expression in
                         // `agg`, handled below. Keep the field-expression row
@@ -1111,7 +1111,7 @@ impl<'w> Checker<'w> {
                     }
                     // `agg` and `win` are **phases**, not type constructors: they
                     // appear only as `expr`'s first argument. The nested form
-                    // `expr agg expr ?r a` is gone — it was a second spelling for
+                    // `expr agg expr ?g ?r a` is gone — it was a second spelling for
                     // `expr agg r a`.
                     "agg" | "win" => Ok(con(name)),
                     _ => {
@@ -1704,7 +1704,7 @@ impl<'w> Checker<'w> {
                 // why the SQL of `(1 : int)` is `1`. The erasure is legitimate only
                 // when the expression reads no row — the condition `coerce`'s
                 // (Drop) arm applies (`EFFECT-SYSTEM.md` §5.3). Ascribing to
-                // `expr ?r t` erases nothing, so `(.a : int)` inside a `select` is
+                // `expr ?g ?r t` erases nothing, so `(.a : int)` inside a `select` is
                 // unaffected: there the row comes from the stage and the result
                 // keeps the `expr` shape.
                 //
@@ -1776,7 +1776,7 @@ impl<'w> Checker<'w> {
     ) -> R<Ty> {
         match &e.kind {
             // A record literal is the surface argument of a `row`-typed
-            // position: `expr ?r (row ?s)`, `expr agg expr ?r (row ?s)`, a `winspec`.
+            // position: `expr ?g ?r (row ?s)`, `expr agg expr ?g ?r (row ?s)`, a `winspec`.
             // Its fields are named, so the expected row supplies each field's
             // type rather than each field being unified against a fresh
             // variable.
@@ -2147,7 +2147,7 @@ impl<'w> Checker<'w> {
                 None => return,
             }
         }
-        // The result is `expr ?r (decimal p s)` — or `expr ?r (maybe (decimal p s))`
+        // The result is `expr ?g ?r (decimal p s)` — or `expr ?g ?r (maybe (decimal p s))`
         // for `tryDecimal`, and a *function* when the cast is partially applied
         // (`lift (toDecimal 10 2) .d`): the parameters are inside the wrappers,
         // and behind however many arrows one argument left.
@@ -2406,7 +2406,7 @@ impl<'w> Checker<'w> {
         // Record the **application's own** type after solving, not before.
         //
         // `ft` is only partly determined mid-loop: for `.age + 1` the type is
-        // `expr ?r a` with `a` still an unsolved variable, and it becomes `int`
+        // `expr ?g ?r a` with `a` still an unsolved variable, and it becomes `int`
         // only once `solve` has run the constraints the earlier arguments
         // queued. Recording the pre-solve form put a variable in the map, which
         // a reader sees as `Unknown` — a type that looks recorded and is not
@@ -2613,7 +2613,7 @@ impl<'w> Checker<'w> {
     /// `case { cond => value; ... }`.
     ///
     /// One shared result type and one row, exactly like `ifThenElse`, whose
-    /// type is `expr ?r bool -> expr ?r a -> expr ?r a -> expr ?r a`: every
+    /// type is `expr ?g ?r bool -> expr ?g ?r a -> expr ?g ?r a -> expr ?g ?r a`: every
     /// condition is a boolean expression over the same row, every value is an
     /// expression over that row, and all the values have one type. The phase
     /// is left free, because an expression type carries its own phase — a case
@@ -2659,7 +2659,7 @@ impl<'w> Checker<'w> {
         }
         // The phase is a plain unconstrained variable, *not*
         // `fresh_col_phase()`: a `case` is phase-polymorphic like
-        // `ifThenElse`, whose signature declares `expr ?r a -> expr ?r a` with
+        // `ifThenElse`, whose signature declares `expr ?g ?r a -> expr ?g ?r a` with
         // `r` free. `fresh_col_phase` marks the variable row-or-win, and `bind`
         // refuses to let such a variable become `agg` — which is the rule that
         // keeps a bare column out of an aggregate. Using it here made every
@@ -2865,11 +2865,11 @@ impl<'w> Checker<'w> {
     /// (D) `record_expr` slot coordination. Must run first.
     fn coerce_record_slot(&mut self, a: &Ty, e: &Ty) -> Result<Option<()>, Fail> {
         match (a, e) {
-            // A `record_expr` slot is the surface argument of `expr ?r (row ?s)`.
+            // A `record_expr` slot is the surface argument of `expr ?g ?r (row ?s)`.
             (Ty::Row(..) | Ty::Empty, Ty::Con("record_expr", ea)) if ea.len() == 4 => {
                 self.unify(&ea[2], a).map(|_| Some(()))
             }
-            // The other direction: a signature declares `expr ?r (row ?s)` and the
+            // The other direction: a signature declares `expr ?g ?r (row ?s)` and the
             // argument is a record literal. Its fourth slot is the row the
             // record produces, which is what `s` names — for a `select` that is
             // also computed by the stage constraint, and for a join's `take` it
@@ -3164,7 +3164,7 @@ impl<'w> Checker<'w> {
 
     /// The nullable advice for a failed overload, if one applies.
     ///
-    /// The `maybe` is *inside* a row expression (`expr ?r (maybe int)`), so the
+    /// The `maybe` is *inside* a row expression (`expr ?g ?r (maybe int)`), so the
     /// comparison is between the candidates' value slots. The sentence names the
     /// *argument's* type rather than a candidate's parameter: the parameter is
     /// written with the signature's variables (`decimal a b`), and what the reader
@@ -3222,7 +3222,7 @@ impl<'w> Checker<'w> {
     /// this use.
     /// Is `over` being given a function that is already a window?
     ///
-    /// `over : winspec ?r -> expr agg expr ?r a -> expr win expr ?r a` turns an *aggregate* into a
+    /// `over : winspec ?r -> expr agg expr ?g ?r a -> expr win expr ?g ?r a` turns an *aggregate* into a
     /// window. `rowNumber` and its relatives are already `winspec ?r -> win (…)`, so
     /// `over { … } (rowNumber)` cannot type-check — and the reader who wrote it most
     /// likely wanted `rowNumber { … }`, which is the same spec without the wrapper.
@@ -3254,7 +3254,7 @@ impl<'w> Checker<'w> {
         let Ty::Fun(first, rest) = self.resolve(&ty) else {
             return None;
         };
-        // The result is `expr ?r (win …)` — `win` is the *phase* argument of `expr`, not a
+        // The result is `expr ?g ?r (win …)` — `win` is the *phase* argument of `expr`, not a
         // type of its own — so the second half is checked through it. Measured: the
         // resolved shape is `Con("winspec", [Gen(0)]) -> Con("expr", [Con("win", []), …])`.
         let phase = match self.resolve(&rest) {
@@ -3360,7 +3360,7 @@ impl<'w> Checker<'w> {
             _ => return None,
         };
         // Is the left operand something a number cannot be? A stage is a function;
-        // `sum` is an `expr ?r a -> expr agg expr ?r a`, and `sum - 1` is the same slip in
+        // `sum` is an `expr ?g ?r a -> expr agg expr ?g ?r a`, and `sum - 1` is the same slip in
         // a field. A plain number or column is neither, and is left alone — which is
         // why the name's *type* is looked up rather than its spelling.
         let binding = self.env.scope.get(callee).cloned()?;
@@ -3372,7 +3372,7 @@ impl<'w> Checker<'w> {
         let resolved = self.resolve(&ty);
         let not_a_number = match &resolved {
             // A stage: `limit`, `where`, `order` — and `sum`, whose result is an
-            // `expr agg expr ?r a`.
+            // `expr agg expr ?g ?r a`.
             Ty::Fun(..) => true,
             other => {
                 let shown = self.show(other);
@@ -3487,7 +3487,7 @@ impl<'w> Checker<'w> {
         match p {
             Table => fun(s.clone(), fun(s, query(self.fresh_row()))),
             Unnest => {
-                // `expr ?r (list a) -> query ?r -> query (merge ?r { value = a })`:
+                // `expr ?g ?r (list a) -> query ?r -> query (merge ?r { value = a })`:
                 // the element joins the input row under `value`.
                 let (r, a) = (self.fresh_row(), self.fresh());
                 let xs = expr(con("col"), r.clone(), list(a.clone()));
@@ -3716,13 +3716,13 @@ impl<'w> Checker<'w> {
             Filtered | DistinctAgg | Over => {
                 // `filtered p a`, `distinctAgg a`, `over spec a`: the aggregate
                 // keeps its own result type, so the signature says what it
-                // says and the arena rewrites the SQL. `expr agg expr ?r a` is the
+                // says and the arena rewrites the SQL. `expr agg expr ?g ?r a` is the
                 // type of an aggregate whose argument is one row expression —
                 // every aggregate here is one.
                 let (r, a) = (self.fresh_row(), self.fresh());
                 // One representation for an aggregate expression: the phase is
                 // `expr`'s first slot, never an outer head. `conv` already builds
-                // it that way for a signature written `expr agg expr ?r ?a`, so
+                // it that way for a signature written `expr agg expr ?g ?r ?a`, so
                 // building `Ty::Con("agg", [..])` here made one thing two types
                 // depending on whether a user or this function wrote it, and
                 // every reader downstream had to handle both.
@@ -3951,7 +3951,7 @@ impl<'w> Checker<'w> {
         // While the *result* is still unknown, which form is wanted depends on
         // the context: `just "x"` is the value form in `v : maybe string = …`
         // and the row form inside `(.email == just "x")`, where the comparison
-        // expects `expr ?r (maybe string)`. Waiting lets the context decide; a
+        // expects `expr ?g ?r (maybe string)`. Waiting lets the context decide; a
         // definition that never pins the result is finalized by `prefer`.
         if self.result_is_open(target) && self.results_disagree(*module, &fits) {
             return Ok(false);
@@ -4346,7 +4346,7 @@ impl<'w> Checker<'w> {
 
     /// `(e : ty)` holds once `e`'s row is known.
     ///
-    /// Waiting is the whole point: `(.a : int)` is `expr ?r ?a` against `int`, and
+    /// Waiting is the whole point: `(.a : int)` is `expr ?g ?r ?a` against `int`, and
     /// `?r` is pinned by the stage the ascription sits in. A row that is still open
     /// means the enclosing stage has not been resolved yet, so this is retried
     /// rather than reported.

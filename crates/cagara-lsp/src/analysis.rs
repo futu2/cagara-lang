@@ -852,9 +852,9 @@ enum Atom {
 
 /// Hover for a column reference (`.age`, `.<id`) or a literal under the cursor.
 ///
-/// A column is spelled as the expression type it has — `expr ?r string`, or
+/// A column is spelled as the expression type it has — `expr ?g ?r string`, or
 /// `expr (join r s) int` for a side-qualified one — because a column is not a
-/// bare value: it is row-phase, it is what every `expr ?r a` parameter accepts,
+/// bare value: it is row-phase, it is what every `expr ?g ?r a` parameter accepts,
 /// and the bare value type hides both. `r` is the input row of the enclosing
 /// stage, the same name a signature gives it; printing the concrete row instead
 /// would repeat the whole table for every column and put the column first,
@@ -862,7 +862,7 @@ enum Atom {
 ///
 /// A literal keeps the type it was lifted to (`18` against a `float` column is
 /// `float`) and is not wrapped: a literal may be a *label* rather than an
-/// expression (`limit 2`, `prefix "u_"`), where `expr ?r …` would be wrong.
+/// expression (`limit 2`, `prefix "u_"`), where `expr ?g ?r …` would be wrong.
 ///
 /// A column also carries its own documentation, when [`column_doc`] can follow
 /// the row back to the declaration that named it: the type says what the column
@@ -998,7 +998,7 @@ fn row_of(side: Side) -> &'static str {
 }
 
 /// `expr`'s value argument, parenthesised when it is compound — the same
-/// parenthesisation the checker's printer applies, so `expr ?r (maybe float)`
+/// parenthesisation the checker's printer applies, so `expr ?g ?r (maybe float)`
 /// parses as the type it means.
 fn value_arg(ty: &str) -> String {
     if ty.contains(' ') {
@@ -2508,7 +2508,7 @@ mod tests {
         assert_eq!(column_hover(&ws, "where (.a >", 9), "");
         // The type is still there, which is what the hover is for.
         let h = hover(&ws, at_in(COLUMNS, "where (.a >", 9)).unwrap();
-        assert!(h.contains(".a : expr ?r int"), "{h}");
+        assert!(h.contains(".a : expr ?g ?r int"), "{h}");
     }
 
     /// A column that `prefix` renamed is no longer the declared one: the doc
@@ -2539,7 +2539,7 @@ mod tests {
             "{h}"
         );
         assert!(
-            general.contains("select : expr ?r (row ?s) -> query ?r -> query ?s"),
+            general.contains("select : expr ?g ?r (row ?s) -> query ?r -> query ?s"),
             "{h}"
         );
         // A monomorphic use shows its type once.
@@ -2567,12 +2567,12 @@ mod tests {
         // `.score` as the expression type it has: a column is row-phase, so it
         // is `expr ?g ?r float`, not the bare value type.
         let h = at("where (.score", 8);
-        assert!(h.contains(".score : expr ?r float"), "{h}");
+        assert!(h.contains(".score : expr ?g ?r float"), "{h}");
         // `18` lifted to the column's type.
         let h = at(">= 18", 3);
         assert!(h.contains("18 : float"), "{h}");
         let h = at("&& .name", 3);
-        assert!(h.contains(".name : expr ?r string"), "{h}");
+        assert!(h.contains(".name : expr ?g ?r string"), "{h}");
         let h = at("== \"a\"", 3);
         assert!(h.contains("\"a\" : string"), "{h}");
         // A literal in a record keeps its own type.
@@ -2592,7 +2592,7 @@ mod tests {
     /// which is not the row's order.
     ///
     /// A literal is *not* wrapped: it may be a label rather than an expression
-    /// (`limit 2`, `prefix "u_"`), where `expr ?r …` would be wrong.
+    /// (`limit 2`, `prefix "u_"`), where `expr ?g ?r …` would be wrong.
     #[test]
     fn a_column_hovers_as_an_expression_over_the_row() {
         let src = "users : query { id = int, name = string, score = maybe float } = table \"p\" \"users\"\n\
@@ -2611,12 +2611,12 @@ mod tests {
                 .to_string()
         };
 
-        assert_eq!(at("upper .name", 8), ".name : expr ?r string");
+        assert_eq!(at("upper .name", 8), ".name : expr ?g ?r string");
         // A compound value type is parenthesised, as the printer spells it, so
         // the hover parses as the type it means.
         assert_eq!(
             at("coalesce 0.0 .score", 15),
-            ".score : expr ?r (maybe float)"
+            ".score : expr ?g ?r (maybe float)"
         );
         // A side-qualified column is an expression over the joined row.
         assert_eq!(at(".<id + 1", 2), ".<id : expr (join ?r ?s) int");
@@ -2665,7 +2665,7 @@ mod tests {
         assert_eq!(d.len(), 1, "{d:?}");
         // The value half is an expression over the row, so its column hovers.
         let h = hover(&ws, at_in(src, "=> .score", 4)).unwrap_or_default();
-        assert!(h.contains(".score : expr ?r float"), "{h}");
+        assert!(h.contains(".score : expr ?g ?r float"), "{h}");
         // Both halves are recorded as references to what they name.
         let rs = references(&ws, at_in(src, "adult =>", 2), false);
         assert!(!rs.is_empty(), "the condition is a use of `adult`");
@@ -2732,7 +2732,7 @@ mod tests {
     #[test]
     fn an_annotated_parameter_is_a_name_in_scope() {
         let src = "users : query { id = int, name = string } = table \"p\" \"users\"\n\
-                   twice = (x : expr ?r int) => x + x\n\
+                   twice = (x : expr ?g ?r int) => x + x\n\
                    q = users & select { n = twice .id }\n";
         let mut ws = Workspace::open_with(Path::new("/nonexistent/main.cagara"), src.to_string());
         // A use jumps to the name inside the parentheses, not to the `(`.

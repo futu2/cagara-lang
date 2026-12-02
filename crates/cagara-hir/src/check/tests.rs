@@ -252,7 +252,7 @@ fn a_decimal_cast_names_its_parameters() {
 /// `sum`/`avg`/`min`/`max` had a `maybe` overload and `countOf`/`countDistinct` did
 /// not, which is backwards: `COUNT(x)` is the aggregate whose *whole point* is that
 /// it skips NULLs, and a nullable column is exactly where you count non-null values.
-/// The signature said `expr ?r a`, and a bare type variable in a signature is non-null.
+/// The signature said `expr ?g ?r a`, and a bare type variable in a signature is non-null.
 #[test]
 fn every_null_skipping_aggregate_takes_a_maybe() {
     let prelude = "m : query { v = maybe int } = table \"s\" \"m\"\n";
@@ -529,7 +529,7 @@ fn query_output_rows() {
 
 /// A window function wrapped in `over` says so, instead of reporting the overload.
 ///
-/// `over : winspec ?r -> expr agg expr ?r a -> expr win expr ?r a` turns an *aggregate* into a
+/// `over : winspec ?r -> expr agg expr ?g ?r a -> expr win expr ?g ?r a` turns an *aggregate* into a
 /// window. `rowNumber` and its relatives are already `winspec ?r -> win (…)`, so
 /// `over spec (rowNumber)` cannot type-check — and the mismatch that surfaced said
 /// `expected agg (…), found winspec ?a -> expr win expr ?a int`, which is true but never
@@ -1112,7 +1112,7 @@ fn case_rejects_mismatched_arms() {
 /// Cagara decline to define which one it would pick.
 ///
 /// `case` gets this from the ordinary machinery — the condition is compared
-/// against `expr ?r bool` like any other argument, and a `maybe` is refused
+/// against `expr ?g ?r bool` like any other argument, and a `maybe` is refused
 /// there. The message is the one `where` gives, which is the point: there is
 /// one rule and one way of stating it, not a rule per conditional form.
 #[test]
@@ -1275,7 +1275,7 @@ fn a_parameter_annotation_meets_the_expected_type() {
 }
 
 /// An annotation's type variables relate the rows it mentions: `r` in
-/// `expr ?r bool` is one unknown throughout the annotation, so the parameter
+/// `expr ?g ?r bool` is one unknown throughout the annotation, so the parameter
 /// and the result are over the same row. They are *not* the rigid universals
 /// a signature's variables are — the row is whatever the argument turns out
 /// to be — which is why `where (p && .active)` type-checks.
@@ -3837,7 +3837,7 @@ mod bidirectional {
     /// the parameter on its own.
     #[test]
     fn a_lambda_parameter_comes_from_the_expected_type() {
-        // The inline lambda is checked against `expr ?r string -> expr ?r string`
+        // The inline lambda is checked against `expr ?g ?r string -> expr ?g ?r string`
         // from `>>>`'s signature, so `.name` is known to be a string column and
         // the whole expression is a string — not an unsolved variable.
         assert_eq!(
@@ -3859,7 +3859,7 @@ mod bidirectional {
     /// than against the whole record.
     #[test]
     fn a_record_field_is_checked_against_the_expected_row() {
-        // `ifThenElse` takes `expr ?r a` in both branches, so both are checked
+        // `ifThenElse` takes `expr ?g ?r a` in both branches, so both are checked
         // at one type. A mismatched branch is a type error, not an unsolved
         // variable that later becomes one.
         assert_eq!(
@@ -3900,7 +3900,7 @@ mod bidirectional {
 
     /// A list literal's element type comes from the expected `list t`.
     ///
-    /// `inList : list a -> expr ?r a -> expr ?r bool`, so once the second
+    /// `inList : list a -> expr ?g ?r a -> expr ?g ?r bool`, so once the second
     /// argument fixes `a` the first is checked against a *known* `list a`.
     /// Checking the list downwards is what lets the literal be typed by that
     /// element type rather than by a fresh variable the second argument later
@@ -4378,7 +4378,7 @@ fn an_application_records_its_own_type() {
     // The walk collects every application, including the outer pipeline
     // (`users & select {…}`), whose type is a `query` and therefore not a
     // scalar. What must have a recorded type is the *inside* one — the
-    // `upper .name` whose type is `expr ?r string`. Asserting on any
+    // `upper .name` whose type is `expr ?g ?r string`. Asserting on any
     // application at all would pass for the wrong reason.
     let scalars: Vec<(u32, crate::core::ScalarType)> = apps
         .iter()
@@ -4623,7 +4623,7 @@ fn unannotated_recursion_is_rejected() {
 
 /// The time constants are **values**, so a date can name one without a row.
 ///
-/// `currentDate : date` (not `expr ?r date`) is what makes
+/// `currentDate : date` (not `expr ?g ?r date`) is what makes
 /// `start : date = currentDate` a definition, and a value still works
 /// everywhere an expression is expected — `addDays 1 currentDate` and
 /// `(.d >= start)` both take it. `nothing` stays row-indexed: it is a column
@@ -4755,7 +4755,7 @@ fn an_aggregate_cannot_be_a_sort_key_even_when_wrapped() {
 
 /// An expression that reads no row is a value.
 ///
-/// The date family returns row expressions — `year : expr ?r int` — because the
+/// The date family returns row expressions — `year : expr ?g ?r int` — because the
 /// same call reads a column (`year .d`) and a constant (`year currentDate`).
 /// One signature covers both: a column reference puts the column into the
 /// expression's row, and a call built from constants leaves that row ?a
@@ -5035,7 +5035,7 @@ fn the_row_sigils_are_distinct_and_round_trip() {
 
 /// `ifThenElse` accepts nullable branches, exactly as `case` does.
 ///
-/// Its signature says `expr ?r ?a -> expr ?r ?a -> expr ?r ?a`, and `?a` there is a
+/// Its signature says `expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a`, and `?a` there is a
 /// **value** type, which is never `maybe` — so `ifThenElse p (just x) nothing` was
 /// rejected while the same program written as
 /// `case { p => just x; true => nothing }` was accepted. `case` has no such limit:

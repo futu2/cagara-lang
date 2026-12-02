@@ -298,7 +298,7 @@ kind_table! {
         /// by those classes and the fixed operator table.
         Ident #[regex(r"[\p{XID_Start}_][\p{XID_Continue}]*")] #[regex(r"_[^a-zA-Z0-9_\s]+_")],
 
-        /// A type variable: `?` then a name, as in `expr ?r int -> expr ?r int`.
+        /// A type variable: `?` then a name, as in `expr ?g ?r int -> expr ?g ?r int`.
         ///
         /// One token, so the parser never has to decide between this and the `?`
         /// join operator: in type position only this can appear, and in
@@ -356,7 +356,7 @@ kind_table! {
         /// A definition: `name = body` or `name : ty = body`.
         Definition,
         TypeAnn,
-        /// `name arg arg` in a type (`query ?r`, `expr ?r bool`, `int`)
+        /// `name arg arg` in a type (`query ?r`, `expr ?g ?r bool`, `int`)
         TyApp,
         /// `{ a = int, b = string | ?r }`
         TyRecord,

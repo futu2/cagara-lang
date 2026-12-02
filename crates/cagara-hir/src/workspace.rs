@@ -1383,9 +1383,9 @@ fn line_of(text: &str, offset: usize) -> usize {
 
 /// Two signatures that are the same up to the names of their type variables.
 ///
-/// This is the *duplicate* case, not every overlap. `sum : expr ?r int -> …`
-/// next to `sum : expr ?r float -> …` is two different types; `asc : expr ?r a ->
-/// sortkey ?r` next to `asc : expr ?r (maybe a) -> sortkey ?r` differs by a
+/// This is the *duplicate* case, not every overlap. `sum : expr ?g ?r int -> …`
+/// next to `sum : expr ?g ?r float -> …` is two different types; `asc : expr ?g ?r a ->
+/// sortkey ?r` next to `asc : expr ?g ?r (maybe a) -> sortkey ?r` differs by a
 /// constructor. Both are intended. Two definitions whose signatures normalize
 /// to the same string are not: the second can never be chosen, because every
 /// use that fits it fits the first, so the only thing it adds is a call site

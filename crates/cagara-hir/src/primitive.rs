@@ -143,7 +143,7 @@ impl Prim {
     /// Does this primitive's signature differ from its internal type?
     ///
     /// A projection takes a `row` of field expressions, which the checker
-    /// carries separately from the surface `expr ?r (row ?s)` so the constraint
+    /// carries separately from the surface `expr ?g ?r (row ?s)` so the constraint
     /// solver can validate and lower the stage. Its signature therefore
     /// *describes* the internal type rather than being it, and the checker has
     /// to reconcile the two. Every other primitive's signature is its type.

@@ -1,9 +1,9 @@
 //! Type checker: Hindley–Milner inference with extensible (Rémy-style) rows,
 //! run over the source AST.
 //!
-//! - Surface types: `expr ?r a` (row expression), `expr agg expr ?r a` and
-//!   `expr win expr ?r a`. Internally one `expr` constructor carries a phase slot
-//!   (`row`, `agg`, `win`, or a variable), so `expr agg expr ?r a` is `expr` at
+//! - Surface types: `expr ?g ?r a` (row expression), `expr agg expr ?g ?r a` and
+//!   `expr win expr ?g ?r a`. Internally one `expr` constructor carries a phase slot
+//!   (`row`, `agg`, `win`, or a variable), so `expr agg expr ?g ?r a` is `expr` at
 //!   phase `agg`. A plain `expr` in a signature is phase-polymorphic, shared
 //!   across the signature (so `_+_` also works on aggregates and windows),
 //!   except when the result is `agg`/`win`: then its `expr` arguments must be
@@ -33,8 +33,8 @@
 //!   their own type before overloads are forced.
 //!
 //! - Nullability is explicit: `maybe a` is a type, and type variables in
-//!   signatures stand for non-null types, so `expr ?r a` and
-//!   `expr ?r (maybe a)` are disjoint. Operators and aggregate/window inputs
+//!   signatures stand for non-null types, so `expr ?g ?r a` and
+//!   `expr ?g ?r (maybe a)` are disjoint. Operators and aggregate/window inputs
 //!   need non-null arguments (`coalesce` handles nulls); outer
 //!   joins make the far side's columns `maybe`; aggregate/window results may
 //!   still return `maybe`.
@@ -438,7 +438,7 @@ impl TypeCheck {
     }
 
     /// The scalar type a definition *returns*, with arguments stripped and any
-    /// `expr ?r a` unwrapped to `a`.
+    /// `expr ?g ?r a` unwrapped to `a`.
     ///
     /// This is what a call site needs: a definition's scheme is where its
     /// result is declared.

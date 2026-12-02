@@ -5,7 +5,7 @@
 //! around them, and the definition document makes many claims in prose that are
 //! just as checkable:
 //!
-//! > `(1 : expr {} int)` cannot be used as an `int`, while `(x : expr ?r int)` can.
+//! > `(1 : expr {} int)` cannot be used as an `int`, while `(x : expr ?g ?r int)` can.
 //!
 //! A block is run as a program; a claim is run as an *experiment* — this source must
 //! be accepted (or refused), and this message must contain that phrase. Both halves

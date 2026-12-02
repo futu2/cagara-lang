@@ -853,7 +853,7 @@ enum Atom {
 /// Hover for a column reference (`.age`, `.<id`) or a literal under the cursor.
 ///
 /// A column is spelled as the expression type it has — `expr ?g ?r string`, or
-/// `expr (join r s) int` for a side-qualified one — because a column is not a
+/// `expr ?g (join r s) int` for a side-qualified one — because a column is not a
 /// bare value: it is row-phase, it is what every `expr ?g ?r a` parameter accepts,
 /// and the bare value type hides both. `r` is the input row of the enclosing
 /// stage, the same name a signature gives it; printing the concrete row instead
@@ -2348,12 +2348,12 @@ mod tests {
         let ws = ws();
         // `adult` in `where adult` (line 2, column 18).
         let h = hover(&ws, at("where adult", 7)).unwrap();
-        assert!(h.contains("adult : expr { age = ?a | ?b } bool"), "{h}");
+        assert!(h.contains("adult : expr ?a { age = ?b | ?c } bool"), "{h}");
         // `sum` is an overload set in the prelude.
         let h = one_line(hover(&ws, at("sum .age", 1)).unwrap());
         let (here, general) = h.split_once("defined as").unwrap();
         assert!(
-            here.contains("sum : expr { age = int, id = int, name = string } int -> "),
+            here.contains("sum : expr col { age = int, id = int, name = string } int -> "),
             "{h}"
         );
         // Every signature of the set is listed: the numeric pair, the nullable
@@ -2361,7 +2361,7 @@ mod tests {
         // and the decimal pair, whose width is stated as the portable 38.
         assert_eq!(general.matches("sum : ").count(), 6, "{h}");
         assert!(general.contains("(decimal 38 ?s)"), "{h}");
-        assert!(general.contains("(maybe int) -> agg"), "{h}");
+        assert!(general.contains("(maybe int)"), "{h}");
         // Operators hover at their symbol, under their definition name.
         let h = hover(&ws, at("x + x", 2)).unwrap();
         assert!(h.contains("_+_ : "), "{h}");
@@ -2534,12 +2534,12 @@ mod tests {
         let (here, general) = h.split_once("defined as").unwrap();
         assert!(
             here.contains(
-                "select : expr { id = int, name = string } (row { n = string }) -> query { id = int, name = string } -> query { n = string }"
+                "select : expr col { id = int, name = string } (row { n = string }) -> query { id = int, name = string } -> query { n = string }"
             ),
             "{h}"
         );
         assert!(
-            general.contains("select : expr ?g ?r (row ?s) -> query ?r -> query ?s"),
+            general.contains("select : expr col ?r (row ?s) -> query ?r -> query ?s"),
             "{h}"
         );
         // A monomorphic use shows its type once.
@@ -2619,7 +2619,7 @@ mod tests {
             ".score : expr ?g ?r (maybe float)"
         );
         // A side-qualified column is an expression over the joined row.
-        assert_eq!(at(".<id + 1", 2), ".<id : expr (join ?r ?s) int");
+        assert_eq!(at(".<id + 1", 2), ".<id : expr ?g (join ?r ?s) int");
         // A literal stays the type it was lifted to, and so does a label: the
         // `2` here is `limit`'s count, not an expression over the row.
         assert_eq!(at("limit 2", 6), "2 : int");
@@ -2745,9 +2745,9 @@ mod tests {
                 .iter()
                 .map(|(r, _)| *r)
                 .collect::<Vec<_>>(),
-            // `expr ?g ?r int` is one character longer than the old `expr ?g r int`,
-            // so the two uses after the annotation sit one column further on.
-            vec![range(1, 9, 10), range(1, 29, 30), range(1, 33, 34)]
+            // The annotation is `expr ?g ?r int`, three characters longer than the
+            // two-argument `expr ?r int`, so the two uses after it sit further on.
+            vec![range(1, 9, 10), range(1, 32, 33), range(1, 36, 37)]
         );
         // Hovering a use shows the type the annotation gave it.
         let h = one_line(hover(&ws, at_in(src, "x + x", 0)).unwrap());

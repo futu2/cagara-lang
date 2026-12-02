@@ -1314,7 +1314,9 @@ fn signatures_are_checked() {
         "a : expr agg ?r (row ?s) -> query ?r -> query ?s = agg\n",
         "a",
     );
-    assert!(err("bad : agg (int) = count\n", "bad").contains("wraps an expression type"));
+    // `agg` and `win` are phases now: they take no arguments, and an expression
+    // is written `expr agg <row> <value>`.
+    assert!(err("bad : agg (int) = count\n", "bad").contains("takes 0 type argument"));
 }
 
 #[test]
@@ -1925,14 +1927,14 @@ fn residual_overloads_have_a_readable_result_type_and_stay_polymorphic() {
     let above = ty(src, "above");
     assert!(above.contains("unresolved overload `_>_`"), "{above}");
     assert!(
-        above.starts_with("expr ?g { amount = ?a | ?b } ?a -> expr ?g { amount = ?a | ?b } ?c"),
+        above.starts_with("expr ?a { amount = ?b | ?c } ?b -> expr ?a { amount = ?b | ?c } ?d"),
         "field access should retain one shared open row: {above}"
     );
     assert!(
         above.contains("possible scalar results: bool | maybe bool"),
         "{above}"
     );
-    assert_eq!(ty(src, "large"), "expr ?g { amount = float | ?a } bool");
+    assert_eq!(ty(src, "large"), "expr ?a { amount = float | ?b } bool");
     assert_eq!(ty(src, "nullableLarge"), "query { amount = maybe float }");
 }
 
@@ -2454,7 +2456,7 @@ fn unused_definitions_still_report_impossible_overloads() {
     // usable at more than one type.
     let poly = "twice = x => x + x\n";
     let twice = ty(poly, "twice");
-    assert!(twice.starts_with("expr ?g ?a ?b -> expr ?g ?a ?b"), "{twice}");
+    assert!(twice.starts_with("expr ?a ?b ?c -> expr ?a ?b ?c"), "{twice}");
     assert!(
         twice.contains("unresolved overload `_+_`")
             && twice.contains("possible scalar results:")
@@ -2703,10 +2705,10 @@ fn windows_compose_in_an_expression() {
 #[test]
 fn a_scalar_template_over_an_aggregate_is_an_aggregate() {
     let rs = consistent_src(
-        "inc : expr agg ?r int -> expr ?g ?r int = sql \"$1 + 1\"\n\
-         bad = users & select { v = inc count, id = .id }\n\
-         good = users & agg { v = inc count }\n\
-         both : expr agg ?r int -> expr win ?r int -> expr ?g ?r int = sql \"$1 + $2\"\n",
+        "inc : expr ?g ?r int -> expr agg ?r int = sql \"$1 + 1\"\n\
+         bad = users & select { v = inc (coalesce 0 (sum .age)), id = .id }\n\
+         good = users & agg { v = inc (coalesce 0 (sum .age)) }\n\
+         both : expr agg ?r int -> expr win ?r int -> expr agg ?r int = sql \"$1 + $2\"\n",
     );
     assert!(
         result(&rs, "bad")
@@ -4738,7 +4740,15 @@ fn an_aggregate_cannot_be_a_sort_key_even_when_wrapped() {
         "q = users & where (rowNumber { order = [desc (sum .id)] } <= 3)\n",
     ] {
         let e = err(src, "q");
-        assert!(e.contains("plain column"), "{src}: {e}");
+        // `asc` takes a `col`-phase expression, so an aggregate inside it is
+        // refused where it is written rather than later as a sort-key complaint.
+        assert!(
+            e.contains("plain column")
+                || e.contains("aggregates cannot nest")
+                || e.contains("windows cannot nest")
+                || e.contains("cannot filter on an aggregate"),
+            "{src}: {e}"
+        );
     }
     // A window function is a key's other disqualification: its result is only
     // readable in a later stage, so a key in the same one cannot name it.
@@ -4900,10 +4910,10 @@ fn a_double_question_variable_belongs_where_a_row_does() {
     assert_eq!(
         ty(
             "u : query { pt_dt = date } = table \"s\" \"u\"\n\
-             f = (p : expr ?g ??r date) => u & where (.pt_dt == p)\n",
+             f = (p : expr col ??r date) => u & where (.pt_dt == p)\n",
             "f"
         ),
-        "expr ?g ??r date -> query { pt_dt = date }"
+        "expr col ??r date -> query { pt_dt = date }"
     );
     // And the *value* slot of the same `expr` refuses it: the two slots share a
     // syntax, which is why the check is told which position it is in rather than
@@ -4979,23 +4989,23 @@ fn a_polymorphic_row_parameter_is_fresh_at_each_use() {
     // One use works with either annotation.
     assert_eq!(
         ty(
-            &format!("{tables}q = (p : expr ?g ??r string) => x & where (.pt_dt == p)\n"),
+            &format!("{tables}q = (p : expr col ??r string) => x & where (.pt_dt == p)\n"),
             "q"
         ),
         // `??r` survives into the printed type: it is what parses back.
-        "expr ?g ??r string -> query { pt_dt = string, id = int, amt = float }"
+        "expr col ??r string -> query { pt_dt = string, id = int, amt = float }"
     );
     // Two uses on different rows: this is what `?r` could not express.
     assert_eq!(
         ty(
             &format!(
-                "{tables}q = (p : expr ?g ??r string) =>\n\
+                "{tables}q = (p : expr col ??r string) =>\n\
                  \x20 (x & where (.pt_dt == p))\n\
                  \x20 & leftJoin (y & where (.pt_dt == p)) (.<id == .>id)\n"
             ),
             "q"
         ),
-        "expr ?g ??r string -> query { pt_dt = string, id = int, amt = float, \
+        "expr col ??r string -> query { pt_dt = string, id = int, amt = float, \
          right_pt_dt = maybe string, right_id = maybe int, name = maybe string }"
     );
     // `?r` still means one shared row, so the same program without the extra `?`
@@ -5019,17 +5029,17 @@ fn a_polymorphic_row_parameter_is_fresh_at_each_use() {
 fn the_row_sigils_are_distinct_and_round_trip() {
     // `??r` in the parameter, `?a` in the value: the printed type keeps both.
     assert_eq!(
-        ty("f = (p : expr ?g ??r string) => p\n", "f"),
-        "expr ?a ??r string -> expr ?a ?b string"
+        ty("f = (p : expr col ??r string) => p\n", "f"),
+        "expr col ??r string -> expr col ?a string"
     );
     // A row variable of kind `Row` can stand where a row belongs.
     assert_eq!(
         ty(
             "t : query { a = int } = table \"s\" \"t\"\n\
-             f = (p : expr ?g ??r string) => t & where (true)\n",
+             f = (p : expr col ??r string) => t & where (true)\n",
             "f"
         ),
-        "expr ?g ??r string -> query { a = int }"
+        "expr col ??r string -> query { a = int }"
     );
 }
 

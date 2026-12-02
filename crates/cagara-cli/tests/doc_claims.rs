@@ -56,19 +56,19 @@ struct Claim {
 /// testable without a model, and is deliberately absent.
 const CLAIMS: &[Claim] = &[
     Claim {
-        anchor: "`(1 : expr {} int)` 不能当 `int` 用",
+        anchor: "`(1 : expr {} int)` cannot be used as `int`",
         expect: Expect::Reject {
             phrase: "type mismatch",
         },
         source: || "q : int = (1 : expr {} int)\n".to_string(),
     },
     Claim {
-        anchor: "`(x : expr ?r int)` 可以",
+        anchor: "while\n`(x : expr ?r int)` can",
         expect: Expect::Accept,
         source: || "g = (x : expr ?r int) => (x : int)\n".to_string(),
     },
     Claim {
-        anchor: "`f (count)` 与 `f (rowNumber)` 都**被拒绝**",
+        anchor: "`f (count)` and `f (rowNumber)` are both **refused**",
         expect: Expect::Reject {
             // The refusal has to be about the grade, not about `f` being unknown:
             // the diagnostic names the aggregate it found.
@@ -82,7 +82,7 @@ const CLAIMS: &[Claim] = &[
         },
     },
     Claim {
-        anchor: "`f (count)` 与 `f (rowNumber)` 都**被拒绝**",
+        anchor: "`f (count)` and `f (rowNumber)` are both **refused**",
         expect: Expect::Reject { phrase: "win" },
         source: || {
             "u : query { v = int } = table \"s\" \"u\"\n\
@@ -92,7 +92,7 @@ const CLAIMS: &[Claim] = &[
         },
     },
     Claim {
-        anchor: "写 `row { x = expr … int }` 时被**拒绝**",
+        anchor: "while writing it as\n`row { x = expr … int }` **refuses** it",
         expect: Expect::Accept,
         source: || {
             "u : query { a = int } = table \"s\" \"u\"\n\
@@ -102,7 +102,7 @@ const CLAIMS: &[Claim] = &[
         },
     },
     Claim {
-        anchor: "写 `row { x = expr … int }` 时被**拒绝**",
+        anchor: "while writing it as\n`row { x = expr … int }` **refuses** it",
         expect: Expect::Reject {
             phrase: "expected int, found expr",
         },
@@ -131,12 +131,12 @@ const CLAIMS: &[Claim] = &[
         source: || TWO_USES.to_string(),
     },
     Claim {
-        anchor: "`f 1.0` 通过，`f .amt` 拒绝",
+        anchor: "Measured: `f 1.0` is accepted and `f .amt` is",
         expect: Expect::Accept,
         source: || RANK_TWO_APPLIED.replace("{}", "1.0"),
     },
     Claim {
-        anchor: "`f 1.0` 通过，`f .amt` 拒绝",
+        anchor: "Measured: `f 1.0` is accepted and `f .amt` is",
         expect: Expect::Reject {
             // Refused because the argument binds the *caller's* row, so the error
             // is about the row, not about a missing overload.
@@ -145,7 +145,7 @@ const CLAIMS: &[Claim] = &[
         source: || RANK_TWO_APPLIED.replace("{}", ".amt"),
     },
     Claim {
-        anchor: "`sum .a` 在 `select` 里给出**正确的** grade 消息",
+        anchor: "`sum .a` in a `select` gives the **correct** grade message",
         expect: Expect::Reject {
             phrase: "aggregates belong in `agg`",
         },
@@ -156,7 +156,7 @@ const CLAIMS: &[Claim] = &[
         },
     },
     Claim {
-        anchor: "`.a + count` 也是",
+        anchor: "`.a + count`\ndoes too",
         expect: Expect::Reject {
             phrase: "aggregates cannot mix",
         },
@@ -167,7 +167,7 @@ const CLAIMS: &[Claim] = &[
         },
     },
     Claim {
-        anchor: "`1 + sum .a` 报 nullability",
+        anchor: "only `1 + sum .a` reports nullability",
         expect: Expect::Reject { phrase: "nullable" },
         source: || {
             "u : query { a = int } = table \"s\" \"u\"\n\
@@ -178,7 +178,7 @@ const CLAIMS: &[Claim] = &[
     Claim {
         // §4.1: the value slot of `Expr` holds scalars, not other `Expr`s — which
         // is why the monad's `join` has no inhabitant.
-        anchor: "`Expr` 的值槽只装**标量值**",
+        anchor: "The value slot of `Expr` holds **scalar values** only",
         expect: Expect::Reject {
             phrase: "expected expr",
         },
@@ -191,12 +191,12 @@ const CLAIMS: &[Claim] = &[
     Claim {
         // §4.6: `&` is application, so it works on a non-query. A `bind` could
         // not accept this.
-        anchor: "q = 1 & (x => x + 1)              -- 通过；bind 做不到",
+        anchor: "q = 1 & (x => x + 1)              -- accepted; a bind could not do this",
         expect: Expect::Accept,
         source: || "q = 1 & (x => x + 1)\n".to_string(),
     },
     Claim {
-        anchor: "`??` 只在行位置有意义",
+        anchor: "`??` is only meaningful in row positions",
         expect: Expect::Reject {
             phrase: "row-polymorphic variable",
         },

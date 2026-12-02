@@ -229,7 +229,7 @@ pub(crate) fn kind_of(t: &Ty, vars: &[VarInfo]) -> Kind {
         Ty::Nat(_) => Kind::Type,
         // The four phases. `const` is one of them — it is the unit of `mix`, not
         // the absence of a phase — and all four occupy `expr`'s first slot.
-        Ty::Con("const" | "row" | "agg" | "win", args) if args.is_empty() => Kind::Phase,
+        Ty::Con("const" | "col" | "agg" | "win", args) if args.is_empty() => Kind::Phase,
         Ty::Con("expr", args) if args.len() == 3 => Kind::Type,
         Ty::Con(
             "KeyMapId" | "KeyMapCompose" | "KeyMapRename" | "labelPrefix" | "labelSuffix"
@@ -323,7 +323,7 @@ pub(crate) fn expected_arg_kinds(con: &str) -> Vec<Kind> {
         "join" => vec![Kind::Row, Kind::Row],
         "winspec" => vec![Kind::Row],
         "sortkey" => vec![Kind::Row],
-        "expr" => vec![Kind::Row, Kind::Type],
+        "expr" => vec![Kind::Phase, Kind::Row, Kind::Type],
         "maybe" | "list" => vec![Kind::Type],
         "agg" | "win" => vec![Kind::Type], // These are handled specially in conv
         _ => vec![],
@@ -360,7 +360,7 @@ pub(crate) const MAX_DEF_DEPTH: usize = 24;
 /// The IR phase a phase type stands for, once it is known.
 pub(crate) fn phase_of(t: &Ty) -> Option<Phase> {
     match t {
-        Ty::Con("row", _) => Some(Phase::Row),
+        Ty::Con("col", _) => Some(Phase::Col),
         Ty::Con("agg", _) => Some(Phase::Agg),
         Ty::Con("win", _) => Some(Phase::Win),
         _ => None,

@@ -823,7 +823,7 @@ pub(crate) fn scheme_result_expr(t: &Ty) -> Option<(Phase, ScalarType)> {
                 // A variable phase in a polymorphic signature: the call site's
                 // own phase is what matters and it is not knowable here, so
                 // report row phase, which is the one every context accepts.
-                _ => Phase::Row,
+                _ => Phase::Col,
             };
             match scheme_view(&args[2]) {
                 SchemeView::Scalar(s) => Some((phase, s)),
@@ -1486,7 +1486,7 @@ mod strip_expr_tests {
         // output row holds its value type.
         assert_eq!(
             strip_expr(&expr(
-                con("row"),
+                con("col"),
                 row(vec![("x".into(), con("int"))], Ty::Empty),
                 con("int")
             )),

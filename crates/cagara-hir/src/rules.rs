@@ -78,7 +78,7 @@ impl Place {
     /// * `agg` accepts only `agg`, because everything it produces is one.
     pub fn cap(self) -> Phase {
         match self {
-            Place::Where | Place::Key | Place::JoinOn => Phase::Row,
+            Place::Where | Place::Key | Place::JoinOn => Phase::Col,
             Place::Select => Phase::Win,
             Place::Agg => Phase::Agg,
         }
@@ -105,7 +105,7 @@ pub fn place(place: Place, p: Phase) -> Result<(), String> {
             "`where` cannot filter on a window function; `select` it first, then filter the new column"
         }
         (Place::Select, Agg) => "is an aggregate; aggregates belong in `agg`, not `select`",
-        (Place::Agg, Row) => {
+        (Place::Agg, Col) => {
             "uses a column that is not grouped; wrap it in `group` or aggregate it"
         }
         (Place::Agg, Win) => "is a window function; compute it in a `select` stage after `agg`",
@@ -157,7 +157,7 @@ pub fn clash(a: Phase, b: Phase) -> String {
 /// The bound is `row`, the same upper bound [`Place::Where`] uses, and the
 /// reason is the same: such an argument is read once per row.
 pub fn nested(what: &str, p: Phase) -> Result<(), String> {
-    if p.is_below(Phase::Row) {
+    if p.is_below(Phase::Col) {
         return Ok(());
     }
     Err(match p {
@@ -220,7 +220,7 @@ mod tests {
     /// Every pair of phases, in one place: the tests below are all statements
     /// about this matrix, and a phase added later should fail them rather than
     /// slip through a match arm nobody wrote.
-    const PHASES: [Phase; 4] = [Phase::Const, Phase::Row, Phase::Agg, Phase::Win];
+    const PHASES: [Phase; 4] = [Phase::Const, Phase::Col, Phase::Agg, Phase::Win];
 
     #[test]
     fn the_phase_order_is_a_partial_order() {
@@ -255,7 +255,7 @@ mod tests {
         // The two pairs with no join, stated as a fact rather than left implicit
         // in `join`'s match: these are the semantic gaps, and a reader should be
         // able to find them without decoding an exhaustive match.
-        assert!(!Phase::Row.is_below(Phase::Agg) && !Phase::Agg.is_below(Phase::Row));
+        assert!(!Phase::Col.is_below(Phase::Agg) && !Phase::Agg.is_below(Phase::Col));
         assert!(!Phase::Win.is_below(Phase::Agg) && !Phase::Agg.is_below(Phase::Win));
     }
 
@@ -337,9 +337,9 @@ mod tests {
         // The caps themselves, spelled out: `select` is where a window is
         // computed, `agg` accepts only aggregates, and the row-reading positions
         // stop at `row`.
-        assert_eq!(Place::Where.cap(), Phase::Row);
-        assert_eq!(Place::Key.cap(), Phase::Row);
-        assert_eq!(Place::JoinOn.cap(), Phase::Row);
+        assert_eq!(Place::Where.cap(), Phase::Col);
+        assert_eq!(Place::Key.cap(), Phase::Col);
+        assert_eq!(Place::JoinOn.cap(), Phase::Col);
         assert_eq!(Place::Select.cap(), Phase::Win);
         assert_eq!(Place::Agg.cap(), Phase::Agg);
     }

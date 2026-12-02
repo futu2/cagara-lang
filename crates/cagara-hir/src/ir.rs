@@ -139,7 +139,13 @@ pub enum GroupingShape {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Const,
-    Row,
+    /// The phase of an expression that reads one row: `expr col r a`.
+    ///
+    /// It was called `Row`, which collided with `row ?s`, the *row* type
+    /// constructor: both were spelled `row`, so `expr row r a` had `row` meaning
+    /// a phase while `row ?s` had it meaning a row. The phase is now `col` — a
+    /// **col**umn expression — and `row` means only a row.
+    Col,
     Agg,
     Win,
 }
@@ -174,7 +180,7 @@ impl Phase {
         // are exactly where `join` is `None`.
         matches!(
             (self, other),
-            (Const, _) | (Row, Row) | (Agg, Agg) | (Win, Win) | (Row, Win)
+            (Const, _) | (Col, Col) | (Agg, Agg) | (Win, Win) | (Col, Win)
         )
     }
 
@@ -208,7 +214,7 @@ impl Phase {
 impl Expr {
     pub fn phase(&self) -> Result<Phase, String> {
         match self {
-            Expr::Col(..) => Ok(Phase::Row),
+            Expr::Col(..) => Ok(Phase::Col),
             Expr::Lit(_) => Ok(Phase::Const),
             Expr::Tpl(_, args) => args
                 .iter()

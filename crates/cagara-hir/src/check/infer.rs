@@ -804,35 +804,12 @@ impl<'w> Checker<'w> {
     /// Convert a signature. Its type variables are rigid; its phase variable
     /// is flexible (a plain `expr` may be used at any phase).
     pub(crate) fn annotation(&mut self, t: &TypeExpr) -> Result<Ty, Fail> {
-        let mut res = t;
-        while let TypeExpr::Fun(_, r) = res {
-            res = r;
-        }
-        // A plain `expr` result takes the phase of an `agg` / `win`
-        // argument (a scalar template over an aggregate is an aggregate).
-        let mut wrapped = Vec::new();
-        let mut arg = t;
-        while let TypeExpr::Fun(a, r) = arg {
-            if let TypeExpr::App { head, .. } = a.as_ref() {
-                if (head == "agg" || head == "win") && !wrapped.contains(&head.as_str()) {
-                    wrapped.push(head.as_str());
-                }
-            }
-            arg = r;
-        }
-        let phase = match res {
-            TypeExpr::App { head, .. } if head == "agg" || head == "win" => con("row"),
-            _ => match wrapped.as_slice() {
-                // A plain `expr` parameter is phase-polymorphic over row and
-                // aggregate (so `_+_` works on aggregates), but never over
-                // `win`: a window is the whole of a field, so it is not an
-                // argument to anything.
-                [] => self.fresh(),
-                ["agg"] => con("agg"),
-                ["win"] => con("win"),
-                _ => return Err(Fail::from(rules::clash(Phase::Agg, Phase::Win))),
-            },
-        };
+        // No expected phase is needed: the phase is written. This used to be the
+        // most intricate rule in the checker — "a plain `expr` result takes the
+        // phase of an `agg`/`win` argument; a bare `expr` parameter is
+        // polymorphic over `col` and `agg` but never `win`" — and every clause
+        // of it existed to recover what the nested spelling had thrown away.
+        let phase = self.fresh();
         let mut names = HashMap::new();
         self.conv(t, &phase, &mut names)
     }
@@ -918,7 +895,7 @@ impl<'w> Checker<'w> {
                     // erased on conversion — `row ?s` becomes the row `s`, so the
                     // same variable can also appear in `query ?s`. It is handled
                     // here rather than in `CONS` because `row` is also a
-                    // zero-argument internal phase marker (`con("row")`), and
+                    // zero-argument internal phase marker (`con("col")`), and
                     // registering it as a constructor would shadow that.
                     if head == "row" {
                         if args.len() != 1 {
@@ -993,12 +970,37 @@ impl<'w> Checker<'w> {
                         Ok(Ty::Con("decimal", params))
                     }
                     "expr" => {
-                        // `expr g r a`: the row is a row and the value is a type.
-                        // `conv_with_kind` enforces both, and it now applies the
-                        // same sigil and `??r` rules `conv` does, so a kinded
-                        // position cannot accept a spelling an unkinded one
-                        // rejects (see `CORE-CALCULUS-V2.md` §10).
-                        let r = self.conv_with_kind(&args[0], phase, names, Kind::Row)?;
+                        // `expr <phase> <row> <value>` — three explicit arguments.
+                        //
+                        // The phase used to be **implicit**: a signature wrote
+                        // `expr ?r a` and the phase was recovered from the
+                        // signature's shape, with `agg (expr ?r a)` /
+                        // `win (expr ?r a)` as the way to say "the aggregate
+                        // phase". That gave one type two spellings, and the
+                        // nested one was the redundant one — the internal
+                        // representation was always
+                        // `Con("expr", [phase, row, value])`.
+                        //
+                        // Now the phase is written. `expr ?p ?r a` still gives
+                        // phase polymorphism, and it says what it means instead
+                        // of letting the shape of an argument decide it.
+                        if args.len() != 3 {
+                            return Err(Fail::from(format!(
+                                "`expr` takes three type arguments: `expr <phase> <row> \
+                                 <value>`, e.g. `expr col ?r int` — the phase is `col`, \
+                                 `agg`, `win`, or a `?p` variable; got {}",
+                                args.len()
+                            )));
+                        }
+                        let g = self.conv_with_kind(&args[0], phase, names, Kind::Phase)?;
+                        if kind_of(&g, &self.vars) != Kind::Phase {
+                            return Err(Fail::from(format!(
+                                "`expr`'s first argument is a phase (`col`, `agg`, `win`, or a \
+                                 `?p` variable); found {}",
+                                self.show(&g)
+                            )));
+                        }
+                        let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
                         // `expr ?r (row ?s)` is the public spelling for a
                         // record of column expressions used by select/update.
                         // The aggregate stage wraps this expression in
@@ -1010,7 +1012,7 @@ impl<'w> Checker<'w> {
                             head,
                             args: row_args,
                             ..
-                        } = &args[1]
+                        } = &args[2]
                         {
                             if head == "row" {
                                 if row_args.len() != 1 {
@@ -1018,11 +1020,11 @@ impl<'w> Checker<'w> {
                                 }
                                 let output =
                                     self.conv_with_kind(&row_args[0], phase, names, Kind::Row)?;
-                                return Ok(record_expr(phase.clone(), r, self.fresh_row(), output));
+                                return Ok(record_expr(g, r, self.fresh_row(), output));
                             }
                         }
-                        let a = self.conv_with_kind(&args[1], phase, names, Kind::Type)?;
-                        Ok(expr(phase.clone(), r, a))
+                        let a = self.conv_with_kind(&args[2], phase, names, Kind::Type)?;
+                        Ok(expr(g, r, a))
                     }
                     // `keyMap ?m ?r` is the row term for applying mapper `m` to
                     // row `r`. Both arguments are kinded: `m` is `KeyMap`, `r`
@@ -1114,50 +1116,11 @@ impl<'w> Checker<'w> {
                         let k = self.rigid(head, names);
                         Ok(Ty::Con("keyLabel", vec![k]))
                     }
-                    "agg" | "win" => match &args[0] {
-                        TypeExpr::App {
-                            head, args: inner, ..
-                        } if head == "expr" && inner.len() == 2 => {
-                            let r = self.conv_in(&inner[0], phase, names, true)?;
-                            // The aggregate stage takes a record of aggregate
-                            // expressions, so `agg (expr ?r (row ?s))` must keep
-                            // the record representation used by the stage
-                            // constraint while carrying the aggregate phase.
-                            if name == "agg" {
-                                if let TypeExpr::App {
-                                    head: row_head,
-                                    args: row_args,
-                                    ..
-                                } = &inner[1]
-                                {
-                                    if row_head == "row" {
-                                        if row_args.len() != 1 {
-                                            return Err(Fail::from(
-                                                "`row` takes one type argument",
-                                            ));
-                                        }
-                                        let output = self.conv_with_kind(
-                                            &row_args[0],
-                                            phase,
-                                            names,
-                                            Kind::Row,
-                                        )?;
-                                        return Ok(record_expr(
-                                            con(name),
-                                            r,
-                                            self.fresh_row(),
-                                            output,
-                                        ));
-                                    }
-                                }
-                            }
-                            let a = self.conv(&inner[1], phase, names)?;
-                            Ok(expr(con(name), r, a))
-                        }
-                        _ => Err(Fail::from(format!(
-                            "`{name}` wraps an expression type, e.g. `{name} (expr ?r int)`"
-                        ))),
-                    },
+                    // `agg` and `win` are **phases**, not type constructors: they
+                    // appear only as `expr`'s first argument. The nested form
+                    // `agg (expr ?r a)` is gone — it was a second spelling for
+                    // `expr agg r a`.
+                    "agg" | "win" => Ok(con(name)),
                     _ => {
                         let expected_kinds = expected_arg_kinds(name);
                         let args = args
@@ -3130,7 +3093,7 @@ impl<'w> Checker<'w> {
             &ea[1],
             matches!(
                 self.resolve(&ea[0]),
-                Ty::Con("row", _) | Ty::Con("const", _) | Ty::Var(_)
+                Ty::Con("col", _) | Ty::Con("const", _) | Ty::Var(_)
             ),
         );
         phase_ok && matches!(self.resolve(row), Ty::Var(_))
@@ -3167,13 +3130,13 @@ impl<'w> Checker<'w> {
                 // `partition = [year .at]` asked `year` for a `sortkey`.
                 rules::winspec::PARTITION => {
                     let a = self.fresh();
-                    let want = list(expr(con("row"), r.clone(), a.clone()));
+                    let want = list(expr(con("col"), r.clone(), a.clone()));
                     // A partition key ignores a direction marker: `[asc .x]` is
                     // `[.x]` here. Accepting it *only* in this position keeps
                     // `asc (desc .x)` an error.
                     if let (Ty::Con("list", xs), Ty::Con("list", _)) = (self.resolve(&t), &want) {
                         for x in xs {
-                            let e = expr(con("row"), r.clone(), a.clone());
+                            let e = expr(con("col"), r.clone(), a.clone());
                             match self.resolve(&x) {
                                 Ty::Con("sortkey", ka) => self.unify(&ka[0], r)?,
                                 other => self.coerce(&other, &e)?,
@@ -3526,19 +3489,19 @@ impl<'w> Checker<'w> {
                 // `expr ?r (list a) -> query ?r -> query (merge ?r { value = a })`:
                 // the element joins the input row under `value`.
                 let (r, a) = (self.fresh_row(), self.fresh());
-                let xs = expr(con("row"), r.clone(), list(a.clone()));
+                let xs = expr(con("col"), r.clone(), list(a.clone()));
                 let extra = row(vec![("value".to_string(), a)], Ty::Empty);
                 fun(xs, fun(query(r.clone()), query(merge_rows(r, extra))))
             }
             Lift => {
                 // `(expr ?r a -> expr ?r b) -> expr ?r (maybe a) -> expr ?r (maybe b)`
                 let (a, b, r) = (self.fresh(), self.fresh(), self.fresh_row());
-                let x = expr(con("row"), r.clone(), maybe(a.clone()));
+                let x = expr(con("col"), r.clone(), maybe(a.clone()));
                 let f = fun(
-                    expr(con("row"), r.clone(), a),
-                    expr(con("row"), r.clone(), b.clone()),
+                    expr(con("col"), r.clone(), a),
+                    expr(con("col"), r.clone(), b.clone()),
                 );
-                let out = expr(con("row"), r, maybe(b));
+                let out = expr(con("col"), r, maybe(b));
                 fun(f, fun(x, out))
             }
             Where => {
@@ -3564,7 +3527,7 @@ impl<'w> Checker<'w> {
                 let phase = if p == AggStage {
                     con("agg")
                 } else {
-                    con("row")
+                    con("col")
                 };
                 fun(
                     record_expr(phase, a.clone(), f, b.clone()),
@@ -3586,7 +3549,7 @@ impl<'w> Checker<'w> {
                 };
                 self.pending.push((c, sp));
                 fun(
-                    record_expr(con("row"), a.clone(), f, s),
+                    record_expr(con("col"), a.clone(), f, s),
                     fun(query(a), query(out)),
                 )
             }
@@ -3656,8 +3619,8 @@ impl<'w> Checker<'w> {
                 fun(
                     list(a.clone()),
                     fun(
-                        expr(con("row"), r.clone(), a),
-                        expr(con("row"), r, con("bool")),
+                        expr(con("col"), r.clone(), a),
+                        expr(con("col"), r, con("bool")),
                     ),
                 )
             }
@@ -3755,7 +3718,7 @@ impl<'w> Checker<'w> {
                 // not an expression wrapped in an aggregate.
                 let agg = expr(con("agg"), r.clone(), a.clone());
                 match p {
-                    Filtered => fun(expr(con("row"), r, con("bool")), fun(agg.clone(), agg)),
+                    Filtered => fun(expr(con("col"), r, con("bool")), fun(agg.clone(), agg)),
                     DistinctAgg => fun(agg.clone(), agg),
                     Over => {
                         let w = self.fresh();
@@ -3797,7 +3760,7 @@ impl<'w> Checker<'w> {
             Group => {
                 let (r, a) = (self.fresh(), self.fresh());
                 fun(
-                    expr(con("row"), r.clone(), a.clone()),
+                    expr(con("col"), r.clone(), a.clone()),
                     expr(con("agg"), r, a),
                 )
             }
@@ -3811,7 +3774,7 @@ impl<'w> Checker<'w> {
             Rollup | Cube => {
                 let (r, a) = (self.fresh(), self.fresh());
                 fun(
-                    expr(con("row"), r.clone(), a.clone()),
+                    expr(con("col"), r.clone(), a.clone()),
                     expr(con("agg"), r, maybe(a)),
                 )
             }
@@ -3819,7 +3782,7 @@ impl<'w> Checker<'w> {
                 // `asc .x`: a row-phase expression becomes a sort key. Taking
                 // an `expr` rather than a `sortkey` rejects `asc (desc .x)`.
                 let (r, a) = (self.fresh(), self.fresh());
-                fun(expr(con("row"), r.clone(), a), sortkey(r))
+                fun(expr(con("col"), r.clone(), a), sortkey(r))
             }
             // `nullsFirst (asc .x)`: a sort key, with the NULLs moved. Taking a
             // `sortkey` rather than an `expr` is what makes the direction
@@ -3853,7 +3816,7 @@ impl<'w> Checker<'w> {
                 fun(
                     list(sortkey(r.clone())),
                     fun(
-                        expr(con("row"), r.clone(), a.clone()),
+                        expr(con("col"), r.clone(), a.clone()),
                         expr(con("agg"), r, list(a)),
                     ),
                 )
@@ -4676,7 +4639,7 @@ impl<'w> Checker<'w> {
                 Ok(())
             }
             Ty::Var(v) if self.vars[v as usize].row_or_win => {
-                rules::place(at, Phase::Row).map_err(placement)
+                rules::place(at, Phase::Col).map_err(placement)
             }
             _ => self.unify(p, &con("agg")),
         }
@@ -4687,7 +4650,7 @@ impl<'w> Checker<'w> {
     pub(crate) fn place(&mut self, at: Place, p: &Ty) -> U {
         match phase_of(&self.resolve(p)) {
             Some(ph) => rules::place(at, ph).map_err(placement),
-            None => self.unify(p, &con("row")),
+            None => self.unify(p, &con("col")),
         }
     }
 }
@@ -4708,6 +4671,7 @@ fn unknown_type_name(name: &str) -> String {
         "win",
         "query",
         "row",
+        "col",
     ];
     let near = KNOWN
         .iter()

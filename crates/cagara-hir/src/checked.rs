@@ -127,7 +127,7 @@ impl CheckedExpr {
     /// the checker gave the column.
     pub fn column(side: Side, name: impl Into<String>, ty: ScalarType, origin: Origin) -> Self {
         CheckedExpr {
-            phase: Phase::Row,
+            phase: Phase::Col,
             ty,
             node: CheckedExprNode::Column {
                 side,

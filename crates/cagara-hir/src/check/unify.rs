@@ -279,7 +279,7 @@ impl<'w> Checker<'w> {
                             self.vars[*u as usize].version.wrapping_add(1);
                     }
                 }
-                Ty::Con("row" | "win", _) => {}
+                Ty::Con("col" | "win", _) => {}
                 Ty::Con("agg", _) => {
                     return Err(Fail::kinded(
                         crate::workspace::DiagKind::AggregatePlacement,
@@ -838,7 +838,7 @@ impl<'w> Checker<'w> {
             return Fail::kinded(
                 crate::workspace::DiagKind::AggregatePlacement,
                 match (y, x) {
-                    (Phase::Row, Phase::Agg | Phase::Win) => {
+                    (Phase::Col, Phase::Agg | Phase::Win) => {
                         rules::nested("this argument", x).unwrap_err()
                     }
                     _ => rules::clash(x, y),

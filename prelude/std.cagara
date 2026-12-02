@@ -260,7 +260,7 @@ listAt : expr ?g ?r int -> expr ?g ?r (list ?a) -> expr ?g ?r (maybe ?a) = sql "
 --- The SQL is `CASE WHEN x IS NULL THEN NULL ELSE f(x) END`, so the function is
 --- never handed the NULL. `x` appears twice, so an expensive expression is
 --- evaluated twice — bind it with `let` first if that matters.
-lift : (expr col ?r ?a -> expr col ?r ?b) -> expr col ?r (maybe ?a) -> expr col ?r (maybe ?b) = primitive "__lift"
+lift : (expr ?g ?r ?a -> expr ?g ?r ?b) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?b) = primitive "__lift"
 
 --- `unnest xs` — every input row once per element of the list, the element
 --- under `value`: `agg { k = group .id, ids = arrayAgg .id } & unnest .ids`
@@ -798,7 +798,7 @@ whereTrue : expr col ?r (maybe bool) -> query ?r -> query ?r = primitive "__wher
 ---
 --- Both branches are checked at the same expression phase, so it also works
 --- after `agg` or `select` when the surrounding stage permits that phase.
-ifThenElse : expr col ?r bool -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r ?a =
+ifThenElse : expr ?g ?r bool -> expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a =
   sql "CASE WHEN $1 THEN $2 ELSE $3 END"
 --- A nullable branch makes the whole conditional nullable, which the signature
 --- above cannot express: its `?a` is a value type, and a value type here is never
@@ -806,7 +806,7 @@ ifThenElse : expr col ?r bool -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r
 --- that may be `maybe` — so the two spellings disagreed, and
 --- `ifThenElse p (just x) nothing` was rejected while
 --- `case { p => just x; true => nothing }` was accepted.
-ifThenElse : expr col ?r bool -> expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) =
+ifThenElse : expr ?g ?r bool -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) =
   sql "CASE WHEN $1 THEN $2 ELSE $3 END"
 
 --- Case-style alias of `ifThenElse`, for reading a chain as if/else. Multi-way

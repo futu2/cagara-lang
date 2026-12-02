@@ -226,9 +226,23 @@ const RANK_TWO_APPLIED: &str = "x : query { amt = float, id = int } = table \"s\
                                 \x20 & leftJoin (y & where (p > 1.0)) (.<id == .>oid)\n\
                                 g = f {}\n";
 
+/// The prose the claims are anchored in.
+///
+/// `EFFECT-SYSTEM.md` is the definition, and its errata live in
+/// `OVERTURNED.md`; a claim about a judgement that was overturned quotes the
+/// record, so both files are searched. The anchor still has to appear
+/// *somewhere* — that is what stops a claim outliving its passage.
 fn definition_doc() -> String {
-    let path = repo_root().join("docs/research/EFFECT-SYSTEM.md");
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    let root = repo_root().join("docs/research");
+    ["EFFECT-SYSTEM.md", "OVERTURNED.md"]
+        .iter()
+        .map(|name| {
+            let path = root.join(name);
+            std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Run one case against the compiler and compare with what the claim says.

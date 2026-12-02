@@ -14,6 +14,7 @@ was known at the time.
 | [`PURE-FP-DSL.md`](PURE-FP-DSL.md) | the argument for a total, lawful, deep-embedded Haskell-style DSL |
 | [`EXPRESSING-SQL.md`](EXPRESSING-SQL.md) | the same theory expressed as writable code, construct by construct |
 | [`DESIGN-REVIEW.md`](DESIGN-REVIEW.md) | a review of the 0.3.2 code, with its findings and proposals |
+| [`OVERTURNED.md`](OVERTURNED.md) | the judgements the effect calculus made and later overturned, with the measurements that overturned them |
 
 ## Living specifications
 

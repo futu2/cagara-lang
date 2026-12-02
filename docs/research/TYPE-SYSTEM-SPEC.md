@@ -197,7 +197,7 @@ The two undefined cases get different messages:
 **`over` is not an edge of the order.** `over : winspec ?r -> expr agg ?r a ->
 expr win ?r a` is a function that turns an `agg` into a `win`; it does not imply
 `agg ≤ win` (measured: a `win` still cannot appear where only `agg` is accepted).
-See `EFFECT-SYSTEM.md` §10.
+See `EFFECT-SYSTEM.md` §9 for what remains open on this point.
 
 ↳ Evidence: `CORE-CALCULUS-V2.md` §3; measured over all 16 cells: 0 asymmetric,
 0 non-associative. Messages compared verbatim before and after the rewrite: identical.
@@ -239,7 +239,7 @@ two cases and no inference rule:
 
 There is no third form. The shape-driven rule this section used to describe — a
 bare `expr ?r A` recovering `g` from where the `expr` appeared — was deleted with
-the change that made the phase explicit (§11.10 of `EFFECT-SYSTEM.md`). It existed
+the change that made the phase explicit (`OVERTURNED.md` §11.10). It existed
 only to undo an omission.
 
 **Measured**:
@@ -258,7 +258,7 @@ helper — `inc (coalesce 0 (sum .x))` — is refused at normalization with "agg
 cannot nest" although nothing is nested. Recorded in
 `check::tests::a_scalar_template_over_an_aggregate_is_an_aggregate`.
 
-↳ Evidence: §11.10 / §11.11 of `EFFECT-SYSTEM.md`; implementation `infer.rs`.
+↳ Evidence: `OVERTURNED.md` §11.10 / §11.11; implementation `infer.rs`.
 
 ### 4.2 Index polymorphism: `??r` and `??g`
 
@@ -352,7 +352,7 @@ concrete row **read** that row, even if the row happens to be empty. Measured:
 
 **This once failed on one path**: an ascription's type *is* the annotation, so
 `(x : int)` used to turn a row-reading expression into a bare value while the SQL
-still read the column. Fixed (see `EFFECT-SYSTEM.md` §11.2).
+still read the column. Fixed (see `OVERTURNED.md` §11.2).
 
 ↳ Evidence: `CORE-CALCULUS-V2.md` §15.3; implementation `is_row_free`.
 

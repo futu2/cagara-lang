@@ -889,7 +889,7 @@ aggregate: `filtered (.status == "paid") (sum .amount)` keeps the same type.
 
 ### Filtered aggregates
 
-An aggregate is a value — `agg (expr ?r a)` is a type — so the three ways to
+An aggregate is a value — `expr agg expr ?r a` is a type — so the three ways to
 modify one are *applications of it*, not more names:
 
 | Combinator | Meaning | Example |
@@ -1429,7 +1429,7 @@ adults : query { id = int, label = string }
 ```
 
 Expression types are written `expr ?r a` — an expression over row `r` producing
-`a` — plus `agg (expr ?r a)` for an aggregate and `win (expr ?r a)` for a window.
+`a` — plus `expr agg expr ?r a` for an aggregate and `expr win expr ?r a` for a window.
 You mostly will not write these yourself, but they appear in signatures and in
 error messages.
 

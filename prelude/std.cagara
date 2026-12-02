@@ -212,7 +212,7 @@ nullsLast : sortkey ?r -> sortkey ?r = primitive "__nullsLast"
 --- combined with `<>`. Only a dialect with an array type can hold one
 --- (PostgreSQL, DuckDB); one without refuses the query rather than writing
 --- something else.
-arrayAgg : expr ?g ?r ?a -> expr agg ?r (list ?a) = sql "CAGARA_ARRAY_AGG($1)"
+arrayAgg : expr col ?r ?a -> expr agg ?r (list ?a) = sql "CAGARA_ARRAY_AGG($1)"
 
 --- `arrayAggBy [asc .ts] .id`: the values of `e` in one list, **in the order the
 --- keys give** — `ARRAY_AGG(id ORDER BY ts)`.
@@ -496,44 +496,44 @@ count : expr agg ?r int = sql "COUNT(*)"
 --- `countOf .x` counts the rows where `x` is not NULL (`COUNT(x)`) — the
 --- difference from `count` is exactly the NULLs, which is why a nullable column
 --- needs no special spelling: `COUNT` already skips them.
-countOf : expr ?g ?r ?a -> expr agg ?r int = sql "COUNT($1)"
-countOf : expr ?g ?r (maybe ?a) -> expr agg ?r int = sql "COUNT($1)"
+countOf : expr col ?r ?a -> expr agg ?r int = sql "COUNT($1)"
+countOf : expr col ?r (maybe ?a) -> expr agg ?r int = sql "COUNT($1)"
 
 --- `countDistinct .x` counts the distinct non-NULL values of `x`, nullable column
 --- or not: `COUNT(DISTINCT x)` skips NULLs by definition.
-countDistinct : expr ?g ?r ?a -> expr agg ?r int = sql "COUNT(DISTINCT $1)"
-countDistinct : expr ?g ?r (maybe ?a) -> expr agg ?r int = sql "COUNT(DISTINCT $1)"
+countDistinct : expr col ?r ?a -> expr agg ?r int = sql "COUNT(DISTINCT $1)"
+countDistinct : expr col ?r (maybe ?a) -> expr agg ?r int = sql "COUNT(DISTINCT $1)"
 
 --- Sum of a column, overloading `int` and `float`. NULL for an all-NULL or
 --- empty group, so the result is `maybe`: `sum .amount ?? 0`.
-sum : expr ?g ?r int -> expr agg ?r (maybe int) = sql "SUM($1)"
-sum : expr ?g ?r float -> expr agg ?r (maybe float) = sql "SUM($1)"
-sum : expr ?g ?r (maybe int) -> expr agg ?r (maybe int) = sql "SUM($1)"
-sum : expr ?g ?r (maybe float) -> expr agg ?r (maybe float) = sql "SUM($1)"
+sum : expr col ?r int -> expr agg ?r (maybe int) = sql "SUM($1)"
+sum : expr col ?r float -> expr agg ?r (maybe float) = sql "SUM($1)"
+sum : expr col ?r (maybe int) -> expr agg ?r (maybe int) = sql "SUM($1)"
+sum : expr col ?r (maybe float) -> expr agg ?r (maybe float) = sql "SUM($1)"
 --- Money: the sum of a `decimal p s` is 38 digits wide with the same scale, the
 --- widest the portable family supports.
-sum : expr ?g ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) = sql "SUM($1)"
-sum : expr ?g ?r (maybe (decimal ?p ?s)) -> expr agg ?r (maybe (decimal 38 ?s)) = sql "SUM($1)"
+sum : expr col ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) = sql "SUM($1)"
+sum : expr col ?r (maybe (decimal ?p ?s)) -> expr agg ?r (maybe (decimal 38 ?s)) = sql "SUM($1)"
 
 --- Arithmetic mean, skipping NULLs; an empty/all-NULL input returns NULL.
 --- Integers and floats give a float. A decimal mean is exact at its input
 --- scale: a fractional minor unit is an arithmetic error, not a rounded answer.
 --- Implemented for decimals on PostgreSQL and DuckDB.
-avg : expr ?g ?r int -> expr agg ?r (maybe float) = sql "AVG($1)"
-avg : expr ?g ?r float -> expr agg ?r (maybe float) = sql "AVG($1)"
-avg : expr ?g ?r (maybe int) -> expr agg ?r (maybe float) = sql "AVG($1)"
-avg : expr ?g ?r (maybe float) -> expr agg ?r (maybe float) = sql "AVG($1)"
-avg : expr ?g ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) = sql "CAGARA_EXACT_AVG($1)"
+avg : expr col ?r int -> expr agg ?r (maybe float) = sql "AVG($1)"
+avg : expr col ?r float -> expr agg ?r (maybe float) = sql "AVG($1)"
+avg : expr col ?r (maybe int) -> expr agg ?r (maybe float) = sql "AVG($1)"
+avg : expr col ?r (maybe float) -> expr agg ?r (maybe float) = sql "AVG($1)"
+avg : expr col ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) = sql "CAGARA_EXACT_AVG($1)"
 avg : expr col ?r (maybe (decimal ?p ?s)) -> expr agg ?r (maybe (decimal 38 ?s)) =
   sql "CAGARA_EXACT_AVG($1)"
 
 --- Smallest value in the group; NULL for an empty group.
-min : expr ?g ?r ?a -> expr agg ?r (maybe ?a) = sql "MIN($1)"
-min : expr ?g ?r (maybe ?a) -> expr agg ?r (maybe ?a) = sql "MIN($1)"
+min : expr col ?r ?a -> expr agg ?r (maybe ?a) = sql "MIN($1)"
+min : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a) = sql "MIN($1)"
 
 --- Largest value in the group; NULL for an empty group.
-max : expr ?g ?r ?a -> expr agg ?r (maybe ?a) = sql "MAX($1)"
-max : expr ?g ?r (maybe ?a) -> expr agg ?r (maybe ?a) = sql "MAX($1)"
+max : expr col ?r ?a -> expr agg ?r (maybe ?a) = sql "MAX($1)"
+max : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a) = sql "MAX($1)"
 
 -- ── window functions (depth 1) ────────────────────────────────────────────
 -- spec = { partition = [..], order = [asc .x, desc .y], frame = .. }

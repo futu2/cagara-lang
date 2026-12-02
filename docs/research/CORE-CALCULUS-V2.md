@@ -113,7 +113,7 @@ agg ⟨ e : expr ?g row r A ⟩  ⟹  expr agg r A      (merge)
 That is, `agg` is sugar for `expr agg`. **But both can be written on the surface**,
 because
 the `agg` form is used heavily in the constructor signatures of the prelude
-(`_&*_ : query ?r -> agg (expr ?r (row ?s)) -> query ?s`).
+(`_&*_ : query ?r -> expr agg expr ?r (row ?s) -> query ?s`).
 [Superseded: "the prelude" here means the SQL vocabulary, which now lives in
 `prelude/std.cagara`; `prelude/core.cagara` holds only the calculus base and the
 general combinators. See EFFECT-SYSTEM.md §8.]
@@ -638,7 +638,7 @@ arguments.
 | Signature | phase | Behaviour |
 |---|---|---|
 | `expr ?r int -> expr ?r int` | **fresh variable** | **usable** in both row and agg positions |
-| `agg (expr ?r int) -> ...` | `agg` | agg only; using it in a row reports "aggregates cannot mix" |
+| `expr agg expr ?r int -> ...` | `agg` | agg only; using it in a row reports "aggregates cannot mix" |
 | both `agg` and `win` arguments | — | an error (`Agg ⊔ Win` is undefined in `mix`) |
 
 ### Why this is option C
@@ -658,13 +658,13 @@ This is exactly the HM implementation form of `∀ (g : Phase). expr g ?r int` �
 
 - option A (writing `expr row ?r` out in full on the surface) is unnecessary: a
   phase variable can already express polymorphism
-- option B (an outer constructor) is already in use: `agg (expr ?r ...)` has
+- option B (an outer constructor) is already in use: `expr agg expr ?r ...` has
   exactly this shape, and it **decides** the phase
 - option C **is already the status quo**
 
 **So the audit's §7 item 2, "an implementation defect", is a wrong judgement** and
 should be downgraded to "a documentation gap": users cannot see that the shape
-`agg (expr ...)` pins the phase, but that is only a missing explanation, not an
+`expr agg expr ...` pins the phase, but that is only a missing explanation, not an
 inconsistent type system.
 
 ### What really remains
@@ -674,7 +674,7 @@ inconsistent type system.
    context accepts". This is an **approximation**: a caller that needs agg cannot
    read that out of the scheme.
 2. Users cannot **explicitly** require a phase (e.g. "this helper only accepts agg
-   arguments"); the only route is the indirect shape `agg (expr ...)`.
+   arguments"); the only route is the indirect shape `expr agg expr ...`.
 3. `expr agg ?r` does not exist syntactically (`expr` takes only 2 type
    arguments), so of the three options in §8.1, the **syntactic forms** of A and C
    do not exist.

@@ -386,7 +386,7 @@ pub(crate) struct TemplateFn {
 
 /// An aggregate modifier awaiting its arguments.
 ///
-/// The aggregate is a *value* (`agg (expr ?r a)` is a type), so modifying one is
+/// The aggregate is a *value* (`expr agg expr ?r a` is a type), so modifying one is
 /// ordinary application: the arguments arrive one at a time and the rewrite
 /// happens when the last one does. Storing them as `Value`s rather than as
 /// finished expressions is what lets `over`'s first argument be a window spec.

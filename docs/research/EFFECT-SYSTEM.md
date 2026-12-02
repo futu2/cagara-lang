@@ -146,7 +146,7 @@ gives reflexivity and a bottom; `mix p q = q ∧ mix q p = p` holds only when
 **There is no unique maximum**: `agg` and `win` are both maximal. That is the same
 fact as the two undefined joins.
 
-**A common misreading**: `over : winspec ?r -> agg (expr ?r a) -> win (expr ?r a)`
+**A common misreading**: `over : winspec ?r -> expr agg expr ?r a -> expr win expr ?r a`
 is a **function** that turns an `agg` into a `win`. It is not an edge `agg ≤ win`.
 See §10.
 

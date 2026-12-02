@@ -20,8 +20,8 @@ pub type DefId = (usize, usize);
 ///
 /// Read from the template's **declared** signature, not from its resolved
 /// scheme: `upper : expr ?r string -> expr ?r string` is a scalar template,
-/// `sum : expr ?r a -> agg (expr ?r a)` an aggregate, `rowNumber : winspec ?r a ->
-/// win (expr ?r a)` a window function. The declared form is the only place that
+/// `sum : expr ?r a -> expr agg expr ?r a` an aggregate, `rowNumber : winspec ?r a ->
+/// expr win expr ?r a` a window function. The declared form is the only place that
 /// distinction survives, because once a template is applied its scheme says
 /// what it *returned*, not which node built it.
 ///
@@ -34,9 +34,9 @@ pub type DefId = (usize, usize);
 pub enum TemplateKind {
     /// A scalar template: `expr ?r a`.
     Scalar,
-    /// An aggregate template: `agg (expr ?r a)`.
+    /// An aggregate template: `expr agg expr ?r a`.
     Agg,
-    /// A window function: `win (expr ?r a)`.
+    /// A window function: `expr win expr ?r a`.
     Win,
 }
 
@@ -94,8 +94,14 @@ impl Resolved {
 /// been two silently different answers, not a compile error.
 ///
 /// Read from the type expression rather than the resolved scheme because only
-/// the declared form distinguishes `expr ?r a` from `agg (expr ?r a)`; after
-/// resolution both are just the result type.
+/// the declared form carries the phase; after resolution a phase variable is
+/// just another unknown.
+///
+/// The phase is `expr`'s **first** argument now: `expr agg ?r int` is an
+/// aggregate template and `expr win ?r int` is a window. The older nested
+/// spelling (`agg (expr ?r int)`) is accepted here too, because a `.cagara` file
+/// written before the change should still be read as what it meant rather than
+/// silently becoming a scalar template.
 pub fn declared_template_kind(d: &ast::Def) -> TemplateKind {
     use ast::TypeExpr;
     let Some(mut t) = d.ty.as_ref() else {
@@ -106,8 +112,17 @@ pub fn declared_template_kind(d: &ast::Def) -> TemplateKind {
         t = r;
     }
     match t {
+        // `agg (...)` / `win (...)` — the pre-change spelling.
         TypeExpr::App { head, .. } if head == "agg" => TemplateKind::Agg,
         TypeExpr::App { head, .. } if head == "win" => TemplateKind::Win,
+        // `expr <phase> <row> <value>` — the phase decides.
+        TypeExpr::App { head, args, .. } if head == "expr" && !args.is_empty() => {
+            match &args[0] {
+                TypeExpr::App { head, .. } if head == "agg" => TemplateKind::Agg,
+                TypeExpr::App { head, .. } if head == "win" => TemplateKind::Win,
+                _ => TemplateKind::Scalar,
+            }
+        }
         _ => TemplateKind::Scalar,
     }
 }

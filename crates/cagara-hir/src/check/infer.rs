@@ -526,7 +526,7 @@ impl<'w> Checker<'w> {
             return match ann {
                 Some(t) => {
                     // A **projection** primitive exposes `expr ?r (row ?s)` (or,
-                    // for the aggregate stage, `agg (expr ?r (row ?s))`) at the
+                    // for the aggregate stage, `expr agg expr ?r (row ?s)`) at the
                     // surface, while its internal type carries the row of field
                     // expressions separately so the constraint solver can
                     // validate and lower the stage. Every other primitive's
@@ -974,8 +974,8 @@ impl<'w> Checker<'w> {
                         //
                         // The phase used to be **implicit**: a signature wrote
                         // `expr ?r a` and the phase was recovered from the
-                        // signature's shape, with `agg (expr ?r a)` /
-                        // `win (expr ?r a)` as the way to say "the aggregate
+                        // signature's shape, with `expr agg expr ?r a` /
+                        // `expr win expr ?r a` as the way to say "the aggregate
                         // phase". That gave one type two spellings, and the
                         // nested one was the redundant one — the internal
                         // representation was always
@@ -1118,7 +1118,7 @@ impl<'w> Checker<'w> {
                     }
                     // `agg` and `win` are **phases**, not type constructors: they
                     // appear only as `expr`'s first argument. The nested form
-                    // `agg (expr ?r a)` is gone — it was a second spelling for
+                    // `expr agg expr ?r a` is gone — it was a second spelling for
                     // `expr agg r a`.
                     "agg" | "win" => Ok(con(name)),
                     _ => {
@@ -1775,7 +1775,7 @@ impl<'w> Checker<'w> {
     ) -> R<Ty> {
         match &e.kind {
             // A record literal is the surface argument of a `row`-typed
-            // position: `expr ?r (row ?s)`, `agg (expr ?r (row ?s))`, a `winspec`.
+            // position: `expr ?r (row ?s)`, `expr agg expr ?r (row ?s)`, a `winspec`.
             // Its fields are named, so the expected row supplies each field's
             // type rather than each field being unified against a fresh
             // variable.
@@ -3081,7 +3081,7 @@ impl<'w> Checker<'w> {
     /// one. A free row means the expression is built from constants, which is
     /// what makes `year currentDate` a value.
     ///
-    /// The phase matters too: an aggregate (`agg (expr row ?r a)`) has a free
+    /// The phase matters too: an aggregate (`expr agg expr row ?r a`) has a free
     /// inner row in the same way, and it is *not* a value — it is a row
     /// computation, which the phase slot says.
     fn is_row_free(&self, ea: &[Ty]) -> bool {
@@ -3221,7 +3221,7 @@ impl<'w> Checker<'w> {
     /// this use.
     /// Is `over` being given a function that is already a window?
     ///
-    /// `over : winspec ?r -> agg (expr ?r a) -> win (expr ?r a)` turns an *aggregate* into a
+    /// `over : winspec ?r -> expr agg expr ?r a -> expr win expr ?r a` turns an *aggregate* into a
     /// window. `rowNumber` and its relatives are already `winspec ?r -> win (…)`, so
     /// `over { … } (rowNumber)` cannot type-check — and the reader who wrote it most
     /// likely wanted `rowNumber { … }`, which is the same spec without the wrapper.
@@ -3359,7 +3359,7 @@ impl<'w> Checker<'w> {
             _ => return None,
         };
         // Is the left operand something a number cannot be? A stage is a function;
-        // `sum` is an `expr ?r a -> agg (expr ?r a)`, and `sum - 1` is the same slip in
+        // `sum` is an `expr ?r a -> expr agg expr ?r a`, and `sum - 1` is the same slip in
         // a field. A plain number or column is neither, and is left alone — which is
         // why the name's *type* is looked up rather than its spelling.
         let binding = self.env.scope.get(callee).cloned()?;
@@ -3371,7 +3371,7 @@ impl<'w> Checker<'w> {
         let resolved = self.resolve(&ty);
         let not_a_number = match &resolved {
             // A stage: `limit`, `where`, `order` — and `sum`, whose result is an
-            // `agg (expr ?r a)`.
+            // `expr agg expr ?r a`.
             Ty::Fun(..) => true,
             other => {
                 let shown = self.show(other);
@@ -3702,13 +3702,13 @@ impl<'w> Checker<'w> {
             Filtered | DistinctAgg | Over => {
                 // `filtered p a`, `distinctAgg a`, `over spec a`: the aggregate
                 // keeps its own result type, so the signature says what it
-                // says and the arena rewrites the SQL. `agg (expr ?r a)` is the
+                // says and the arena rewrites the SQL. `expr agg expr ?r a` is the
                 // type of an aggregate whose argument is one row expression —
                 // every aggregate here is one.
                 let (r, a) = (self.fresh_row(), self.fresh());
                 // One representation for an aggregate expression: the phase is
                 // `expr`'s first slot, never an outer head. `conv` already builds
-                // it that way for a signature written `agg (expr ?r ?a)`, so
+                // it that way for a signature written `expr agg expr ?r ?a`, so
                 // building `Ty::Con("agg", [..])` here made one thing two types
                 // depending on whether a user or this function wrote it, and
                 // every reader downstream had to handle both.

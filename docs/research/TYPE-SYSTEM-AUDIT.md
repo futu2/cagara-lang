@@ -109,8 +109,8 @@ context"; it is **decided by the shape of the signature itself** (`infer.rs:820-
 | signature shape | phase |
 |---|---|
 | `expr ?r a` | **fresh variable → quantified by `generalize_with`** |
-| `agg (expr ?r a)` as a parameter | `agg` |
-| `win (expr ?r a)` as a parameter | `win` |
+| `expr agg expr ?r a` as a parameter | `agg` |
+| `expr win expr ?r a` as a parameter | `win` |
 | both an agg and a win parameter | error |
 
 That is, `expr ?r a` is the HM form of `∀ (g : Phase). expr g ?r a` -- **it is
@@ -120,18 +120,18 @@ HM approach).
 Measured:
 
 - `expr ?r int -> expr ?r int` **works** in both a row and an agg position
-- `agg (expr ?r int) -> ...` **only** works in an agg position
+- `expr agg expr ?r int -> ...` **only** works in an agg position
 
 The comment on `scheme_result_expr` (`ty.rs:610`) confirms it: "A variable phase in a
 polymorphic signature: the call site's own phase is what matters".
 
 So this is not an implementation defect but **missing documentation**: the user
-cannot see that the shape `agg (expr ...)` pins the phase down. See
+cannot see that the shape `expr agg expr ...` pins the phase down. See
 `CORE-CALCULUS-V2.md` §11.
 
 The real remaining problems:
 1. `scheme_result_expr` always reports `Phase::Row` for a variable phase (an approximation, not exact)
-2. the user cannot **explicitly** demand a particular phase (only express it indirectly through `agg (expr ...)`)
+2. the user cannot **explicitly** demand a particular phase (only express it indirectly through `expr agg expr ...`)
 3. `expr agg ?r` does not exist syntactically (`expr` takes only 2 type arguments)
 
 **The way out** (see §7) applies only "if explicit syntax is to be added"; it is not a bug fix.
@@ -305,7 +305,7 @@ inference.
 - Advantage: syntax is semantics; `conv` becomes a pure syntactic translation.
 - Drawback: every signature gains a word; the whole prelude has to change.
 
-**B. Drop the internal phase and use an outer constructor**: `expr ?r a`, `agg (expr ?r a)`, `win (expr ?r a)`.
+**B. Drop the internal phase and use an outer constructor**: `expr ?r a`, `expr agg expr ?r a`, `expr win expr ?r a`.
 - Advantage: `expr` has only one meaning; the phase is structure.
 - Drawback: `_+_` and friends would have to accept both `expr` and `agg (expr)`, needing overloading or subtyping.
 

@@ -1,9 +1,9 @@
 //! Type checker: Hindley–Milner inference with extensible (Rémy-style) rows,
 //! run over the source AST.
 //!
-//! - Surface types: `expr ?r a` (row expression), `agg (expr ?r a)` and
-//!   `win (expr ?r a)`. Internally one `expr` constructor carries a phase slot
-//!   (`row`, `agg`, `win`, or a variable), so `agg (expr ?r a)` is `expr` at
+//! - Surface types: `expr ?r a` (row expression), `expr agg expr ?r a` and
+//!   `expr win expr ?r a`. Internally one `expr` constructor carries a phase slot
+//!   (`row`, `agg`, `win`, or a variable), so `expr agg expr ?r a` is `expr` at
 //!   phase `agg`. A plain `expr` in a signature is phase-polymorphic, shared
 //!   across the signature (so `_+_` also works on aggregates and windows),
 //!   except when the result is `agg`/`win`: then its `expr` arguments must be

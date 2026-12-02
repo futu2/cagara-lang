@@ -194,8 +194,8 @@ The two undefined cases get different messages:
 | `row ⊔ agg` | "aggregates cannot mix with ungrouped columns" |
 | `agg ⊔ win` | "use `agg` first, then `select` the window" |
 
-**`over` is not an edge of the order.** `over : winspec ?r -> agg (expr ?r a) ->
-win (expr ?r a)` is a function that turns an `agg` into a `win`; it does not imply
+**`over` is not an edge of the order.** `over : winspec ?r -> expr agg expr ?r a ->
+expr win expr ?r a` is a function that turns an `agg` into a `win`; it does not imply
 `agg ≤ win` (measured: a `win` still cannot appear where only `agg` is accepted).
 See `EFFECT-SYSTEM.md` §10.
 
@@ -240,8 +240,8 @@ When a signature says a bare `expr ?r A`, the `g` is a **quantified variable**:
 | Argument/result shape in the signature | `g` |
 |---|---|
 | bare `expr ?r A` | a fresh variable (polymorphic) |
-| an argument is `agg (expr ?r A)` | `agg` |
-| an argument is `win (expr ?r A)` | `win` |
+| an argument is `expr agg expr ?r A` | `agg` |
+| an argument is `expr win expr ?r A` | `win` |
 | both at once | error (§3's undefined case) |
 
 **Measured**:

@@ -246,7 +246,7 @@ impl Printer {
             // `expr <phase> <row> <value>` — all three slots, in that order.
             //
             // The phase used to be *hidden*: a type with the aggregate phase
-            // printed as `agg (expr ?g ?r int)`, which is the nested spelling the
+            // printed as `expr agg expr ?g ?r int`, which is the nested spelling the
             // language no longer accepts. Printing it that way meant `--types`
             // told a reader to write something that would not parse.
             Ty::Con("expr", a) if a.len() == 3 => {

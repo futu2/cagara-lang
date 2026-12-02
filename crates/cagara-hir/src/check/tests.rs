@@ -433,11 +433,11 @@ fn row_polymorphic_predicate() {
     // The literal stays polymorphic until the column type is known.
     assert_eq!(
         ty("adult = .age >= 18\n", "adult"),
-        "expr ?g { age = ?a | ?b } bool"
+        "expr ?a { age = ?b | ?c } bool"
     );
     assert_eq!(
         ty("named = .name == \"x\"\n", "named"),
-        "expr ?g { name = ?a | ?b } bool"
+        "expr ?a { name = ?b | ?c } bool"
     );
 }
 
@@ -447,7 +447,7 @@ fn aggregate_types_print_wrapped() {
     // an implementation detail, so the check is on the shape.
     let total = ty("total = sum .amount\n", "total");
     assert!(
-        total.starts_with("agg (expr { amount = ") && total.contains("(maybe "),
+        total.starts_with("expr agg { amount = ") && total.contains("(maybe "),
         "{total}"
     );
     assert_eq!(
@@ -529,10 +529,10 @@ fn query_output_rows() {
 
 /// A window function wrapped in `over` says so, instead of reporting the overload.
 ///
-/// `over : winspec ?r -> agg (expr ?r a) -> win (expr ?r a)` turns an *aggregate* into a
+/// `over : winspec ?r -> expr agg expr ?r a -> expr win expr ?r a` turns an *aggregate* into a
 /// window. `rowNumber` and its relatives are already `winspec ?r -> win (…)`, so
 /// `over spec (rowNumber)` cannot type-check — and the mismatch that surfaced said
-/// `expected agg (…), found winspec ?a -> win (expr ?a int)`, which is true but never
+/// `expected agg (…), found winspec ?a -> expr win expr ?a int`, which is true but never
 /// says the function takes the spec itself.
 #[test]
 fn over_applied_to_a_window_function_explains_itself() {
@@ -1195,12 +1195,12 @@ fn polymorphic_field_helpers_are_independent_of_definition_order() {
             let rs = types(&source);
             assert_eq!(
                 result(&rs, "adult").as_deref(),
-                Ok("expr ?g { age = ?a | ?b } bool"),
+                Ok("expr ?a { age = ?b | ?c } bool"),
                 "the helper scheme changed with declaration/use order: {rs:?}"
             );
             assert_eq!(
                 result(&rs, "named").as_deref(),
-                Ok("expr ?g { name = ?a | ?b } bool"),
+                Ok("expr ?a { name = ?b | ?c } bool"),
                 "the helper scheme changed with declaration/use order: {rs:?}"
             );
             // Row field order is a separate presentation detail of the
@@ -2482,7 +2482,7 @@ fn constants_keep_their_polymorphic_type_when_unused() {
     // `.age >= 18` may be int or float; checking it must not narrow the
     // literal, so the definition stays usable at both widths.
     let src = "adult = .age >= 18\n";
-    assert_eq!(ty(src, "adult"), "expr ?g { age = ?a | ?b } bool");
+    assert_eq!(ty(src, "adult"), "expr ?a { age = ?b | ?c } bool");
     // Used on an int column.
     ty(
         &format!("{src}q = users & where (adult) & select {{ a = .age }}\n"),

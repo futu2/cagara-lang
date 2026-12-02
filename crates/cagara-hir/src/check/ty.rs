@@ -461,7 +461,7 @@ pub(crate) fn remove_key(k: Ty, r: Ty) -> Ty {
 /// The type of a projection/update record argument.
 ///
 /// Surface signatures spell this as `expr ?r (row ?s)` (or
-/// `agg (expr ?r (row ?s))` for the aggregate stage), but a record literal is
+/// `expr agg expr ?r (row ?s)` for the aggregate stage), but a record literal is
 /// not itself a scalar expression. The extra `fields` slot retains the record
 /// of column expressions that the stage constraint consumes, while `output` is
 /// the row of resulting column values exposed by the signature.
@@ -796,13 +796,13 @@ pub(crate) fn scheme_view(t: &Ty) -> SchemeView {
 
 /// The phase a scheme's result sits in, and the scalar inside it.
 ///
-/// `sum : expr ?r int -> agg (expr ?r (maybe int))` returns an *aggregate*
+/// `sum : expr ?r int -> expr agg expr ?r (maybe int)` returns an *aggregate*
 /// expression, so a call to it is `CheckedExpr::agg_template`, not a scalar
 /// template.
 ///
 /// The phase is the **first argument of the `expr` constructor**, not an outer
 /// head: the checker writes `expr(con("agg"), r, a)`, which prints as
-/// `agg (expr ?r a)`. The match on `args[0]` below is therefore against
+/// `expr agg expr ?r a`. The match on `args[0]` below is therefore against
 /// `Con("agg", [])` — the *phase value*, zero arguments — and not against an
 /// expression wrapped in an aggregate, which is the form that no longer exists
 /// (see `docs/research/TYPE-SYSTEM-SPEC.md` §2.2).

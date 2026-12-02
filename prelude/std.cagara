@@ -756,8 +756,8 @@ _??_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) =
 --- Kept because the subject-last order is what makes a default reusable:
 --- `orZero = coalesce 0` is a function, where `x => x ?? 0` is a lambda around
 --- one. A nullable fallback leaves the result nullable.
-coalesce : expr col ?r ?a -> expr col ?r (maybe ?a) -> expr col ?r ?a = fallback => x => x ?? fallback
-coalesce : expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) = fallback => x =>
+coalesce : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) -> expr ?g ?r ?a = fallback => x => x ?? fallback
+coalesce : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) = fallback => x =>
   x ?? fallback
 
 --- Lift a value into SQL nullability. Lifting an already nullable value

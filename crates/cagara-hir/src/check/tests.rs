@@ -1412,7 +1412,7 @@ fn join_errors() {
 fn update_merges_over_the_input_row() {
     assert_eq!(
         ty("u = update\n", "u"),
-        "expr ?g ?a (row ?b) -> query ?a -> query (merge ?a ?b)"
+        "expr col ?a (row ?b) -> query ?a -> query (merge ?a ?b)"
     );
     // An overwritten field keeps its position; the rest pass through.
     assert_eq!(
@@ -5020,7 +5020,7 @@ fn the_row_sigils_are_distinct_and_round_trip() {
     // `??r` in the parameter, `?a` in the value: the printed type keeps both.
     assert_eq!(
         ty("f = (p : expr ?g ??r string) => p\n", "f"),
-        "expr ?g ??r string -> expr ?g ?a string"
+        "expr ?a ??r string -> expr ?a ?b string"
     );
     // A row variable of kind `Row` can stand where a row belongs.
     assert_eq!(

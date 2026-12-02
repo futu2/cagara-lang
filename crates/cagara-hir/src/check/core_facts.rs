@@ -116,13 +116,11 @@ pub fn declared_template_kind(d: &ast::Def) -> TemplateKind {
         TypeExpr::App { head, .. } if head == "agg" => TemplateKind::Agg,
         TypeExpr::App { head, .. } if head == "win" => TemplateKind::Win,
         // `expr <phase> <row> <value>` — the phase decides.
-        TypeExpr::App { head, args, .. } if head == "expr" && !args.is_empty() => {
-            match &args[0] {
-                TypeExpr::App { head, .. } if head == "agg" => TemplateKind::Agg,
-                TypeExpr::App { head, .. } if head == "win" => TemplateKind::Win,
-                _ => TemplateKind::Scalar,
-            }
-        }
+        TypeExpr::App { head, args, .. } if head == "expr" && !args.is_empty() => match &args[0] {
+            TypeExpr::App { head, .. } if head == "agg" => TemplateKind::Agg,
+            TypeExpr::App { head, .. } if head == "win" => TemplateKind::Win,
+            _ => TemplateKind::Scalar,
+        },
         _ => TemplateKind::Scalar,
     }
 }

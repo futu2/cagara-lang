@@ -800,10 +800,12 @@ fn types_break_at_the_width() {
         "select : { n = string, m = int }\n  -> query {\n    id = int,\n    name = string,\n    email = string\n  }\n  -> query { n = string }"
     );
     // Operator names are kept; what does not parse stays on one line.
-    assert!(
-        format_type("_+_", "expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int", 20)
-            .starts_with("_+_ : expr ?g ?r int\n")
-    );
+    assert!(format_type(
+        "_+_",
+        "expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int",
+        20
+    )
+    .starts_with("_+_ : expr ?g ?r int\n"));
     assert_eq!(format_type("x", "(type error)", 80), "x : (type error)");
 }
 

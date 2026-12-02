@@ -974,8 +974,9 @@ mod tests {
         assert_eq!(s(r#"x = "a\\""#), r"a\");
         // The same unescaping serves `sql` templates, so a literal backslash
         // reaches the backend as one rather than vanishing.
-        let (m, _) =
-            lower_source("f : expr ?g ?r string -> expr ?g ?r string = sql \"REPLACE($1, '\\')\"\n");
+        let (m, _) = lower_source(
+            "f : expr ?g ?r string -> expr ?g ?r string = sql \"REPLACE($1, '\\')\"\n",
+        );
         assert_eq!(
             m.defs[0].body.kind,
             ExprKind::Sql(r"REPLACE($1, '\')".into())

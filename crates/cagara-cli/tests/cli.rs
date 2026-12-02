@@ -975,7 +975,10 @@ fn a_negative_stage_argument_explains_the_precedence() {
             err.contains(&format!("Write `{stage} (-1)`")),
             "{stage} names the fix: {err}"
         );
-        assert!(!err.contains("expr ?g ?a b"), "{stage}: no leaked type: {err}");
+        assert!(
+            !err.contains("expr ?g ?a b"),
+            "{stage}: no leaked type: {err}"
+        );
     }
     // The parenthesised spelling gets the stage's own refusal, which is about the
     // value rather than about parsing.

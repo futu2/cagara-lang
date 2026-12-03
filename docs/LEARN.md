@@ -334,10 +334,10 @@ the compiler's fixed table says. Every operator is fixed there — arithmetic,
 comparison, logic and concatenation, the pipeline, the joins, and all four
 combinators (`&`, `$`, `>>>`, `<<<`) alike — and the prelude supplies their
 meanings (see
-[Shorthands](#shorthands)). The gaps in the numbering leave room for the
-operators Cagara has that Haskell does not. The words `infixl` and `infixr`
-below are Haskell's names for associativity, used only to compare the two
-languages; they are not Cagara syntax.
+[Two spellings per stage](#two-spellings-per-stage-and-one-meaning)). The gaps
+in the numbering leave room for the operators Cagara has that Haskell does not.
+The words `infixl` and `infixr` below are Haskell's names for associativity,
+used only to compare the two languages; they are not Cagara syntax.
 
 Two associativities differ from Haskell on purpose, both harmless: `&&` and
 `||` are `infixl` where Haskell writes `infixr` (both are associative, so the
@@ -2075,19 +2075,29 @@ and `LIMIT` boundaries.
 ## 17. Command line
 
 ```
-cagara <file.cagara> [--dialect NAME] [--only DEF] [--pretty] [--optimize] [--types]
+cagara <file.cagara> [--dialect NAME] [--only DEF] [--arg VALUE]… [--param NAME[=VALUE]]…
+                     [--pretty] [--optimize] [--types] [--list]
 cagara fmt [--check] <files...>
 cagara doc [<files...|->] [--json] | --prelude | --check
+cagara check [--json] <path>...
 cagara lsp
+cagara --version
 ```
 
 | Flag | Effect |
 |---|---|
 | `--dialect NAME` | target a SQL dialect (`postgres`, `mysql`, `sqlite`, `duckdb`, `tsql`, `bigquery`, `snowflake`, `trino`, `spark`, ...) |
-| `--only DEF` | compile the named definition instead of `main` |
+| `--only DEF` | compile the named definition instead of `main`; `alias.DEF` reads one through an import alias |
+| `--arg VALUE` | supply a definition's argument, repeatable and applied in order |
+| `--param NAME[=VALUE]` | supply a definition the file leaves to its caller, as a literal |
 | `--types` | print inferred types instead of SQL |
 | `--pretty` | pretty-print the generated SQL |
 | `--optimize` | run the SQL optimizer |
+| `--list` | print every root query instead of only the entry point |
+
+The full description of each flag — the literal forms `--arg` and `--param`
+accept, what `--only alias.DEF` reaches, and the exit codes of `check` — is in
+[the reference](CAGARA.md#86-tooling).
 
 A file is compiled for its **entry point**, the definition named `main`:
 that is the one statement printed, so helpers do not bury the answer, and a

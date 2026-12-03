@@ -21,11 +21,15 @@ cargo install cargo-nextest --locked     # or: cargo binstall cargo-nextest
 
 ### Why nextest, and only nextest
 
-`cargo test` runs the workspace's 19 test *binaries* one after another, so a single
-30-second binary holds the run while the other fifteen cores idle: 103 s in total.
-`cargo nextest run --workspace` runs each test in its own process and the binaries
-concurrently, and takes **47 s** for the same 817 tests. It also reports each
-failure with its own captured output instead of interleaving everything.
+`cargo test` runs the workspace's 25 test *binaries* one after another, so a single
+slow binary holds the run while the other cores idle: 113 s on a sixteen-core
+machine. `cargo nextest run --workspace` runs each test in its own process and the
+binaries concurrently, and takes **66 s** for the same 893 tests. It also reports
+each failure with its own captured output instead of interleaving everything.
+
+Those two numbers are machine-dependent; the *ratio* is the point, and the counts
+to keep in step are the two in this paragraph (`cargo nextest list --workspace`
+prints the test count, and its `--list-type binaries-only` the binary count).
 
 One runner is the point. A local run and a CI run should mean the same thing, and
 two runners drift: a test that passes under one and fails under the other is a test

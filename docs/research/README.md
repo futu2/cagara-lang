@@ -8,6 +8,8 @@ was known at the time.
 | record | what it is |
 |---|---|
 | [`CORE-CALCULUS.md`](CORE-CALCULUS.md) | the core calculus: semantics layers, row types, phases, `maybe`, the stage boundary |
+| [`CORE-CALCULUS-V2.md`](CORE-CALCULUS-V2.md) | the calculus rewritten kinds-first from the implementation audit; its proposal was adopted, so its `expr ?r a` quotations are the pre-change syntax it argued against |
+| [`TYPE-SYSTEM-AUDIT.md`](TYPE-SYSTEM-AUDIT.md) | the rules that actually run in the implementation, each traced to a file and a line, and where each diverges from the draft |
 | [`QUERY-ALGEBRA.md`](QUERY-ALGEBRA.md) | candidate relational algebras, and the orthogonal decomposition that was chosen |
 | [`SQL-LOGIC-RESEARCH.md`](SQL-LOGIC-RESEARCH.md) | SQL's logic across seven layers, from relational calculus to U-semiring and structural recursion |
 | [`TYPE-SYSTEM-RESEARCH.md`](TYPE-SYSTEM-RESEARCH.md) | `ReaderT rowShape`, sugar-free expressions, and what stays checkable |

@@ -567,7 +567,7 @@ Casts are named by their destination and are explicit:
 | `toDecimal p s x` | `int`, `float`, `string` | `float` (SQL `DECIMAL(p,s)`) |
 | `tryInt x`, `tryFloat x` | `string` | `maybe int` / `maybe float` |
 | `tryDate x`, `tryTimestamp x` | `string` | `maybe date` / `maybe timestamp` |
-| `tryDecimal p s x` | `string` | `maybe float` |
+| `tryDecimal p s x` | `string` | `maybe (decimal p s)` |
 
 `toInt` truncates a `float` toward zero; `toFloat` produces a 64-bit double. `try*` returns `maybe`;
 handle it (`coalesce 0 (tryInt .code)`). SQLite has no `TRY_CAST`; a `try*`
@@ -1289,9 +1289,9 @@ _$_    : (?a -> ?b) -> ?a -> ?b          f $ x      = f x
 _>>>_  : (?a -> ?b) -> (?b -> ?c) -> ?a -> ?c
 _<<<_  : (?b -> ?c) -> (?a -> ?b) -> ?a -> ?c
 id     : ?a -> ?a
-asc desc : expr ?g ?r ?a -> sortkey ?r
+asc desc : expr col ?r ?a -> sortkey ?r
 nullsFirst nullsLast : sortkey ?r -> sortkey ?r
-rename   : symbol ?to -> symbol ?from -> query ?r -> query (keyMap (renameSym ?to ?from) ?r)
+rename   : symbol ?to -> symbol ?from -> query ?r -> query (keyMap (labelRename ?from ?to) ?r)
 ```
 
 ### 7.2 Comparison, logic, arithmetic, strings
@@ -1311,17 +1311,17 @@ caseWhen               : the same function under an alias
 %                      : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int        (sign of dividend)
 <>                     : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string
 <>                     : expr ?g ?r (maybe string) -> expr ?g ?r (maybe string) -> expr ?g ?r (maybe string)
-concat                 : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string
+concat                 : expr col ?r string -> expr col ?r string -> expr col ?r string
 
 upper lower trim ltrim rtrim : expr ?g ?r string -> expr ?g ?r string
 length                 : expr ?g ?r string -> expr ?g ?r int
-substring              : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r string
+substring              : expr col ?r int -> expr col ?r int -> expr col ?r string -> expr col ?r string
 left right             : expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r string
-lpad rpad              : expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string
-replaceAll             : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string
+lpad rpad              : expr col ?r int -> expr col ?r string -> expr col ?r string -> expr col ?r string
+replaceAll             : expr col ?r string -> expr col ?r string -> expr col ?r string -> expr col ?r string
 strpos                 : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r int
 contains               : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool
-startsWith endsWith    : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool
+startsWith endsWith    : expr col ?r string -> expr col ?r string -> expr col ?r bool
 like ilike             : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool
 
 abs                    : expr ?g ?r int|float|decimal ?p ?s -> same
@@ -1330,7 +1330,7 @@ round                  : expr ?g ?r float -> expr ?g ?r float
 roundTo                : expr ?g ?r int -> expr ?g ?r float -> expr ?g ?r float
 floor ceil             : expr ?g ?r float -> expr ?g ?r float
 sqrt                   : expr ?g ?r float -> expr ?g ?r float
-cbrt                   : expr ?g ?r float -> expr ?g ?r float
+cbrt                   : expr col ?r float -> expr col ?r float
 exp ln                 : expr ?g ?r float -> expr ?g ?r float
 log2 log10             : expr ?g ?r float -> expr ?g ?r float
 logBase                : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float
@@ -1339,7 +1339,7 @@ radians degrees        : expr ?g ?r float -> expr ?g ?r float
 sign                   : expr ?g ?r int -> expr ?g ?r int;  expr r float -> expr r int
 greatest least         : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a     (two arguments)
 
-between                : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r bool   between lo hi x
+between                : expr col ?r ?a -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r bool   between lo hi x
 ratio                  : expr ?g ?r int|float -> ... -> expr ?g ?r float            ratio whole part
 percentOf              : expr ?g ?r int|float -> ... -> expr ?g ?r float            percentOf whole part
 chr ascii              : expr ?g ?r int -> expr ?g ?r string / expr ?g ?r string -> expr ?g ?r int
@@ -1409,10 +1409,10 @@ tryInt       : expr ?g ?r string -> expr ?g ?r (maybe int)
 tryFloat     : expr ?g ?r string -> expr ?g ?r (maybe float)
 tryDate      : expr ?g ?r string -> expr ?g ?r (maybe date)
 tryTimestamp : expr ?g ?r string -> expr ?g ?r (maybe timestamp)
-tryDecimal   : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r (maybe float)
+tryDecimal   : expr col ?r int -> expr col ?r int -> expr col ?r string -> expr col ?r (maybe (decimal ?p ?s))
 fromString   : expr ?g ?r string -> expr ?g ?r int|float|date     (overloaded; may be ambiguous)
-fromInt      : expr ?g ?r int -> expr ?g ?r float
-fromFloat    : expr ?g ?r float -> expr ?g ?r int
+fromInt      : expr col ?r int -> expr col ?r float
+fromFloat    : expr col ?r float -> expr col ?r int
 ```
 
 `toDecimal 18 2 .amount` emits `CAST(amount AS DECIMAL(18, 2))`; the language type stays `float`.
@@ -1422,17 +1422,17 @@ the backend casts to the matching SQL width rather than a 32-bit `INT`/`FLOAT`.
 ### 7.4 Dates and timestamps
 
 ```text
-currentDate      : expr ?g ?r date
-currentTimestamp : expr ?g ?r timestamp
-now              : expr ?g ?r timestamp
-yesterday        : expr ?g ?r date
+currentDate      : date
+currentTimestamp : timestamp
+now              : expr col ?r timestamp
+yesterday        : expr col ?r date
 
 toDate           : expr ?g ?r timestamp|string -> expr ?g ?r date
 toTimestamp      : expr ?g ?r date|string -> expr ?g ?r timestamp
 parseDate        : string -> expr ?g ?r string -> expr ?g ?r date
-parseTimestamp   : string -> expr ?g ?r string -> expr ?g ?r timestamp
+parseTimestamp   : string -> expr col ?r string -> expr col ?r timestamp
 formatDate       : string -> expr ?g ?r date -> expr ?g ?r string
-formatTimestamp  : string -> expr ?g ?r timestamp -> expr ?g ?r string
+formatTimestamp  : string -> expr col ?r timestamp -> expr col ?r string
 
 addDays addWeeks addMonths addQuarters addYears
                  : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date
@@ -1452,10 +1452,10 @@ monthName monthAbbrev dayName dayAbbrev
                  : expr ?g ?r date|timestamp -> expr ?g ?r string
 
 daysBetween      : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
-weeksBetween     : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
-monthsBetween    : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
-quartersBetween  : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
-yearsBetween     : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int
+weeksBetween     : expr col ?r date -> expr col ?r date -> expr col ?r int
+monthsBetween    : expr col ?r date -> expr col ?r date -> expr col ?r int
+quartersBetween  : expr col ?r date -> expr col ?r date -> expr col ?r int
+yearsBetween     : expr col ?r date -> expr col ?r date -> expr col ?r int
 secondsBetween minutesBetween hoursBetween
                  : expr ?g ?r timestamp -> expr ?g ?r timestamp -> expr ?g ?r int
 ```
@@ -1510,8 +1510,8 @@ nullIf     : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r (maybe ?a)
 isNull     : expr ?g ?r (maybe ?a) -> expr ?g ?r bool
 isNotNull  : expr ?g ?r (maybe ?a) -> expr ?g ?r bool
 isTrue     : expr ?g ?r (maybe bool) -> expr ?g ?r bool
-eqMaybe    : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r bool
-whereTrue  : expr ?g ?r (maybe bool) -> query ?r -> query ?r     (the nullable filter)
+eqMaybe    : expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) -> expr col ?r bool
+whereTrue  : expr col ?r (maybe bool) -> query ?r -> query ?r     (the nullable filter)
 ```
 
 `coalesce fallback value` takes the nullable value **last**: `coalesce 0 .score`,
@@ -1535,8 +1535,8 @@ divisor produces SQL NULL. If the divisor can be zero, use `safeDiv` or `safeMod
 checker requires the caller to handle that possibility:
 
 ```text
-safeDiv    : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r (maybe int)   safeDiv b a  = a / b, or NULL when b = 0
-safeMod    : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r (maybe int)   safeMod b a  = a % b, or NULL when b = 0
+safeDiv    : expr col ?r int -> expr col ?r int -> expr col ?r (maybe int)   safeDiv b a  = a / b, or NULL when b = 0
+safeMod    : expr col ?r int -> expr col ?r int -> expr col ?r (maybe int)   safeMod b a  = a % b, or NULL when b = 0
 ```
 
 `toBool` and `tryBool` read the spellings warehouses actually hold (`"true"`/`"t"`/`"yes"`/`"y"`/`"1"`
@@ -1548,25 +1548,25 @@ not vocabulary to reach for.
 
 ```text
 count              : expr agg ?r int                              COUNT(*)
-countOf            : expr ?g ?r ?a -> expr agg ?r int                  COUNT(x)
-countOf            : expr ?g ?r (maybe ?a) -> expr agg ?r int          COUNT(x)
-countDistinct      : expr ?g ?r ?a -> expr agg ?r int                  COUNT(DISTINCT x)
-countDistinct      : expr ?g ?r (maybe ?a) -> expr agg ?r int          COUNT(DISTINCT x)
-countOfMaybe       : expr ?g ?r (maybe ?a) -> expr agg ?r int          COUNT(x), stated as nullable
-countDistinctMaybe : expr ?g ?r (maybe ?a) -> expr agg ?r int          COUNT(DISTINCT x), stated as nullable
+countOf            : expr col ?r ?a -> expr agg ?r int                  COUNT(x)
+countOf            : expr col ?r (maybe ?a) -> expr agg ?r int          COUNT(x)
+countDistinct      : expr col ?r ?a -> expr agg ?r int                  COUNT(DISTINCT x)
+countDistinct      : expr col ?r (maybe ?a) -> expr agg ?r int          COUNT(DISTINCT x)
+countOfMaybe       : expr col ?r (maybe ?a) -> expr agg ?r int          COUNT(x), stated as nullable
+countDistinctMaybe : expr col ?r (maybe ?a) -> expr agg ?r int          COUNT(DISTINCT x), stated as nullable
 
-sum : expr ?g ?r int -> expr agg ?r (maybe int)        sum : expr r (maybe int) -> agg (expr r (maybe int))
-sum : expr ?g ?r float -> expr agg ?r (maybe float)    sum : expr r (maybe float) -> agg (expr r (maybe float))
-avg : expr ?g ?r int -> expr agg ?r (maybe float)      avg : expr r (maybe int) -> agg (expr r (maybe float))
-avg : expr ?g ?r float -> expr agg ?r (maybe float)    avg : expr r (maybe float) -> agg (expr r (maybe float))
-min : expr ?g ?r ?a -> expr agg ?r (maybe ?a)            min : expr r (maybe a) -> agg (expr r (maybe a))
-max : expr ?g ?r ?a -> expr agg ?r (maybe ?a)            max : expr r (maybe a) -> agg (expr r (maybe a))
+sum : expr col ?r int -> expr agg ?r (maybe int)        sum : expr r (maybe int) -> agg (expr r (maybe int))
+sum : expr col ?r float -> expr agg ?r (maybe float)    sum : expr r (maybe float) -> agg (expr r (maybe float))
+avg : expr col ?r int -> expr agg ?r (maybe float)      avg : expr r (maybe int) -> agg (expr r (maybe float))
+avg : expr col ?r float -> expr agg ?r (maybe float)    avg : expr r (maybe float) -> agg (expr r (maybe float))
+min : expr col ?r ?a -> expr agg ?r (maybe ?a)            min : expr r (maybe a) -> agg (expr r (maybe a))
+max : expr col ?r ?a -> expr agg ?r (maybe ?a)            max : expr r (maybe a) -> agg (expr r (maybe a))
 
-arrayAgg : expr ?g ?r ?a -> expr agg ?r (list ?a)       ARRAY_AGG(x) — a list column
+arrayAgg : expr col ?r ?a -> expr agg ?r (list ?a)       ARRAY_AGG(x) — a list column
 
-filtered    : expr ?g ?r bool -> expr agg ?r ?a -> expr agg ?r ?a
+filtered    : expr col ?r bool -> expr agg ?r ?a -> expr agg ?r ?a
 distinctAgg : expr agg ?r ?a -> expr agg ?r ?a
-filtered    : expr ?g ?r bool -> expr agg ?r (maybe ?a) -> expr agg ?r (maybe ?a)
+filtered    : expr col ?r bool -> expr agg ?r (maybe ?a) -> expr agg ?r (maybe ?a)
 distinctAgg : expr agg ?r (maybe ?a) -> expr agg ?r (maybe ?a)
 over        : winspec ?r -> expr agg ?r ?a -> expr win ?r ?a
 over        : winspec ?r -> expr agg ?r (maybe ?a) -> expr win ?r (maybe ?a)
@@ -1619,7 +1619,7 @@ rows range groups        : bound -> bound -> frame
 unboundedPreceding       : bound
 unboundedFollowing       : bound
 currentRow               : bound
-preceding following      : expr ?g ?r int -> bound
+preceding following      : expr col ?r int -> bound
 wholePartition           : frame
 runningFrame             : frame
 ```

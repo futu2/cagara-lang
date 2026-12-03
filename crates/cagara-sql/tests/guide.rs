@@ -98,78 +98,39 @@ fn documented() -> BTreeMap<String, String> {
     out
 }
 
-/// The stage shorthands in the fixed table and their prelude meanings, as
-/// `symbol -> stage`.
-///
-/// The symbol comes from `ops.rs`; the definition in the prelude is
-/// `_&X_ : ... = body`. The stage is read from the **body's final call**, which
-/// is the only place it appears:
-///
-/// ```text
-/// _&-_ : query ?r -> expr ?g ?r int -> query ?r = q => n => limit n q
-///                                                      ^^^^^
-/// _&?_ : query ?r -> expr ?g ?r bool -> query ?r = q => pred => where pred q
-///                                                        ^^^^^
-/// ```
-///
-/// Two earlier attempts at this read the wrong thing and both were caught by the
-/// floor below rather than by review. Reading the body's *last* identifier picked
-/// up the parameter (`n` for `&-`); reading the *type annotation* picked up the
-/// first type (`bool` for `&?`). Neither the annotation nor the parameter list
-/// names the stage.
-///
-/// The search is for a line that *starts* with the definition name, because
-/// the prelude also contains a commented-out example of exactly this form —
-/// a plain `find` over the text matches the comment first, which is how the
-/// `&^` row was read as `...` on the first attempt.
-///
-/// The shorthands the language has, and what each means.
-///
-/// The **symbols** come from the core's fixed table, which is the only place a
-/// shorthand's spelling lives. The **meaning** comes from the prelude, as
-/// the `_&^_` definition — spelling and meaning are two different facts and
-/// live in two places.
+/// Read the callee from each definition's body, independently of line
+/// wrapping, type annotations and the names chosen for lambda parameters.
 fn shorthands() -> BTreeMap<String, String> {
-    let text = ["prelude/core.cagara", "prelude/std.cagara"]
-        .iter()
-        .map(|p| std::fs::read_to_string(repo_root().join(p)).expect(p))
-        .collect::<String>();
-    let ops = std::fs::read_to_string(repo_root().join("crates/cagara-syntax/src/ops.rs"))
-        .expect("ops.rs");
-    let mut symbols: Vec<String> = Vec::new();
-    for line in ops.lines() {
-        // `("&|", Fixity::left(1)),` — a shorthand. Bare `&` is the pipe, and
-        // `&&` is logic rather than a shorthand, so the pipe level is what
-        // tells them apart: only shorthands sit at `&`'s own level.
-        let t = line.trim();
-        let Some(rest) = t.strip_prefix("(\"") else {
-            continue;
-        };
-        let Some((sym, fixity)) = rest.split_once('"') else {
-            continue;
-        };
-        if sym.len() > 1 && sym.starts_with('&') && fixity.contains("left(1)") {
-            symbols.push(sym.to_string());
-        }
-    }
-
-    let mut out = BTreeMap::new();
-    for sym in &symbols {
-        let needle = format!("_&{}_", &sym[1..]);
-        let Some(line) = text.lines().find(|l| l.starts_with(&needle)) else {
-            continue;
-        };
-        let Some((_, body)) = line.split_once('=') else {
-            continue;
-        };
-        // The callee of the final application, after the last `=>`.
-        let after = body.rsplit("=>").next().unwrap_or(body).trim();
-        let stage = after.split_whitespace().next().unwrap_or("");
-        if !stage.is_empty() {
-            out.insert(sym.clone(), stage.to_string());
-        }
-    }
-    out
+    use cagara_syntax::{
+        ast::{lower_source, ExprKind},
+        op_name, ops,
+    };
+    let (module, errors) = lower_source(concat!(
+        include_str!("../../../prelude/core.cagara"),
+        "\n",
+        include_str!("../../../prelude/std.cagara")
+    ));
+    assert!(errors.is_empty(), "{errors:?}");
+    ops()
+        .stages()
+        .into_iter()
+        .filter(|op| *op != "&")
+        .map(|op| {
+            let def = module
+                .defs
+                .iter()
+                .find(|d| d.name == op_name(op))
+                .expect("stage shorthand has no prelude definition");
+            let mut body = &def.body.kind;
+            loop {
+                match body {
+                    ExprKind::Lambda(_, e) | ExprKind::App(e, _) => body = &e.kind,
+                    ExprKind::Name(stage) => break (op.to_owned(), stage.clone()),
+                    _ => panic!("{} does not call a named stage", def.name),
+                }
+            }
+        })
+        .collect()
 }
 
 /// The guide's operator table and the language's fixed table must agree.

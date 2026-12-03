@@ -10,6 +10,9 @@ publish = false
 sqlglot-rust.workspace = true
 cagara-hir = { path = "../cagara-hir" }
 
+[dev-dependencies]
+cagara-syntax = { path = "../cagara-syntax" }
+
 # `tests/perf.rs` measures CPU time rather than wall time, so its budget means the
 # same thing on an idle machine and on a loaded one. That needs `getrusage`, which is
 # POSIX — so this is Unix only, and Windows uses the wall-clock fallback instead of

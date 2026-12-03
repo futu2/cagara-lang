@@ -64,7 +64,7 @@
           "name": "constant.language.boolean.cagara"
         },
         {
-          "match": "\\b(query|expr|agg|win|maybe|list|int|float|string|bool|date|timestamp|sortkey|winspec|bound|frame)\\b",
+          "match": "\\b(query|expr|row|mapValue|const|col|agg|win|maybe|list|int|float|string|bool|date|timestamp|sortkey|winspec|bound|frame)\\b",
           "name": "support.type.cagara"
         },
         {

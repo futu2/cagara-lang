@@ -90,6 +90,7 @@ name = "cagara-sql"
 version = "0.5.1"
 dependencies = [
  "cagara-hir",
+ "cagara-syntax",
  "libc",
  "sqlglot-rust",
 ]

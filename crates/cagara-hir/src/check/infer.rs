@@ -525,15 +525,10 @@ impl<'w> Checker<'w> {
             // and describes the primitive's behavior.
             return match ann {
                 Some(t) => {
-                    // A **projection** primitive exposes `expr ?g ?r (row ?s)` (or,
-                    // for the aggregate stage, `expr agg expr ?g ?r (row ?s)`) at the
-                    // surface, while its internal type carries the row of field
-                    // expressions separately so the constraint solver can
-                    // validate and lower the stage. Every other primitive's
-                    // signature *is* its type, and forcing the internal form on
-                    // one of those is a type error — which is why this asks the
-                    // table rather than mapping every name through it.
-                    if prim.is_projection() || prim.owns_row_rule() {
+                    // Compare declarations of compiler-typed stages with their
+                    // contracts. In particular, `update` must return the merge
+                    // of its input and its field values, not a fresh row.
+                    if prim.has_stage_contract() {
                         let internal = self.prim_type(prim, def.body.span);
                         // These primitives' *internal* type is their real signature,
                         // and it says something the surface annotation cannot: a join
@@ -565,7 +560,19 @@ impl<'w> Checker<'w> {
                 ))),
             };
         }
-        let t = self.infer(&mut Vec::new(), &def.body)?;
+        // A record introduction may lift individual fields. Propagate its
+        // expected schema through any enclosing lambdas, rather than comparing
+        // the synthesized arrow (where those fields still have raw types).
+        let mut introduction = &def.body.kind;
+        while let ExprKind::Lambda(_, body) = introduction {
+            introduction = &body.kind;
+        }
+        let t = match (&ann, introduction) {
+            (Some(expected), ExprKind::Record(_)) => {
+                self.check(&mut Vec::new(), &def.body, expected)?
+            }
+            _ => self.infer(&mut Vec::new(), &def.body)?,
+        };
         if let Some(a) = &ann {
             self.span = def.body.span;
             if let Some(msg) = self.signature_missing_columns(&t, a) {
@@ -673,6 +680,9 @@ impl<'w> Checker<'w> {
                 }
             }
         }
+        // Let a supplied query fix field order and nullability first. Only at
+        // generalization infer still-open input rows from their field requirements.
+        self.solve_rows(Some(&t))?;
         Ok(t)
     }
 
@@ -801,52 +811,42 @@ impl<'w> Checker<'w> {
         }
     }
 
-    /// Convert a signature. Its type variables are rigid; its phase variable
-    /// is flexible (a plain `expr` may be used at any phase).
     pub(crate) fn annotation(&mut self, t: &TypeExpr) -> Result<Ty, Fail> {
-        // No expected phase is needed: the phase is written. This used to be the
-        // most intricate rule in the checker — "a plain `expr` result takes the
-        // phase of an `agg`/`win` argument; a bare `expr` parameter is
-        // polymorphic over `col` and `agg` but never `win`" — and every clause
-        // of it existed to recover what the nested spelling had thrown away.
-        let phase = self.fresh();
-        let mut names = HashMap::new();
-        self.conv(t, &phase, &mut names)
+        self.kinded(t, &mut HashMap::new(), Kind::Type)
     }
 
-    pub(crate) fn conv(
+    fn kinded(
         &mut self,
         t: &TypeExpr,
-        phase: &Ty,
         names: &mut HashMap<String, Ty>,
+        kind: Kind,
     ) -> Result<Ty, Fail> {
-        self.conv_in(t, phase, names, false)
+        let ty = self.conv_with_kind(t, names, kind)?;
+        if kind_of(&ty, &self.vars) != kind {
+            return Err(Fail::from(format!(
+                "expected {kind:?}, found {}",
+                self.show(&ty)
+            )));
+        }
+        Ok(ty)
     }
 
-    /// `conv`, told whether this position is a **row**.
-    ///
-    /// Only `??r` uses this. The marker quantifies a row at rank 2
-    /// (`EFFECT-SYSTEM.md` §7.4–7.5), so it is meaningful only where a row
-    /// belongs: `expr ??r int`, `query ??r`. Everywhere else — a function's
-    /// argument or result, the value slot of `expr` — a value type is wanted and
-    /// `??` there is a mistake: it built a `Ty::Poly` whose kind is `Row` and then
-    /// unified it against a value type, so the error surfaced far from the
-    /// declaration as "`??a` cannot unify".
-    ///
-    /// `row_pos` is threaded rather than looked up because the same *syntax*
-    /// (`?r`) names a row in one slot and a value in another: `expr ?g ?r ?a` has one
-    /// of each, and `conv` cannot tell them apart from the text.
-    fn conv_in(
+    pub(crate) fn conv_with_kind(
         &mut self,
         t: &TypeExpr,
-        phase: &Ty,
         names: &mut HashMap<String, Ty>,
-        row_pos: bool,
+        expected_kind: Kind,
     ) -> Result<Ty, Fail> {
+        // Mapper arguments use their own surface grammar (`id`, `prefix
+        // "..."`, `suffix "..."`, `prependSym k`, `compose ...`), rather than
+        // ordinary type constructors, so they are converted by their own
+        // routine.
+        if expected_kind == Kind::KeyMap {
+            return self.conv_keymap(t, names);
+        }
         match t {
             TypeExpr::Nat(..) => Err(Fail::from(
-                "a number is not a type on its own; `decimal p s` is the \
-                                      constructor that takes one",
+                "a number is not a type; `decimal p s` is the type that takes one",
             )),
             TypeExpr::App {
                 head,
@@ -855,28 +855,25 @@ impl<'w> Checker<'w> {
                 poly,
                 ..
             } => {
-                // A `?a` head is a type variable by construction. It is checked
-                // first, because the name after the sigil is arbitrary: `?int`
-                // is a variable called `int`, not the constructor.
                 if *poly {
                     if !args.is_empty() {
                         return Err(Fail::from(format!(
                             "`??{head}` is a row-polymorphic type variable and takes no arguments"
                         )));
                     }
-                    if !row_pos {
+                    // `??` marks a per-use index, and both index kinds have one:
+                    // `??r` a row, `??g` a phase. Anything else has no notion of
+                    // "each mention its own".
+                    if !matches!(expected_kind, Kind::Row | Kind::Phase) {
                         return Err(poly_out_of_place(head));
                     }
-                    // Same name in one annotation means the same variable; the
-                    // `??` prefix keeps it in a separate namespace from `?r`, so
-                    // `expr ??r ?a -> expr ?g ?r ?a` names two different things.
                     let key = format!("??{head}");
                     if let Some(t) = names.get(&key) {
                         return Ok(t.clone());
                     }
                     let id = self.poly_next;
                     self.poly_next += 1;
-                    let t = Ty::Poly(id, head.clone(), Kind::Row);
+                    let t = Ty::Poly(id, head.clone(), expected_kind);
                     names.insert(key, t.clone());
                     return Ok(t);
                 }
@@ -886,23 +883,9 @@ impl<'w> Checker<'w> {
                             "`?{head}` is a type variable and takes no arguments"
                         )));
                     }
-                    return Ok(self.rigid(head, names));
+                    return Ok(self.rigid_with_kind(head, names, expected_kind));
                 }
                 let Some(&(name, arity)) = CONS.iter().find(|(n, _)| *n == head.as_str()) else {
-                    // `row ?s` marks a *record of columns* in expression
-                    // position, as in `select : expr ?g ?r (row ?s) -> ...`. It is a
-                    // one-argument wrapper whose argument is a Row, and it is
-                    // erased on conversion — `row ?s` becomes the row `s`, so the
-                    // same variable can also appear in `query ?s`. It is handled
-                    // here rather than in `CONS` because `row` is also a
-                    // zero-argument internal phase marker (`con("col")`), and
-                    // registering it as a constructor would shadow that.
-                    if head == "row" {
-                        if args.len() != 1 {
-                            return Err(Fail::from("`row` takes one type argument"));
-                        }
-                        return self.conv_with_kind(&args[0], phase, names, Kind::Row);
-                    }
                     if args.is_empty() {
                         // A bare name is a type *constructor*, and type names
                         // are closed. It is never a variable: variables are
@@ -969,54 +952,16 @@ impl<'w> Checker<'w> {
                         }
                         Ok(Ty::Con("decimal", params))
                     }
+                    "row" => Ok(record(self.kinded(&args[0], names, Kind::Row)?)),
                     "expr" => {
-                        // `expr <phase> <row> <value>` — three explicit arguments.
-                        //
-                        // The phase used to be **implicit**: a signature wrote
-                        // `expr ?g ?r a` and the phase was recovered from the
-                        // signature's shape, with `expr agg expr ?g ?r a` /
-                        // `expr win expr ?g ?r a` as the way to say "the aggregate
-                        // phase". That gave one type two spellings, and the
-                        // nested one was the redundant one — the internal
-                        // representation was always
-                        // `Con("expr", [phase, row, value])`.
-                        //
-                        // Now the phase is written. `expr ?g ?r a` still gives
-                        // phase polymorphism, and it says what it means instead
-                        // of letting the shape of an argument decide it.
-                        if args.len() != 3 {
-                            return Err(Fail::from(format!(
-                                "`expr` takes three type arguments: `expr <phase> <row> \
-                                 <value>`, e.g. `expr col ?r int` — the phase is `col`, \
-                                 `agg`, `win`, or a `?p` variable; got {}",
-                                args.len()
-                            )));
+                        let g = self.kinded(&args[0], names, Kind::Phase)?;
+                        let r = self.conv_with_kind(&args[1], names, Kind::Row)?;
+                        if kind_of(&r, &self.vars) != Kind::Row && !is_join(&r) {
+                            return Err(Fail::from(
+                                "expected an input row or a join context in `expr`",
+                            ));
                         }
-                        let g = self.conv_with_kind(&args[0], phase, names, Kind::Phase)?;
-                        let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
-                        // `expr ?g ?r (row ?s)` is the public spelling for a
-                        // record of column expressions used by select/update.
-                        // The aggregate stage wraps this expression in
-                        // `agg`, handled below. Keep the field-expression row
-                        // separate from the output row so the stage
-                        // constraint can validate each expression and compute
-                        // its value type.
-                        if let TypeExpr::App {
-                            head,
-                            args: row_args,
-                            ..
-                        } = &args[2]
-                        {
-                            if head == "row" {
-                                if row_args.len() != 1 {
-                                    return Err(Fail::from("`row` takes one type argument"));
-                                }
-                                let output =
-                                    self.conv_with_kind(&row_args[0], phase, names, Kind::Row)?;
-                                return Ok(record_expr(g, r, self.fresh_row(), output));
-                            }
-                        }
-                        let a = self.conv_with_kind(&args[2], phase, names, Kind::Type)?;
+                        let a = self.kinded(&args[2], names, Kind::Type)?;
                         Ok(expr(g, r, a))
                     }
                     // `keyMap ?m ?r` is the row term for applying mapper `m` to
@@ -1029,7 +974,7 @@ impl<'w> Checker<'w> {
                                 "kind mismatch: `keyMap` expects a mapper of kind `KeyMap`",
                             ));
                         }
-                        let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
+                        let r = self.kinded(&args[1], names, Kind::Row)?;
                         // R-KeyMap-Closed applies here too: a `keyMap` written
                         // in a signature with a known row reduces at once, so
                         // `keyMap (prefix "u_") { id = int }` reads as the
@@ -1042,8 +987,8 @@ impl<'w> Checker<'w> {
                     // `merge ?r ?s` — right wins on a name collision, and names
                     // only in `s` are appended.
                     "merge" => {
-                        let l = self.conv_with_kind(&args[0], phase, names, Kind::Row)?;
-                        let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
+                        let l = self.kinded(&args[0], names, Kind::Row)?;
+                        let r = self.kinded(&args[1], names, Kind::Row)?;
                         Ok(merge_rows(l, r))
                     }
                     // `joinOverlay ?l ?r` — the row a join produces: the left
@@ -1051,8 +996,8 @@ impl<'w> Checker<'w> {
                     // renamed. A different function from `merge`, which is why it
                     // has its own name rather than a flag.
                     "joinOverlay" => {
-                        let l = self.conv_with_kind(&args[0], phase, names, Kind::Row)?;
-                        let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
+                        let l = self.kinded(&args[0], names, Kind::Row)?;
+                        let r = self.kinded(&args[1], names, Kind::Row)?;
                         Ok(join_overlay(l, r))
                     }
                     // `removeKey ?k ?r` — drop the column named by the label `k`
@@ -1060,22 +1005,19 @@ impl<'w> Checker<'w> {
                     // or a `Sym` literal), so the signature links `k` to the
                     // result. It reduces at once when both are known.
                     "removeKey" => {
-                        let k = self.conv(&args[0], phase, names)?;
-                        let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
+                        let k = self.kinded(&args[0], names, Kind::Type)?;
+                        let r = self.kinded(&args[1], names, Kind::Row)?;
                         match reduce_removekey(&k, &r) {
                             Some(reduced) => Ok(reduced),
                             None => Ok(remove_key(k, r)),
                         }
                     }
-                    // `mapValue ?w ?r` — wrap every field type of `r` with the
-                    // wrapper `w` names. The witness is a *label*: a closed
-                    // `(AsNullable)` names one, and a bare variable is the
-                    // `valueLabel ?w` a signature declared, so the operation
-                    // travels in the type exactly as `keyMap`'s mapper does.
                     "mapValue" => {
-                        let w = self.conv_valuemap_label(&args[0], names)?;
-                        let r = self.conv_with_kind(&args[1], phase, names, Kind::Row)?;
-                        Ok(map_value(w, r))
+                        let mapper = self.conv_value_mapper(&args[0], names)?;
+                        let values = self.kinded(&args[1], names, Kind::Row)?;
+                        // Keep the introduction form. A record argument can use it
+                        // to infer the input and phase even before its values are known.
+                        Ok(stuck(RowOp::MapValue, vec![mapper, values]))
                     }
                     // `keymapper m` introduces a `KeyMap`-kinded variable `m`,
                     // for a signature that takes a mapper as an argument:
@@ -1109,11 +1051,6 @@ impl<'w> Checker<'w> {
                         let k = self.rigid(head, names);
                         Ok(Ty::Con("keyLabel", vec![k]))
                     }
-                    // `agg` and `win` are **phases**, not type constructors: they
-                    // appear only as `expr`'s first argument. The nested form
-                    // `expr agg expr ?g ?r a` is gone — it was a second spelling for
-                    // `expr agg r a`.
-                    "agg" | "win" => Ok(con(name)),
                     _ => {
                         let expected_kinds = expected_arg_kinds(name);
                         let args = args
@@ -1121,7 +1058,7 @@ impl<'w> Checker<'w> {
                             .enumerate()
                             .map(|(i, a)| {
                                 let kind = expected_kinds.get(i).copied().unwrap_or(Kind::Type);
-                                self.conv_with_kind(a, phase, names, kind)
+                                self.kinded(a, names, kind)
                             })
                             .collect::<Result<_, _>>()?;
                         Ok(Ty::Con(name, args))
@@ -1129,6 +1066,7 @@ impl<'w> Checker<'w> {
                 }
             }
             TypeExpr::Record { fields, tail, .. } => {
+                // A bare record denotes a schema in a row slot, a record value type in a value slot.
                 let mut fs: Vec<(String, Ty)> = Vec::new();
                 for f in fields {
                     let (k, v) = (&f.name, &f.ty);
@@ -1137,18 +1075,29 @@ impl<'w> Checker<'w> {
                             "field `{k}` appears twice in a record type"
                         )));
                     }
-                    let v = self.conv(v, phase, names)?;
+                    let v = self.kinded(v, names, Kind::Type)?;
                     fs.push((k.clone(), v));
                 }
                 let tail = match tail {
-                    Some(n) => self.rigid_with_kind(n, names, Kind::Row),
+                    Some(n) => {
+                        let t = self.rigid_with_kind(n, names, Kind::Row);
+                        if kind_of(&t, &self.vars) != Kind::Row {
+                            return Err(Fail::from(format!("expected Row for tail `?{n}`")));
+                        }
+                        t
+                    }
                     None => Ty::Empty,
                 };
-                Ok(row_or_tail(fs, tail))
+                let schema = row_or_tail(fs, tail);
+                Ok(if expected_kind == Kind::Type {
+                    record(schema)
+                } else {
+                    schema
+                })
             }
             TypeExpr::Fun(a, b) => Ok(fun(
-                self.conv(a, phase, names)?,
-                self.conv(b, phase, names)?,
+                self.kinded(a, names, Kind::Type)?,
+                self.kinded(b, names, Kind::Type)?,
             )),
             // A string in type position is a `symbol`: the label a row former
             // records. `removeKey "a" ?r` is how `omit "a"` states its result, and
@@ -1163,135 +1112,51 @@ impl<'w> Checker<'w> {
         }
     }
 
-    pub(crate) fn conv_with_kind(
+    /// A value mapper is a constructor awaiting its value, or a label
+    /// naming a query-stage wrapper (possibly a `valueLabel` parameter).
+    fn conv_value_mapper(
         &mut self,
         t: &TypeExpr,
-        phase: &Ty,
         names: &mut HashMap<String, Ty>,
-        expected_kind: Kind,
     ) -> Result<Ty, Fail> {
-        // Mapper arguments use their own surface grammar (`id`, `prefix
-        // "..."`, `suffix "..."`, `prependSym k`, `compose ...`), rather than
-        // ordinary type constructors, so they are converted by their own
-        // routine.
-        if expected_kind == Kind::KeyMap {
-            return self.conv_keymap(t, names);
+        if let TypeExpr::App {
+            head,
+            args,
+            var: false,
+            ..
+        } = t
+        {
+            if let Some((name, kinds)) = mapper_parameters(head, args.len()) {
+                let indices = args
+                    .iter()
+                    .zip(kinds)
+                    .map(|(arg, kind)| self.kinded(arg, names, *kind))
+                    .collect::<Result<_, _>>()?;
+                return Ok(Ty::Con(name, indices));
+            }
         }
         match t {
-            TypeExpr::Nat(..) => Err(Fail::from(
-                "a number is not a type; `decimal p s` is the type that takes one",
-            )),
             TypeExpr::App {
                 head,
                 args,
-                var,
-                poly,
+                var: true,
+                poly: false,
                 ..
-            } => {
-                // The same three cases `conv` starts with, in the same order, so a
-                // kinded position cannot accept a spelling an unkinded one rejects.
-                // Skipping them was what made `expr r int` — a bare name where the
-                // `?` sigil is required — compile once this path was used for
-                // `expr`, and what silently demoted `??r` from `Ty::Poly` to a
-                // rigid row (see `CORE-CALCULUS-V2.md` §10).
-                if *poly {
-                    if !args.is_empty() {
-                        return Err(Fail::from(format!(
-                            "`??{head}` is a row-polymorphic type variable and takes no arguments"
-                        )));
-                    }
-                    // `??` quantifies a **row**, at rank 2 (see
-                    // `EFFECT-SYSTEM.md` §7.4). It is meaningless at kind `Type`:
-                    // the marker's whole meaning is "each use instantiates its own
-                    // *row*", and there is no such thing for a value type. Accepting
-                    // it there did not just allow a useless spelling — it built a
-                    // `Ty::Poly` whose `kind_of` is `Kind::Row` and then unified it
-                    // against a value type, so the mistake surfaced later as
-                    // "`??a` cannot unify" instead of at the declaration.
-                    // `??` marks a per-use index, and both index kinds have one:
-                    // `??r` a row, `??g` a phase. Anything else has no notion of
-                    // "each mention its own".
-                    if !matches!(expected_kind, Kind::Row | Kind::Phase) {
-                        return Err(poly_out_of_place(head));
-                    }
-                    let key = format!("??{head}");
-                    if let Some(t) = names.get(&key) {
-                        return Ok(t.clone());
-                    }
-                    let id = self.poly_next;
-                    self.poly_next += 1;
-                    let t = Ty::Poly(id, head.clone(), expected_kind);
-                    names.insert(key, t.clone());
-                    return Ok(t);
-                }
-                if *var {
-                    if !args.is_empty() {
-                        return Err(Fail::from(format!(
-                            "`?{head}` is a type variable and takes no arguments"
-                        )));
-                    }
-                    return Ok(self.rigid_with_kind(head, names, expected_kind));
-                }
-                // `row ?s` is the record-in-expression-position marker; its
-                // argument is a Row regardless of the kind expected here. See
-                // the same case in `conv`.
-                if head == "row" {
-                    if args.len() != 1 {
-                        return Err(Fail::from("`row` takes one type argument"));
-                    }
-                    return self.conv_with_kind(&args[0], phase, names, Kind::Row);
-                }
-                let Some(&(_name, _arity)) = CONS.iter().find(|(n, _)| *n == head.as_str()) else {
-                    return Err(Fail::from(format!("unknown type constructor `{head}`")));
-                };
-                // If it's a known constructor, use regular conv
-                self.conv(t, phase, names)
-            }
-            TypeExpr::Record { fields, tail, .. } => {
-                // Records are always rows, regardless of expected_kind
-                let mut fs: Vec<(String, Ty)> = Vec::new();
-                for f in fields {
-                    let (k, v) = (&f.name, &f.ty);
-                    if fs.iter().any(|(o, _)| o == k) {
-                        return Err(Fail::from(format!(
-                            "field `{k}` appears twice in a record type"
-                        )));
-                    }
-                    let v = self.conv(v, phase, names)?;
-                    fs.push((k.clone(), v));
-                }
-                let tail = match tail {
-                    Some(n) => self.rigid_with_kind(n, names, Kind::Row),
-                    None => Ty::Empty,
-                };
-                Ok(row_or_tail(fs, tail))
-            }
-            TypeExpr::Fun(_, _) | TypeExpr::Error(_) | TypeExpr::Str(_, _) => {
-                self.conv(t, phase, names)
-            }
-        }
-    }
-
-    /// Convert a `mapValue` witness to the label the row term carries.
-    ///
-    /// A closed wrapper names its label (`(AsNullable)` is `"nullable"`), and a
-    /// bare type variable is the `valueLabel ?w` a signature declared — the same
-    /// variable in the parameter and in the result row, which is what lets the
-    /// operation travel in the type instead of being read at each application.
-    pub(crate) fn conv_valuemap_label(
-        &mut self,
-        t: &TypeExpr,
-        names: &mut HashMap<String, Ty>,
-    ) -> Result<Ty, Fail> {
-        match t {
-            TypeExpr::App { head, args, .. } if args.is_empty() => match head.as_str() {
+            } if args.is_empty() => Ok(self.rigid(head, names)),
+            TypeExpr::Str(name, _) if value_map_of(name).is_some() => Ok(Ty::Sym(name.clone())),
+            TypeExpr::App {
+                head,
+                args,
+                var: false,
+                ..
+            } if args.is_empty() => match head.as_str() {
                 "AsNullable" => Ok(Ty::Sym("nullable".to_string())),
                 "AsList" => Ok(Ty::Sym("list".to_string())),
                 "Id" => Ok(Ty::Sym("id".to_string())),
-                _ => Ok(self.rigid(head, names)),
+                _ => Err(Fail::from(format!("unknown value mapper `{head}`"))),
             },
             _ => Err(Fail::from(
-                "expected a value wrapper, such as `(AsNullable)`, or a `valueLabel` variable",
+                "expected a value mapper, such as `list`, `(expr col ?r)` or a wrapper label",
             )),
         }
     }
@@ -1553,6 +1418,9 @@ impl<'w> Checker<'w> {
                 Box::new(self.freshen_poly(km)),
                 Box::new(self.freshen_poly(r)),
             ),
+            Ty::Stuck(op, args) => {
+                Ty::Stuck(*op, args.iter().map(|t| self.freshen_poly(t)).collect())
+            }
             other => other.clone(),
         }
     }
@@ -1564,7 +1432,8 @@ impl<'w> Checker<'w> {
                     return t.clone();
                 }
                 let g = &gens[k as usize];
-                let n = Ty::Var(self.fresh_with(g.row_or_win, g.nonnull, g.kind));
+                let id = self.fresh_with(g.row_or_win, g.nonnull, g.kind);
+                let n = Ty::Var(id);
                 map.insert(k, n.clone());
                 n
             }
@@ -1775,11 +1644,6 @@ impl<'w> Checker<'w> {
         expected: &Ty,
     ) -> R<Ty> {
         match &e.kind {
-            // A record literal is the surface argument of a `row`-typed
-            // position: `expr ?g ?r (row ?s)`, `expr agg expr ?g ?r (row ?s)`, a `winspec`.
-            // Its fields are named, so the expected row supplies each field's
-            // type rather than each field being unified against a fresh
-            // variable.
             // `(e : ty)`: `e` is checked against the *ambient* expectation, so
             // its row and phase come from where it was written — a field
             // inferred with no expectation would invent a row of its own — and
@@ -1868,7 +1732,10 @@ impl<'w> Checker<'w> {
         // open row may still grow, so it supplies nothing here; the remaining
         // fields fall back to fresh variables and the row comparison settles
         // them.
-        let (expected_fields, _) = self.flatten(&want);
+        let expected_fields = match &want {
+            Ty::Con("row", slots) if expr_row_parts(&want).is_none() => self.flatten(&slots[0]).0,
+            _ => vec![],
+        };
         let mut typed: Vec<(String, Ty)> = Vec::new();
         for (name, value) in fields {
             // The duplicate-field rule is `infer_record`'s. This path visits
@@ -1884,11 +1751,8 @@ impl<'w> Checker<'w> {
                 });
             }
             // The field's expectation comes from the expected row when it has
-            // one. A *stage*'s record is checked against
-            // `record_expr(phase, row, fields, output)`, whose field types are
-            // not named yet, so a field the expectation does not mention gets a
-            // fresh variable; the projection's own constraint unifies those
-            // with the input row once the row is known.
+            // one. For an expression map the named types are results, not
+            // expectations for the raw expressions. ExprRow infers those below.
             let field_ty = expected_fields
                 .iter()
                 .find(|(n, _)| n == name)
@@ -1900,7 +1764,14 @@ impl<'w> Checker<'w> {
         // Each field was visited exactly once, above. The record's own type is
         // assembled from those results rather than re-inferred, because
         // inferring the whole record would walk every field a second time.
-        let actual = row(typed, Ty::Empty);
+        let actual = record(row_or_tail(typed, Ty::Empty));
+        if expr_row_parts(&want).is_some() {
+            self.field_spans.insert(
+                (e.span.start, e.span.end),
+                fields.iter().map(|(n, e)| (n.clone(), e.span)).collect(),
+            );
+        }
+        self.span = e.span;
         self.coerce(&actual, expected).map_err(at(e.span))?;
         Ok(self.resolve(expected))
     }
@@ -1950,7 +1821,10 @@ impl<'w> Checker<'w> {
             }
         };
         env.push((param.name.clone(), param_ty.clone()));
-        let body_ty = self.infer(env, body);
+        let body_ty = match &want {
+            Ty::Fun(_, result) => self.check(env, body, result),
+            _ => self.infer(env, body),
+        };
         env.pop();
         let actual = fun(param_ty, body_ty?);
         self.coerce(&actual, expected).map_err(at(e.span))?;
@@ -2086,7 +1960,7 @@ impl<'w> Checker<'w> {
         }
         let bt = self.infer(env, base)?;
         let (a, tail) = (self.fresh(), self.fresh());
-        let want = row(vec![(f.clone(), a.clone())], tail);
+        let want = record(row(vec![(f.clone(), a.clone())], tail));
         self.unify(&bt, &want)
             .map_err(|msg| format!("cannot take `.{f}`: {msg}"))
             .map_err(at(sp))?;
@@ -2244,22 +2118,6 @@ impl<'w> Checker<'w> {
                         kind: crate::workspace::DiagKind::Other,
                         msg: key_argument_message(f),
                     });
-                }
-                // Where each field's *value* is written, keyed by the stage's
-                // own span — which is the span its constraint is posted at.
-                // A projection's types are decided when the constraint runs,
-                // long after this record literal is gone, so a fix that has to
-                // rewrite one field needs its span kept here.
-                if matches!(
-                    stage,
-                    Some(RowStage::Select | RowStage::Agg | RowStage::Update)
-                ) {
-                    if let ExprKind::Record(fields) = &arg.kind {
-                        self.field_spans.insert(
-                            (f.span.start, f.span.end),
-                            fields.iter().map(|(n, e)| (n.clone(), e.span)).collect(),
-                        );
-                    }
                 }
                 if let Some(kind) = stage {
                     // Row stages with a key parameter are recorded at that
@@ -2552,7 +2410,7 @@ impl<'w> Checker<'w> {
             let t = self.infer(env, v)?;
             out.push((k.clone(), t));
         }
-        Ok(row(out, Ty::Empty))
+        Ok(record(row_or_tail(out, Ty::Empty)))
     }
 
     fn infer_list(&mut self, env: &mut Vec<(String, Ty)>, e: &ast::Expr) -> R<Ty> {
@@ -2859,30 +2717,30 @@ impl<'w> Checker<'w> {
         if let Some(m) = self.field_nullability_clash(&a, &e) {
             return Err(Fail::from(m).located(Some(self.span)));
         }
-        self.unify(&a, &e)
+        self.subsume(&a, &e)
     }
 
-    /// (D) `record_expr` slot coordination. Must run first.
+    /// A record checks against an expression map pointwise, independently of what
+    /// function consumes it. Its result types aren't the raw field types.
     fn coerce_record_slot(&mut self, a: &Ty, e: &Ty) -> Result<Option<()>, Fail> {
-        match (a, e) {
-            // A `record_expr` slot is the surface argument of `expr ?g ?r (row ?s)`.
-            (Ty::Row(..) | Ty::Empty, Ty::Con("record_expr", ea)) if ea.len() == 4 => {
-                self.unify(&ea[2], a).map(|_| Some(()))
+        if let (Ty::Con("row", args), Some((grade, input, values))) = (a, expr_row_parts(e)) {
+            // A neutral map over an unknown value-row compares structurally;
+            // a known record can instead synthesize that row pointwise.
+            if expr_map(a).is_some() {
+                return Ok(None);
             }
-            // The other direction: a signature declares `expr ?g ?r (row ?s)` and the
-            // argument is a record literal. Its fourth slot is the row the
-            // record produces, which is what `s` names — for a `select` that is
-            // also computed by the stage constraint, and for a join's `take` it
-            // is the only place the row is named at all.
-            (Ty::Con("record_expr", ra), Ty::Con("expr", ea)) if ra.len() == 4 => {
-                let (p, r) = (ra[0].clone(), ra[1].clone());
-                let (out, want) = (ra[3].clone(), ea[2].clone());
-                self.unify(&p, &ea[0])?;
-                self.unify(&r, &ea[1])?;
-                self.unify(&out, &want).map(|_| Some(()))
-            }
-            _ => Ok(None),
+            self.pending.push((
+                Cons::ExprRow {
+                    fields: args[0].clone(),
+                    grade,
+                    input,
+                    output: values,
+                },
+                self.span,
+            ));
+            return Ok(Some(()));
         }
+        Ok(None)
     }
 
     /// (A, B) the `Expr` functor, and the unit/drop of its wrapper.
@@ -2995,9 +2853,9 @@ impl<'w> Checker<'w> {
                         .to_string(),
                 ))
             }
-            (Ty::Row(..) | Ty::Empty, Ty::Con("winspec", w)) => {
+            (Ty::Con("row", fields), Ty::Con("winspec", w)) => {
                 let r = w[0].clone();
-                self.winspec(a, &r).map(|_| Some(()))
+                self.winspec(&fields[0], &r).map(|_| Some(()))
             }
             _ => Ok(None),
         }
@@ -3406,13 +3264,7 @@ impl<'w> Checker<'w> {
         Fail::kinded(crate::workspace::DiagKind::Overload, message)
     }
 
-    /// The projection field whose expression contains `sp`, if any.
-    ///
-    /// `field_spans` is keyed by the record literal's span and was added for the
-    /// nullable rewrite, which needs a field's own span to edit. This asks the same
-    /// map the other question — which field is this use in — and the answer is the
-    /// innermost containing one, because a nested record is a field of a field.
-    /// Where field `l` of the record literal whose stage is `stage` is written.
+    /// Where field `l` of the record literal is written.
     fn field_span(&self, stage: Span, l: &str) -> Option<Span> {
         self.field_spans
             .get(&(stage.start, stage.end))?
@@ -3421,6 +3273,12 @@ impl<'w> Checker<'w> {
             .map(|(_, sp)| *sp)
     }
 
+    /// The projection field whose expression contains `sp`, if any.
+    ///
+    /// `field_spans` is keyed by the record literal's span and was added for the
+    /// nullable rewrite, which needs a field's own span to edit. This asks the same
+    /// map the other question — which field is this use in — and the answer is the
+    /// innermost containing one, because a nested record is a field of a field.
     fn field_label(&self, sp: Span) -> Option<String> {
         self.field_spans
             .values()
@@ -3529,42 +3387,23 @@ impl<'w> Checker<'w> {
                 ));
                 fun(pred, fun(query(r.clone()), query(r)))
             }
-            Select | AggStage => {
-                let (f, a, b) = (self.fresh_row(), self.fresh_row(), self.fresh_row());
-                let c = Cons::Project {
-                    fields: f.clone(),
-                    input: a.clone(),
-                    output: b.clone(),
-                    agg: p == AggStage,
-                };
-                self.pending.push((c, sp));
-                let phase = if p == AggStage {
-                    con("agg")
+            Select | AggStage | Update => {
+                let input = self.fresh_row();
+                let values = self.fresh_row();
+                let context = if p == AggStage {
+                    Place::Agg
                 } else {
-                    con("col")
+                    Place::Select
+                };
+                self.pending.push((Cons::NonEmpty(values.clone()), sp));
+                let result = if p == Update {
+                    merge_rows(input.clone(), values.clone())
+                } else {
+                    values.clone()
                 };
                 fun(
-                    record_expr(phase, a.clone(), f, b.clone()),
-                    fun(query(a), query(b)),
-                )
-            }
-            Update => {
-                let (f, a, s, out) = (
-                    self.fresh_row(),
-                    self.fresh_row(),
-                    self.fresh_row(),
-                    self.fresh_row(),
-                );
-                let c = Cons::Update {
-                    fields: f.clone(),
-                    input: a.clone(),
-                    output: s.clone(),
-                    result: out.clone(),
-                };
-                self.pending.push((c, sp));
-                fun(
-                    record_expr(con("col"), a.clone(), f, s),
-                    fun(query(a), query(out)),
+                    mapped_record(con(context.cap().name()), input.clone(), values),
+                    fun(query(input), query(result)),
                 )
             }
             // `omit "k"` drops one column. The rule is the definition's own:
@@ -3870,11 +3709,15 @@ impl<'w> Checker<'w> {
     /// Solve pending constraints until no more progress; unsolved ones stay
     /// pending (and become part of the enclosing definition's scheme).
     pub(crate) fn solve(&mut self) -> R<()> {
+        self.solve_rows(None)
+    }
+
+    fn solve_rows(&mut self, definition: Option<&Ty>) -> R<()> {
         loop {
             let mut progress = false;
             let mut keep = Vec::new();
             for (c, sp) in std::mem::take(&mut self.pending) {
-                match self.step(&c, sp) {
+                match self.step(&c, sp, definition) {
                     Ok(true) => progress = true,
                     Ok(false) => keep.push((c, sp)),
                     Err(msg) => {
@@ -3891,7 +3734,7 @@ impl<'w> Checker<'w> {
                         }
                         self.pending = keep;
                         // A constraint may know where the problem really is —
-                        // `Cons::Project` / `Cons::Update` locate the field's own
+                        // `Cons::ExprRow` locates the field's own
                         // expression — and that beats the constraint's span, which
                         // names the stage.
                         return Err(TyErr {
@@ -3919,17 +3762,26 @@ impl<'w> Checker<'w> {
     }
 
     /// `Ok(true)` when solved, `Ok(false)` when it must wait.
-    pub(crate) fn step(&mut self, c: &Cons, sp: Span) -> Result<bool, Fail> {
+    fn step(&mut self, c: &Cons, sp: Span, definition: Option<&Ty>) -> Result<bool, Fail> {
         match c {
             Cons::Overload { .. } => self.step_overload(c, sp),
             Cons::Filter { .. } => self.step_filter(c, sp),
-            Cons::Project { .. } => self.step_project(c, sp),
+            Cons::NonEmpty(r) => {
+                let (fs, tail) = self.flatten(r);
+                if !fs.is_empty() {
+                    Ok(true)
+                } else if tail == Ty::Empty {
+                    Err(Fail::from("a projection needs at least one field"))
+                } else {
+                    Ok(false)
+                }
+            }
+            Cons::ExprRow { .. } => self.step_expr_row(c, sp, definition),
             Cons::JoinOn { .. } => self.step_join_on(c, sp),
             Cons::Set { .. } => self.step_set(c, sp),
             Cons::Lit { .. } => self.step_lit(c, sp),
             Cons::Ascribe { .. } => self.step_ascribe(c, sp),
             Cons::Within { .. } => self.step_within(c, sp),
-            Cons::Update { .. } => self.step_update(c, sp),
             Cons::Omit { .. } => self.step_omit(c, sp),
             Cons::MapValue { .. } => self.step_map_value(c, sp),
             Cons::JoinOut { .. } => self.step_join_out(c, sp),
@@ -4099,39 +3951,52 @@ impl<'w> Checker<'w> {
         }
     }
 
-    fn step_project(&mut self, c: &Cons, stage_span: Span) -> Result<bool, Fail> {
-        let Cons::Project {
+    /// Is the phase variable still visible to a caller of this definition?
+    fn in_parameter(&self, v: u32, ty: &Ty) -> bool {
+        let mut ty = self.resolve(ty);
+        while let Ty::Fun(arg, rest) = ty {
+            if self.occurs(v, &arg) {
+                return true;
+            }
+            ty = self.resolve(&rest);
+        }
+        false
+    }
+
+    fn step_expr_row(
+        &mut self,
+        c: &Cons,
+        record_span: Span,
+        definition: Option<&Ty>,
+    ) -> Result<bool, Fail> {
+        let Cons::ExprRow {
             fields,
             input,
             output,
-            agg,
+            grade,
         } = c
         else {
-            unreachable!("dispatched on Cons::Project")
+            unreachable!("dispatched on Cons::ExprRow")
         };
-        let stage = if *agg { "agg" } else { "select" };
-        // A row that is still open cannot yet tell us the value type of a
-        // projected label. Keep the projection pending until it closes;
-        // consuming it here would leave those values as unconstrained
-        // variables.
-        if self.row_open(input) {
-            return Ok(false);
-        }
+        let grade = self.resolve(grade);
+        let expected = phase_of(&grade);
+        let mut joined = Phase::Const;
+        let mut unknown = Vec::new();
+        let mut wait_for_defaults = false;
+        let mut complete = true;
         let (fs, tail) = self.flatten(fields);
         match tail {
             Ty::Empty => {}
             Ty::Var(_) | Ty::Rigid(..) if fs.is_empty() => return Ok(false),
             _ => {
                 let msg = format!(
-                    "`{stage}` expects a record of column expressions, found {}",
+                    "expected a record of column expressions, found {}",
                     self.show(fields)
                 );
                 return Err(Fail::from(msg));
             }
         }
-        if fs.is_empty() {
-            return Err(Fail::from(format!("`{stage}` needs at least one field")));
-        }
+
         if fs
             .iter()
             .any(|(_, t)| matches!(self.resolve(t), Ty::Var(_)))
@@ -4156,8 +4021,50 @@ impl<'w> Checker<'w> {
                             format!("field `{l}`: {}", rules::JOIN_ONLY),
                         ));
                     }
-                    self.stage_phase(&p, *agg)
-                        .map_err(|m| m.prefixed(&format!("field `{l}` ")))?;
+                    let field = self.resolve(&p);
+                    // A column reference is usable at col or win. Choose col
+                    // only when no caller can still determine that variable.
+                    // In `x => observe { n = x + .a }`, the grade of `x`
+                    // reaches the field: a window argument must give win.
+                    let column = matches!(&field, Ty::Var(v) if self.vars[*v as usize].row_or_win);
+                    let shared = column
+                        && matches!(&field, Ty::Var(v) if definition.is_some_and(|ty| self.in_parameter(*v, ty)));
+                    let found = if column {
+                        Some(Phase::Col)
+                    } else {
+                        phase_of(&field)
+                    };
+                    if let Some(ph) = found {
+                        if let Some(limit) = expected.filter(|limit| !ph.is_below(*limit)) {
+                            let msg = rules::field_phase_mismatch(ph, limit);
+                            return Err(placement(format!("field `{l}` {msg}"))
+                                .located(self.field_span(record_span, &l)));
+                        }
+                        if column && definition.is_none() && matches!(grade, Ty::Var(_)) {
+                            wait_for_defaults = true;
+                        }
+                        if shared && matches!(grade, Ty::Var(_)) {
+                            if !unknown.contains(&field) {
+                                unknown.push(field.clone());
+                            }
+                        } else {
+                            joined = rules::mix(joined, ph).map_err(placement)?;
+                            if column && phase_of(&grade) == Some(Phase::Col) {
+                                self.unify(&p, &grade)?;
+                            }
+                        }
+                    } else if !unknown.contains(&field) {
+                        unknown.push(field);
+                    }
+                    // The value row can already be checked, even when comparing
+                    // the expression's column requirements must wait for input.
+                    if self.row_open(input)
+                        && (definition.is_none() || !matches!(self.flatten(input).1, Ty::Var(_)))
+                    {
+                        out.push((l, v));
+                        complete = false;
+                        continue;
+                    }
                     if let Err(m) = self.unify(input, &r) {
                         // A nullable mismatch names the whole value, and the
                         // field's own span is what a rewrite must touch — so
@@ -4165,7 +4072,7 @@ impl<'w> Checker<'w> {
                         // that span meet.
                         if let Some(field) = self
                             .field_spans
-                            .get(&(stage_span.start, stage_span.end))
+                            .get(&(record_span.start, record_span.end))
                             .and_then(|fs| fs.iter().find(|(n, _)| *n == l))
                             .map(|(_, sp)| *sp)
                         {
@@ -4205,19 +4112,55 @@ impl<'w> Checker<'w> {
                         // between the two crates and not just a chain of labels.
                         // It does read as two problems, which is worth fixing — but
                         // only together with the LSP rule, not before it.
-                        let located = self.field_span(stage_span, l.as_str());
+                        let located = self.field_span(record_span, l.as_str());
                         return Err(m.prefixed(&format!("field `{l}`: ")).located(located));
                     }
                     out.push((l, v));
                 }
                 o => {
-                    let msg = format!("field `{l}` of `{stage}` must be a column expression or constant, found {}", self.show(&o));
+                    let msg = format!(
+                        "field `{l}` must be a column expression or constant, found {}",
+                        self.show(&o)
+                    );
                     return Err(Fail::from(msg));
                 }
             }
         }
-        self.unify(&row(out, Ty::Empty), output)?;
-        Ok(true)
+        self.unify(&row_or_tail(out, Ty::Empty), output)?;
+        // Concrete fields determine the least admissible grade. An index in
+        // an annotation is an expectation: smaller field grades lift to it.
+        if wait_for_defaults {
+            return Ok(false);
+        }
+        // Neither col nor win can raise a join already at win.
+        if joined == Phase::Win {
+            unknown.retain(|t| !matches!(t, Ty::Var(v) if self.vars[*v as usize].row_or_win));
+        }
+        match &grade {
+            Ty::Var(_) if unknown.is_empty() => self.unify(&grade, &con(joined.name()))?,
+            Ty::Var(_)
+                if unknown.len() == 1
+                    && (joined == Phase::Const
+                        || (joined == Phase::Col
+                            && matches!(unknown[0], Ty::Var(v) if self.vars[v as usize].row_or_win))) =>
+            {
+                self.unify(&grade, &unknown[0])?
+            }
+            Ty::Var(_) => complete = false,
+            Ty::Rigid(..) if joined != Phase::Const => {
+                return Err(Fail::from(format!(
+                    "a field of phase {} cannot be lifted to arbitrary {}",
+                    joined.name(),
+                    self.show(&grade)
+                )))
+            }
+            _ => {
+                for phase in unknown {
+                    self.unify(&phase, &grade)?;
+                }
+            }
+        }
+        Ok(complete)
     }
 
     fn step_join_on(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {
@@ -4381,109 +4324,6 @@ impl<'w> Checker<'w> {
         self.unify(row, req).map(|_| true)
     }
 
-    /// The record of new values must be known, and so must the
-    /// input's columns: the output depends on both.
-    fn step_update(&mut self, c: &Cons, stage: Span) -> Result<bool, Fail> {
-        let Cons::Update {
-            fields,
-            input,
-            output,
-            result,
-        } = c
-        else {
-            unreachable!("dispatched on Cons::Update")
-        };
-        let (fs, tail) = self.flatten(fields);
-        match tail {
-            Ty::Empty => {}
-            Ty::Var(_) | Ty::Rigid(..) if fs.is_empty() => return Ok(false),
-            _ => {
-                return Err(Fail::from(format!(
-                    "`update` expects a record of column expressions, found {}",
-                    self.show(fields)
-                )))
-            }
-        }
-        if fs.is_empty() {
-            return Err(Fail::from("`update` needs at least one field"));
-        }
-        let mut seen: Vec<String> = Vec::new();
-        for (n, _) in &fs {
-            if seen.contains(n) {
-                return Err(Fail::from(format!("field `{n}` appears twice in `update`")));
-            }
-            seen.push(n.clone());
-        }
-        // Each updated expression is checked exactly like a `select`
-        // field: row-phase, over the input row. A scalar constant is
-        // allowed and lifted the same way.
-        let mut values = Vec::new();
-        for (l, t) in &fs {
-            match self.resolve(t) {
-                Ty::Con(s, sa) if sa.is_empty() && SCALARS.contains(&s) => {
-                    values.push((l.clone(), None, t.clone()))
-                }
-                Ty::Con("expr", a) => {
-                    let (p, r, v) = (a[0].clone(), a[1].clone(), a[2].clone());
-                    if is_join(&self.resolve(&r)) {
-                        return Err(Fail::kinded(
-                            crate::workspace::DiagKind::JoinSide,
-                            format!("field `{l}`: {}", rules::JOIN_ONLY),
-                        ));
-                    }
-                    self.stage_phase(&p, false)
-                        .map_err(|m| format!("field `{l}` {m}"))?;
-                    if self.row_open(input) {
-                        return Ok(false);
-                    }
-                    // The field's own span, not the `update`'s: the types are
-                    // decided here, long after the record literal is gone, and the
-                    // enclosing node's span names a place the reader did not get
-                    // wrong.
-                    let site = self.field_span(stage, l);
-                    self.unify(input, &r)
-                        .map_err(|m| Fail::from(format!("field `{l}`: {m}")).located(site))?;
-                    values.push((l.clone(), Some(v.clone()), v));
-                }
-                o => {
-                    return Err(Fail::from(format!(
-                        "field `{l}` of `update` must be a column expression or \
-                                 constant, found {}",
-                        self.show(&o)
-                    )))
-                }
-            }
-        }
-        let (ifs, itail) = self.flatten(input);
-        if self.row_open(input) {
-            return Ok(false);
-        }
-        let named = ifs.iter().map(|(k, _)| (k.clone(), ())).collect::<Vec<_>>();
-        let cols = crate::schema::merge_columns(&named, &fs)?;
-        // Each output column keeps the input's type, unless the field
-        // list replaced it; a name the input does not have is new, so
-        // its type comes from the new expression alone.
-        let out = cols
-            .into_iter()
-            .map(|name| {
-                let old = ifs.iter().find(|(k, _)| *k == name).map(|(_, t)| t.clone());
-                match values.iter().find(|(k, _, _)| *k == name) {
-                    Some((_, _, v)) => (name, v.clone()),
-                    None => (name, old.unwrap_or_else(|| self.fresh())),
-                }
-            })
-            .collect();
-        // `output` is the row of updated fields (`s`), while
-        // `result` is the merged query row (`merge ?r ?s`).
-        let updated = values
-            .iter()
-            .map(|(name, _, value)| (name.clone(), value.clone()))
-            .collect();
-        self.unify(&row(updated, Ty::Empty), output)?;
-        self.unify(&row_or_tail(out, itail), result)?;
-        Ok(true)
-    }
-
     /// `omit "k"` *is* this equation, and the equation is the stage's own:
     /// `output` is `removeKey ?k input`, so it reduces exactly when the column
     /// is there. The rule belongs to `omit`'s definition and is instantiated
@@ -4634,31 +4474,6 @@ impl<'w> Checker<'w> {
         Ok(true)
     }
 
-    /// Phase rules for one `select` / `agg` field (messages follow the label).
-    pub(crate) fn stage_phase(&mut self, p: &Ty, agg: bool) -> U {
-        let at = if agg { Place::Agg } else { Place::Select };
-        match self.resolve(p) {
-            t @ Ty::Con(..) => match phase_of(&t) {
-                Some(ph) => rules::place(at, ph).map_err(placement),
-                None => Err(Fail::from(format!("not a phase: {}", self.show(&t)))),
-            },
-            // Still open, e.g. a helper's parameter (`e => select { x = e }`):
-            // a `select` field may become a row or window expression, never
-            // an aggregate, so its uses are checked too.
-            Ty::Var(v) if !agg => {
-                if !self.vars[v as usize].row_or_win {
-                    self.trail.push((v, self.vars[v as usize].clone()));
-                    self.vars[v as usize].row_or_win = true;
-                }
-                Ok(())
-            }
-            Ty::Var(v) if self.vars[v as usize].row_or_win => {
-                rules::place(at, Phase::Col).map_err(placement)
-            }
-            _ => self.unify(p, &con("agg")),
-        }
-    }
-
     /// Phase rules for a `where` condition, join predicate, or key: row (or
     /// constant). An open phase becomes `row`.
     pub(crate) fn place(&mut self, at: Place, p: &Ty) -> U {
@@ -4685,6 +4500,7 @@ fn unknown_type_name(name: &str) -> String {
         "win",
         "query",
         "row",
+        "const",
         "col",
     ];
     let near = KNOWN

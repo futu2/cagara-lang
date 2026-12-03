@@ -52,12 +52,14 @@ where : expr col ?r bool -> query ?r -> query ?r = primitive "__where"
 --- Project a result row: `select { id = .id, label = upper .name }`, or
 --- `select {.a, .b}` for the plain projection. Columns not listed are dropped;
 --- `update` keeps them.
-select : expr col ?r (row ?s) -> query ?r -> query ?s = primitive "__select"
+select : row (mapValue (expr win ?r) ?s) -> query ?r -> query ?s = primitive "__select"
 
 --- `update {..}` is `select` merged over the input row: a name the input
 --- already has keeps its position and takes the new expression, and a name it
 --- does not have is appended. Columns not listed are passed through.
-update : expr col ?r (row ?s) -> query ?r -> query (merge ?r ?s) = primitive "__update"
+--- Each expression reads the original `?r` and contributes its value type to `?s`.
+--- As in `select`, `win` permits a window; a scalar field still only needs `col`.
+update : row (mapValue (expr win ?r) ?s) -> query ?r -> query (merge ?r ?s) = primitive "__update"
 
 --- `omit "k"` drops one column: the row equation `input ~ { k : t | output }`,
 --- solved by the unifier's generic leftover rule rather than by a rule of its
@@ -130,7 +132,7 @@ rename : symbol ?to -> symbol ?from -> query ?r -> query (keyMap (renameSym ?to 
 --- Group and aggregate: `agg { n = count, total = sum .amount }`. Inside an
 --- `agg` the argument is at depth 1 — a row expression, not a scalar — which is
 --- where the aggregate functions in this file apply.
-agg : expr agg ?r (row ?s) -> query ?r -> query ?s = primitive "__agg"
+agg : row (mapValue (expr agg ?r) ?s) -> query ?r -> query ?s = primitive "__agg"
 
 --- `filtered p a`: the aggregate `a` over only the rows `p` keeps.
 ---
@@ -1609,13 +1611,13 @@ dayAbbrev : expr col ?r timestamp -> expr col ?r string = formatTimestamp "%a"
 _&?_ : query ?r -> expr col ?r bool -> query ?r = q => p => where p q
 
 --- `q &= f` — `q & select f`.
-_&=_ : query ?r -> expr col ?r (row ?s) -> query ?s = q => f => select f q
+_&=_ : query ?r -> row (mapValue (expr win ?r) ?s) -> query ?s = q => f => select f q
 
 --- `q &+ f` — `q & update f`.
-_&+_ : query ?r -> expr col ?r (row ?s) -> query (merge ?r ?s) = q => f => update f q
+_&+_ : query ?r -> row (mapValue (expr win ?r) ?s) -> query (merge ?r ?s) = q => f => update f q
 
 --- `q &* f` — `q & agg f`.
-_&*_ : query ?r -> expr agg ?r (row ?s) -> query ?s = q => f => agg f q
+_&*_ : query ?r -> row (mapValue (expr agg ?r) ?s) -> query ?s = q => f => agg f q
 
 --- `q &. keys` — `q & order keys`.
 _&._ : query ?r -> list (sortkey ?r) -> query ?r = q => ks => order ks q

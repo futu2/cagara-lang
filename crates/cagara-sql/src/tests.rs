@@ -1529,7 +1529,8 @@ fn validator_errors_point_at_the_stage() {
     assert_eq!(d.source.trim(), "& where (.nope > 1)", "{d}");
     assert_eq!((d.col, d.width), (5, "where (.nope > 1)".len()), "{d}");
     let d = get("b");
-    assert!(d.message.contains("unknown"), "{d}");
+    // The field record identifies `x`, but cannot assign its physical SQL type.
+    assert!(d.message.contains("needs a concrete SQL value type"), "{d}");
     assert_eq!((d.col, d.width), (5, "table \"s\" \"t\"".len()), "{d}");
     assert!(d.to_string().contains("^^^^^"), "{d}");
 }

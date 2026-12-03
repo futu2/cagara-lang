@@ -20,26 +20,21 @@ K ::= Type | Row | Phase | KeyMap | ValueMap | Nat
 
 | Kind | Inhabitants | Role |
 |---|---|---|
-| `Type` | scalars, `maybe`, `list`, `expr`, `agg`, `win`, `query`, functions | value types |
+| `Type` | scalars, `maybe`, `list`, `expr`, `row`, `query`, functions | value types |
 | `Row` | `⟨⟩`, `⟨l₁:T₁, …, lₙ:Tₙ \| r⟩`, row variables | sets of columns |
 | `Phase` | `const`, `col`, `agg`, `win` | index: at which stage a value is usable |
 | `KeyMap` | `id`, `prefix "s"`, `suffix "s"`, `compose f g` | type-level column renaming |
-| `ValueMap` | `nullable`, `nonnull` | type-level value wrapping |
+| `ValueMap` | `AsNullable`, `AsList`, `Id`, `expr g r` | pointwise mapping of field types |
 | `Nat` | `0`, `1`, `2`, … | `decimal` precision/scale |
 
 **The test**: `expr`'s three arguments require `Phase`, `Row`, `Type`
 respectively. `expr int r a` is **not** well formed.
 
-**Measured**: a kind violation gets its own error, distinguishable from an
-ordinary type mismatch:
-
-```cagara-fragment
-q : expr ?g ?r int = { a = 1 }
--- error: `q` does not match its signature: kind mismatch: cannot unify Row with Type
-```
-
-The phrase `kind mismatch` appears only when the kind layer fails, so the check is
-really in effect.
+`row : Row → Type` separates a schema from the type of a record with that
+schema. A mapped expression row is ordinary composition of these constructors:
+`row (mapValue (expr g r) s)`. A consumer can specify a concrete phase:
+`expr col r a` can be used where `expr win r a` is expected, pointwise also
+in a mapped record. There is no separate phase-bound syntax.
 
 ↳ Evidence: `CORE-CALCULUS-V2.md` §1; `Kind::Phase` in `ty.rs`, classification in
 `reduce.rs`'s `kind_of`.
@@ -53,9 +48,8 @@ A, B ::= int | float | string | bool | date | timestamp
        | decimal p s                  p, s ∈ Nat
        | maybe A
        | list A
-       | expr ?g g r A                   g : Phase, r : Row
-       | agg A                        ≡ expr agg r A  (syntax alias)
-       | win A                        ≡ expr win r A
+       | expr g r A                   g : Phase, r : Row
+       | row r                        record value with schema r
        | query r                      r : Row
        | A -> B
 
@@ -305,7 +299,7 @@ That is what the marker *is*, not a gap in its support.
 
 ---
 
-## 5. Implicit coercions (11 arms)
+## 5. Implicit coercions
 
 Let `a` be the actual type and `e` the expected type, both after `resolve`.
 
@@ -316,8 +310,7 @@ Let `a` be the actual type and `e` the expected type, both after `resolve`.
 
 | # | From | To | Precondition | Effect |
 |---|---|---|---|---|
-| 1 | `Row` / `Empty` | `record_expr` | 4 slots | unify the field slot |
-| 2 | `record_expr` | `expr` | 4/3 slots | unify phase, row, output row separately |
+| 1 | record | `row (mapValue (expr g r) s)` | — | unify the field input rows with `r`, join their phases for `g`, collect their values in `s` |
 | 3 | scalar `s` | `expr g r s` | `s ∈ SCALARS` | `lift(s, ea[2])` |
 | 4 | scalar `s` | scalar `e` | `s ∈ SCALARS` | `lift(s, e)` |
 | 5 | `list a` | `expr g r (list a)` | `ea.len()==3` | unify the value slot |
@@ -406,7 +399,7 @@ solving.
 ## 7. Queries
 
 ```text
-Γ ⊢ q : query r      Γ ⊢ e : expr ?g row r s
+Γ ⊢ q : query r      Γ ⊢ e : row (mapValue (expr g r) s)     g ≤ win     s ≠ {}
 ──────────────────────────────────────── (Select)
 Γ ⊢ q & select e : query s
 
@@ -414,7 +407,7 @@ solving.
 ────────────────────────────────────────── (Where)
 Γ ⊢ q & where p : query r
 
-Γ ⊢ q : query r      Γ ⊢ f : expr ?g row r (row s)
+Γ ⊢ q : query r      Γ ⊢ f : row (mapValue (expr g r) s)     g ≤ win     s ≠ {}
 ────────────────────────────────────────────── (Update)
 Γ ⊢ q & update f : query (merge r s)
 ```
@@ -435,14 +428,14 @@ used.
 
 ```text
 C ::= Overload(name, cands, target)   |  Filter(pred, row)
-    | Project(fields, in, out)        |  Update(fields, in, out)
+    | ExprRow(fields, grade, in, out) |  NonEmpty(out)
     | JoinOn(l, r, pred)              |  Set(kind, l, r)
     | Lit(literal, target)            |  Ascribe(expr, type)
     | Within(fields, row)             |  Omit(row, key)
     | MapValue(mapper, row, out)      |  JoinOut(side)
 ```
 
-Twelve constraints, twelve `step_*` functions.
+`NonEmpty` belongs to a stage, not to `mapValue`: mapping over `{}` produces `{}`.
 
 ### 8.2 Generation and solving
 
@@ -634,7 +627,7 @@ why none of them should be resolved by changing the definition.
 | 1 | §4 `Expr` is **applicative**, not a monad (`join` has no inhabitant) | behaviour agrees; rejecting `agg` inside `col` follows from `mix` being undefined | ✅ agrees (this row once said "graded monad", **corrected**) |
 | 2 | §5 the coercions split into A/B/C/D | **split into four functions**: `coerce_record_slot` / `coerce_value` / `coerce_sql_bridge` / `coerce_stage_entry` | ✅ done |
 | 3 | §5.5 in class D only `sortkey`/`winspec`/the fallback are not type rules | present as `coerce` arms, labelled D | not type rules, but removing them costs more than it gains |
-| 3b | §5.5.1 `record_expr`'s **two row slots** (field expressions vs output values) carry real information | four slots; the third is `fresh_row()` filled by `coerce` | ✅ agrees; should be promoted, not deleted (this row once said "implementation detail", **corrected**) |
+| 3b | §5.5.1 field expressions and output values are distinct | `row (mapValue (expr g input) values)` introduces a pointwise obligation at the record | ✅ agrees |
 | 4 | §5.4 the SQL bridge is a **theorem** (derived from SQL semantics) | the comments say the same | ✅ agrees |
 | 5 | §5.2 `Expr` is a functor over the value index and preserves the grade | spread across arms 3/5/10 | equivalent, but the sameness is not visible |
 | 6 | §7.3 `??r` is **rank-2 row polymorphism at the parameter** | agrees with the definition | ✅ agrees (this row once said "implementation gap", **corrected**, see below) |

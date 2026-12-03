@@ -1398,6 +1398,14 @@ fn line_of(text: &str, offset: usize) -> usize {
 /// checker's nullability policy, which this syntactic pass does not have; the
 /// duplicate rule is the part that is true either way.
 fn same_signature(a: &TypeExpr, b: &TypeExpr) -> bool {
+    fn variable(name: &str, poly: bool, vars: &mut Vec<String>, out: &mut String) {
+        let key = format!("{}{name}", if poly { "??" } else { "?" });
+        let index = vars.iter().position(|v| v == &key).unwrap_or_else(|| {
+            vars.push(key);
+            vars.len() - 1
+        });
+        out.push_str(&format!("{}{}", if poly { "??" } else { "?" }, index));
+    }
     fn normalize(t: &TypeExpr, vars: &mut Vec<String>, out: &mut String) {
         match t {
             TypeExpr::Nat(n, _) => out.push_str(&n.to_string()),
@@ -1408,18 +1416,15 @@ fn same_signature(a: &TypeExpr, b: &TypeExpr) -> bool {
                 normalize(r, vars, out);
                 out.push(')');
             }
-            TypeExpr::App { head, args, .. } => {
-                // A bare single lowercase letter is a type variable; naming it by
-                // first appearance makes `a -> a` and `b -> b` the same string.
-                if args.is_empty() && head.len() == 1 && head.as_bytes()[0].is_ascii_lowercase() {
-                    let n = match vars.iter().position(|v| v == head) {
-                        Some(i) => i,
-                        None => {
-                            vars.push(head.clone());
-                            vars.len() - 1
-                        }
-                    };
-                    out.push_str(&format!("v{n}"));
+            TypeExpr::App {
+                head,
+                args,
+                var,
+                poly,
+                ..
+            } => {
+                if *var && args.is_empty() {
+                    variable(head, *poly, vars, out);
                     return;
                 }
                 out.push_str(head);
@@ -1446,7 +1451,7 @@ fn same_signature(a: &TypeExpr, b: &TypeExpr) -> bool {
                 }
                 if let Some(t) = tail {
                     out.push_str(" | ");
-                    out.push_str(t);
+                    variable(t, false, vars, out);
                 }
                 out.push('}');
             }

@@ -92,23 +92,23 @@ const CLAIMS: &[Claim] = &[
         },
     },
     Claim {
-        anchor: "while writing it as\n`row { x = expr … int }` **refuses** it",
+        anchor: "while writing it as\n`{ x = expr … int }` **refuses** it",
         expect: Expect::Accept,
         source: || {
             "u : query { a = int } = table \"s\" \"u\"\n\
-                 s : expr col ?r (row { x = int }) -> query ?r -> query { x = int } = select\n\
+                 s : row (mapValue (expr col ?r) { x = int }) -> query ?r -> query { x = int } = select\n\
                  q = u & s { x = .a }\n"
                 .to_string()
         },
     },
     Claim {
-        anchor: "while writing it as\n`row { x = expr … int }` **refuses** it",
+        anchor: "while writing it as\n`{ x = expr … int }` **refuses** it",
         expect: Expect::Reject {
             phrase: "expected int, found expr",
         },
         source: || {
             "u : query { a = int } = table \"s\" \"u\"\n\
-                 s : expr col ?r (row { x = expr col { a = int } int }) -> query ?r \
+                 s : row (mapValue (expr col ?r) { x = expr col { a = int } int }) -> query ?r \
                  -> query { x = int } = select\n\
                  q = u & s { x = .a }\n"
                 .to_string()

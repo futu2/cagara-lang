@@ -151,6 +151,14 @@ pub enum Phase {
 }
 
 impl Phase {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Const => "const",
+            Self::Col => "col",
+            Self::Win => "win",
+            Self::Agg => "agg",
+        }
+    }
     /// The partial order: may a value available at `self` stand where a value of
     /// phase `other` is expected?
     ///

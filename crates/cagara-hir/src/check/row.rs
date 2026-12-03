@@ -546,6 +546,17 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_cannot_append_a_label_a_tail_might_already_contain() {
+        let open = row(vec![("a".into(), con("int"))], Ty::Var(0));
+        let patch = row(vec![("b".into(), con("string"))], Ty::Empty);
+        // If the tail later becomes {c: bool, b: int}, b must stay after c.
+        assert!(matches!(
+            merge_rows(open, patch),
+            Ty::Stuck(RowOp::Merge, _)
+        ));
+    }
+
+    #[test]
     fn a_value_map_wraps_every_field_type() {
         let mapped = reduce_row(
             &Unbound,

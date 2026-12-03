@@ -258,15 +258,6 @@ impl Printer {
                 );
                 paren(s, prec >= 2)
             }
-            Ty::Con("record_expr", a) if a.len() == 4 => {
-                let s = format!(
-                    "expr {} {} (row {})",
-                    self.ty(&a[0], 2),
-                    self.ty(&a[1], 2),
-                    self.ty(&a[3], 2)
-                );
-                paren(s, prec >= 2)
-            }
             // A key affix prints as its constructor applied to the literal, so
             // `keyMap (prefix "u_") r` reads back the way it was written.
             Ty::KeyAffix(n, s) => {

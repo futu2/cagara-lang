@@ -309,7 +309,7 @@ definition  := IDENT (':' type)? '=' expr
 
 type        := ty_app ('->' type)?
 ty_app      := IDENT ty_atom* | ty_atom
-ty_atom     := IDENT | STRING | '(' type ')' | '{' ty_field (',' ty_field)* ','? ('|' IDENT)? '}'
+ty_atom     := IDENT | TYVAR | STRING | '(' type ')' | '{' (ty_field (',' ty_field)* ','?)? ('|' TYVAR)? '}'
 ty_field    := field_name '=' type
 
 expr        := lambda | let_expr | binary
@@ -712,9 +712,9 @@ are expression constructors used *inside* stages, not query stages themselves.
 |---|---|---|---|
 | `table "s" "t"` | `string -> string -> query ?r` | declared row | closed annotation mandatory |
 | `where p` | `expr ?g ?r bool -> query ?r -> query ?r` | same as input | `p` row-phase, non-null `bool` |
-| `select f` | `expr ?g ?r (row ?s) -> query ?r -> query ?s` | exactly `f`'s fields | fields row/win/const; no aggregates |
-| `update f` | `expr ?g ?r (row ?s) -> query ?r -> query (merge ?r ?s)` | input overlaid by `f` | right-wins; new names append |
-| `agg ?f` | `expr agg ?r (row ?s) -> query ?r -> query ?s` | exactly `f`'s fields | each field `group` or aggregate/const |
+| `select f` | `row (mapValue (expr win ?r) ?s) -> query ?r -> query ?s` | exactly `f`'s fields | fields row/win/const; no aggregates |
+| `update f` | `row (mapValue (expr win ?r) ?s) -> query ?r -> query (merge ?r ?s)` | input overlaid by `f` | right-wins; new names append |
+| `agg ?f` | `row (mapValue (expr agg ?r) ?s) -> query ?r -> query ?s` | exactly `f`'s fields | each field `group` or aggregate/const |
 | `order ks` | `list (sortkey ?r) -> query ?r -> query ?r` | same as input | row-phase keys; NULLs last |
 | `limit n` | `expr ?g ?r int -> query ?r -> query ?r` | same as input | non-negative literal/constant |
 | `offset n` | `expr ?g ?r int -> query ?r -> query ?r` | same as input | non-negative literal/constant |
@@ -737,6 +737,15 @@ are expression constructors used *inside* stages, not query stages themselves.
 | `inList [..] e` | `list a -> expr ?g ?r a -> expr ?g ?r bool` | `bool` | members homogeneous |
 | `asc e`, `desc e` | `expr ?g ?r a -> sortkey ?r` | sort key | only inside `order`/spec |
 | `group e` | `expr ?g ?r a -> expr agg ?r a` | aggregate key | only inside `agg` |
+
+`row (mapValue (expr ?g ?r) ?s)` is a record of expressions, not an expression
+returning a record. The map preserves labels and wraps each value type from `?s`
+in `expr ?g ?r`. The inferred `?g` is the least phase shared by the fields:
+constants alone give `const`, ordinary column expressions give `col`, and adding
+a window to those fields gives `win`. In a parameter type the phase says what
+the consumer accepts: `select` and `update` check at `win`, so a scalar field
+can be used unchanged. `agg` checks at `agg`, admitting constants and aggregates
+but not ungrouped column expressions.
 
 ### 5.1 `table`
 

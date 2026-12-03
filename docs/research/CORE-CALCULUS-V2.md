@@ -106,26 +106,11 @@ The three positions mean different things:
 This agrees with the implementation (`expr` is internally `Con("expr", [g, r, a])`);
 the only difference is that **the syntax makes `g` visible**.
 
-### 2.2 `agg`/`win` as separate constructors (a correction)
+### 2.2 Phases are indices, not separate constructors
 
-In the implementation `agg`/`win` are phase values of `expr`, and
-`Con("agg", [inner])` also exists (`ty.rs:608`). To stay compatible with the
-implementation, this calculus stipulates:
-
-```text
-agg ⟨ e : expr ?g row r A ⟩  ⟹  expr agg r A      (merge)
-```
-
-That is, `agg` is sugar for `expr agg`. **But both can be written on the surface**,
-because
-the `agg` form is used heavily in the constructor signatures of the prelude
-(`_&*_ : query ?r -> expr agg expr ?r (row ?s) -> query ?s`).
-[Superseded: "the prelude" here means the SQL vocabulary, which now lives in
-`prelude/std.cagara`; `prelude/core.cagara` holds only the calculus base and the
-general combinators. See EFFECT-SYSTEM.md §8.]
-
-The paper should put it this way: `agg` is not a separate type but an intuitive
-alias for one phase of `expr`. This aligns with item 7 of audit §7.
+`expr agg r A` is an expression producing `A` for a group. By contrast,
+`row (mapValue (expr agg r) s)` is a record whose fields check in that context.
+Neither type needs an aggregate wrapper around an expression or a record.
 
 ---
 
@@ -275,7 +260,7 @@ polymorphism".
 
 ```text
 Γ ⊢ q : query r
-Γ ⊢ e : expr ?g row r s
+Γ ⊢ e : row (mapValue (expr g r) s)     g ≤ win     s ≠ {}
 ──────────────────────── (Select)
 Γ ⊢ q & select e : query s
 
@@ -284,7 +269,7 @@ polymorphism".
 ────────────────────────── (Where)
 Γ ⊢ q & where p : query r
 
-Γ ⊢ q : query r     Γ ⊢ f : expr ?g row r (row s)
+Γ ⊢ q : query r     Γ ⊢ f : row (mapValue (expr g r) s)     g ≤ win     s ≠ {}
 ──────────────────────────────────────────────── (Update)
 Γ ⊢ q & update f : query (merge r s)
 ```
@@ -307,27 +292,25 @@ draft lacks entirely.
 
 ### 5.1 Why constraints are needed
 
-The parameter type of `select` is `expr ?r (row ?s)`: every field is an
-expression, and the output row must be computed from the fields. HM's type arrow
-cannot express "the field name decides the label of the output row".
-
-The implementation's solution is **deferred constraints**: inference only
-generates constraints, and they are solved together at the end.
+The record parameter of `select` is `row (mapValue (expr win ?r) ?s)`.
+Forward reduction wraps the fields of `?s`; checking a record literal works
+backwards, inferring `?s` from its expressions’ value types and checking their
+phases in the `win` context. When the context itself is an inference variable,
+the fields determine its least phase. The checker defers the relation if the
+field types are not yet known.
 
 ### 5.2 The constraint language
 
 ```text
 C ::= Overload(name, cands, target)
     | Filter(pred, row)
-    | Project(fields, input, output)
-    | Update(fields, input, output)
+    | ExprRow(fields, grade, input, output) | NonEmpty(output)
     | JoinOn(left, right, pred)
     | Set(kind, left, right)
     | Lit(literal, target)
     | Ascribe(expr, type)
     | Within(fields, row)
     | Omit(row, key)
-    | Merge(left, right, output)
     | MapValue(mapper, row, output)
     | JoinOut(side)
 ```
@@ -1057,8 +1040,7 @@ Notation: `a` is the argument type and `e` is the expected type, both after
 
 | # | Rule | Precondition | Effect |
 |---|---|---|---|
-| 1 | `Row r ⟹ record_expr` | `record_expr` has 4 slots | unify `a` into the field slot `ea[2]` |
-| 2 | `record_expr ⟹ expr` | 4/3 slots each | unify phase, row and output row separately |
+| 1 | record ⟹ `row (mapValue (expr g r) s)` | — | check each field on `r`; its value goes in `s` and its phase contributes to `g` |
 | 3 | scalar `s` ⟹ `expr` | `s ∈ SCALARS`, no parameters | `lift(s, ea[2])` |
 | 4 | scalar `s` ⟹ scalar `e` | `s ∈ SCALARS`, no parameters | `lift(s, e)` |
 | 5 | `list x` ⟹ `expr` | `ea.len()==3` | unify `ea[2]` with `list x` |
@@ -1072,13 +1054,9 @@ Notation: `a` is the argument type and `e` is the expected type, both after
 ### 15.2 Each one written as a subsumption rule
 
 ```
-──────────────────────────────────── (1) RowToRecord
-Γ ⊢ r : Row     record_expr ?g g r' fields out
-Γ ⊢ r : record_expr  ⟹  r' = r
-
-──────────────────────────────────── (2) RecordToExpr
-Γ ⊢ x : record_expr ?g g r fields out
-Γ ⊢ x : expr ?g g r out
+Γ ⊢ eᵢ : expr gᵢ r aᵢ     g = ⋁ᵢ gᵢ     (constants lift pointwise)
+──────────────────────────────────── (1) ExprRow
+Γ ⊢ { lᵢ = eᵢ } : row (mapValue (expr g r) { lᵢ = aᵢ })
 
 ──────────────────────────────────── (3) ScalarToExpr
 s ∈ SCALARS

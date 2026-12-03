@@ -101,12 +101,12 @@ fn a_root_that_does_not_read_the_module_is_left_alone() {
 /// A failure found while solving a deferred constraint is reported at the
 /// constraint's **field**, not at the stage keyword.
 ///
-/// A projection's types are decided when its `Cons::Project` runs, long after the
+/// A projection's types are decided when its `Cons::ExprRow` runs, long after the
 /// record literal is gone, so the failure had no span of its own and the enclosing
 /// `check` attached its own — the `select` keyword. That names a place the reader
 /// got right, and it is one or more levels out from the value that is wrong.
 ///
-/// `Fail` now carries a span, `step_project` sets it from `field_spans`, and `solve`
+/// `Fail` now carries a span, `step_expr_row` sets it from `field_spans`, and `solve`
 /// prefers it over the constraint's. The field expression is the right granularity:
 /// it is the whole thing that has to change.
 #[test]

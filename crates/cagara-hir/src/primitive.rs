@@ -140,35 +140,22 @@ pub fn prim_of(name: &str) -> Option<Prim> {
 }
 
 impl Prim {
-    /// Does this primitive's signature differ from its internal type?
-    ///
-    /// A projection takes a `row` of field expressions, which the checker
-    /// carries separately from the surface `expr ?g ?r (row ?s)` so the constraint
-    /// solver can validate and lower the stage. Its signature therefore
-    /// *describes* the internal type rather than being it, and the checker has
-    /// to reconcile the two. Every other primitive's signature is its type.
-    ///
-    /// The set is declared here rather than as a second list of names in the
-    /// checker, so a new projection cannot be added to one and forgotten in
-    /// the other.
-    pub fn is_projection(self) -> bool {
+    /// These stages have a compiler-side contract as well as a declaration.
+    pub fn has_stage_contract(self) -> bool {
         use Prim::*;
-        matches!(self, Where | Select | Update | AggStage | Join(_) | Set(_))
-    }
-
-    /// Does the compiler own this primitive's row rule?
-    ///
-    /// A projection's signature *describes* an internal type — the record of
-    /// field expressions the stage constraint consumes — so `check_def`
-    /// reconciles the two. A key stage's signature *is* its type, and the row
-    /// rule that ties its input row to its output row is stated there
-    /// (`removeKey ?k ?r` for `omit`, `keyMap ?m ?r` for the renames). Registering
-    /// that rule once, for the definition, is what lets every use instantiate it
-    /// with fresh variables instead of rebuilding it from the callee's result
-    /// type. See `docs/CORE.md` for the reduction and row rules.
-    pub fn owns_row_rule(self) -> bool {
-        use Prim::*;
-        matches!(self, Omit | Prefix | Suffix | MapValue)
+        matches!(
+            self,
+            Where
+                | Select
+                | Update
+                | AggStage
+                | Join(_)
+                | Set(_)
+                | Omit
+                | Prefix
+                | Suffix
+                | MapValue
+        )
     }
 
     pub fn arity(self) -> usize {

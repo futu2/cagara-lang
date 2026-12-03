@@ -606,10 +606,7 @@ pub(crate) fn project_row(
     if fields.is_empty() {
         return Err(Error::new(format!("`{stage}` needs at least one field")).at(origin));
     }
-    // A repeated field is reported before anything else, with the wording the
-    // checker uses per stage (`check/infer.rs` `Cons::Update`: "field `n`
-    // appears twice in `update`"; `Cons::Project` runs the same rule for
-    // `select`/`agg`), so a user sees one explanation rather than two.
+    // Report a repeated field before checking any of the field expressions.
     for (i, (n, _)) in fields.iter().enumerate() {
         if fields[..i].iter().any(|(o, _)| o == n) {
             return Err(Error::new(format!("field `{n}` appears twice in `{stage}`")).at(origin));

@@ -136,7 +136,7 @@ fn ty_err(src: &str, name: &str) -> Option<String> {
 ///
 /// The refusal comes out of the projection's constraint, long after the record
 /// literal is gone, so the field's span is kept in a side table keyed by the
-/// stage's application — the same pattern `join_args` uses for a join. This is
+/// record literal — the same pattern `join_args` uses for a join. This is
 /// what lets a client that is not this language server offer the fix.
 #[test]
 fn a_nullable_mismatch_carries_its_fix() {
@@ -600,7 +600,7 @@ fn a_negative_aggregate_argument_explains_the_precedence() {
 ///
 /// Each of the six stages that take one argument gets the sentence that belongs to it:
 /// the parameter's *shape* is what says which it is, because `where`'s is `expr ?a b` with
-/// `b` still open and `select`'s is a `record_expr` rather than an `expr`.
+/// `b` still open and `select`'s is `fields` rather than an `expr`.
 #[test]
 fn a_stage_with_no_argument_says_what_it_needs() {
     for (src, want) in [
@@ -1311,7 +1311,7 @@ fn signatures_are_checked() {
     assert!(err("g : ?a -> int = x => x\n", "g").contains("signature"));
     ty("h : ?a -> ?a = x => x\n", "h");
     ty(
-        "a : expr agg ?r (row ?s) -> query ?r -> query ?s = agg\n",
+        "a : row (mapValue (expr agg ?r) ?s) -> query ?r -> query ?s = agg\n",
         "a",
     );
     // `agg` and `win` are phases now: they take no arguments, and an expression
@@ -1414,7 +1414,7 @@ fn join_errors() {
 fn update_merges_over_the_input_row() {
     assert_eq!(
         ty("u = update\n", "u"),
-        "expr col ?a (row ?b) -> query ?a -> query (merge ?a ?b)"
+        "row (mapValue (expr win ?a) ?b) -> query ?a -> query (merge ?a ?b)"
     );
     // An overwritten field keeps its position; the rest pass through.
     assert_eq!(
@@ -1449,6 +1449,82 @@ fn update_merges_over_the_input_row() {
         ),
         "query { a = int }"
     );
+}
+
+#[test]
+fn field_records_check_without_a_projection_primitive() {
+    let patch = "patch : row (mapValue (expr win { id = int, keep = bool }) { id = string, old = int }) =\n\
+                 { id = \"new\", old = .id }\n\
+                 t : query { id = int, keep = bool } = table \"s\" \"t\"\n\
+                 q = t & update patch\n";
+    assert_eq!(
+        ty(patch, "q"),
+        "query { id = string, keep = bool, old = int }"
+    );
+    compiles(patch, "q").unwrap();
+    for (src, reason) in [
+        (
+            "p : row (mapValue (expr win { a = int }) { x = bool }) = { x = .a }\n",
+            "expected bool",
+        ),
+        (
+            "p : row (mapValue (expr win { a = int }) { x = int }) = { x = .b }\n",
+            "no column `b`",
+        ),
+        (
+            "p : row (mapValue (expr win ?r) { x = int }) = { x = count }\n",
+            "aggregate",
+        ),
+        (
+            "p : row (mapValue (expr col { a = int }) { x = int }) = { x = rowNumber {} }\n",
+            "expected at most col",
+        ),
+        (
+            "p : row (mapValue (expr ?g { a = int }) { x = int }) = { x = count }\n",
+            "arbitrary",
+        ),
+        ("p : expr int int (row bool) -> int = p => 1\n", "Phase"),
+        (
+            "p : row (mapValue (expr int ?r) ?s) -> int = p => 1\n",
+            "Phase",
+        ),
+        (
+            "p : row (mapValue (expr win int) ?s) -> int = p => 1\n",
+            "Row",
+        ),
+        (
+            "p : row (mapValue (expr win ?r) int) -> int = p => 1\n",
+            "Row",
+        ),
+    ] {
+        let why = err(src, "p");
+        assert!(why.contains(reason), "{src}: {why}");
+    }
+    assert_eq!(
+        ty("q = users &+ { pos = rowNumber {} }\n", "q"),
+        "query { id = int, name = string, age = int, active = bool, pos = int }"
+    );
+}
+
+#[test]
+fn update_preserves_an_unknown_tails_field_positions() {
+    let src = "t : query { a = int, old = bool, id = int } = table \"s\" \"t\"\n\
+               patch : query { a = int | ?r } -> query (merge { a = int | ?r } { id = string }) = q => q & update { id = \"changed\" }\n\
+               q = patch t\n";
+    assert_eq!(ty(src, "q"), "query { a = int, old = bool, id = string }");
+}
+
+#[test]
+fn update_cannot_claim_an_unrelated_result_row() {
+    for body in ["update", "primitive \"__update\""] {
+        for result in ["?r", "{ bogus = int }", "(merge ?s ?r)"] {
+            let src = format!(
+                "p : row (mapValue (expr win ?r) ?s) -> query ?r -> query {result} = {body}\n"
+            );
+            let why = err(&src, "p");
+            assert!(why.contains("does not match its signature"), "{why}");
+        }
+    }
 }
 
 #[test]
@@ -3970,7 +4046,7 @@ mod bidirectional {
         // Two different fields with the same name in one record literal.
         assert!(
             ty_err(
-                "h : expr ?g ?r (row { a = string }) -> expr ?g ?r string = sql \"$1\"\n\
+                "h : row (mapValue (expr ?g ?r) { a = string }) -> expr ?g ?r string = sql \"$1\"\n\
                  q = users & select { x = h { a = \"1\", a = \"2\" } }\n",
                 "q"
             )
@@ -5124,4 +5200,156 @@ fn a_conditional_may_have_nullable_branches() {
         ),
         "query { n = maybe int }"
     );
+}
+
+#[test]
+fn mapped_records_infer_the_least_common_phase_independently_of_stages() {
+    // A type-level observer: expose the shared index in the result, unlike
+    // select, whose query result intentionally forgets it. Never lower the SQL stub.
+    let src = r#"
+observe : row (mapValue (expr ?g ?r) ?s) -> expr ?g ?r int = sql "$1"
+via = f => observe f
+plain = via { x = upper .name }
+mixed = via { x = upper .name, n = rowNumber {} }
+reverse = via { n = rowNumber {}, x = upper .name }
+constants = via { x = 1, y = "hi" }
+aggregate = via { x = count, y = 1 }
+empty = via {}
+withArgument = x => via { n = x + .a }
+withWindow = withArgument (rowNumber {})
+first : row (mapValue (expr ?g ?r) { x = int }) -> expr ?g ?r int = f => f.x
+one = first { x = .a }
+clash = via { x = count, y = upper .name }
+"#;
+    let got: HashMap<_, _> = types(src).into_iter().collect();
+    for (name, expected) in [
+        ("withWindow", "expr win { a = int | ?a } int"),
+        ("one", "expr col { a = int | ?a } int"),
+        ("plain", "expr col { name = string | ?a } int"),
+        ("mixed", "expr win { name = string | ?a } int"),
+        ("reverse", "expr win { name = string | ?a } int"),
+        ("constants", "expr const ?a int"),
+        ("aggregate", "expr agg ?a int"),
+        ("empty", "expr const ?a int"),
+    ] {
+        assert_eq!(got[name].as_deref(), Ok(expected), "{name}");
+    }
+    assert!(got["clash"].as_ref().unwrap_err().contains("ungrouped"));
+}
+
+#[test]
+fn mapping_expr_preserves_record_structure_and_does_not_mean_expr_of_record() {
+    let src = r#"
+p : row (mapValue (expr col { id = int }) { b = string, a = int }) = { b = "s", a = .id }
+expanded : row { b = expr col { id = int } string, a = expr col { id = int } int } = p
+read = expanded.b
+empty : row (mapValue (expr col {}) {}) = {}
+q = users & select empty
+wrong : expr col { id = int } (row { b = string, a = int }) = p
+"#;
+    let got: HashMap<_, _> = types(src).into_iter().collect();
+    assert_eq!(got["p"], got["expanded"]);
+    assert_eq!(
+        got["p"].as_deref(),
+        Ok("row { b = expr col { id = int } string, a = expr col { id = int } int }")
+    );
+    assert_eq!(got["read"].as_deref(), Ok("expr col { id = int } string"));
+    assert_eq!(got["empty"].as_deref(), Ok("row {}"));
+    assert!(got["q"]
+        .as_ref()
+        .unwrap_err()
+        .contains("at least one field"));
+    assert!(got["wrong"].is_err());
+}
+
+#[test]
+fn a_stage_cannot_claim_to_accept_every_phase() {
+    for body in ["select", "primitive \"__select\""] {
+        let src = format!("p : row (mapValue (expr ?g ?r) ?s) -> query ?r -> query ?s = {body}\n");
+        assert!(err(&src, "p").contains("does not match its signature"));
+    }
+    for (src, why) in [
+        ("p : expr col ?r -> int = x => 1\n", "type argument"),
+        (
+            "p : fields col ?r ?s -> int = x => 1\n",
+            "unknown type constructor",
+        ),
+        (
+            "p : row (mapValue typo ?s) -> int = x => 1\n",
+            "unknown value mapper",
+        ),
+    ] {
+        assert!(err(src, "p").contains(why), "{src}");
+    }
+}
+
+#[test]
+fn structural_projection_from_an_open_expression_map_requires_the_label() {
+    let src = r#"
+get : row (mapValue (expr ?g ?r) { x = int | ?s }) -> expr ?g ?r int = rec => rec.x
+v = get { x = 1, y = upper .name }
+wrong : row (mapValue (expr ?g ?r) { x = int | ?s }) -> string = rec => rec.x
+absent : row (mapValue (expr ?g ?r) ?s) -> expr ?g ?r int = rec => rec.x
+"#;
+    let got: HashMap<_, _> = types(src).into_iter().collect();
+    assert_eq!(
+        got["v"].as_deref(),
+        Ok("expr col { name = string | ?a } int")
+    );
+    assert!(got["wrong"]
+        .as_ref()
+        .unwrap_err()
+        .contains("expected string"));
+    assert!(got["absent"]
+        .as_ref()
+        .unwrap_err()
+        .contains("no column `x`"));
+}
+
+#[test]
+fn a_value_mapper_is_a_constructor_missing_its_final_value() {
+    let got: HashMap<_, _> = types(
+        r#"
+wrapped : row (mapValue list { a = int, b = string }) = { a = [1], b = ["ok"] }
+read : row (mapValue maybe { id = int | ?s }) -> maybe int = f => f.id
+lists : row (mapValue list ?s) -> query ?s = sql "$1"
+values = lists wrapped
+wrong = lists { a = 1 }
+wrongKind : row (mapValue query { x = int }) -> int = f => 1
+"#,
+    )
+    .into_iter()
+    .collect();
+    assert_eq!(
+        got["wrapped"].as_deref(),
+        Ok("row { a = list int, b = list string }")
+    );
+    assert_eq!(
+        got["values"].as_deref(),
+        Ok("query { a = int, b = string }")
+    );
+    assert!(got["read"].is_ok(), "{:?}", got["read"]);
+    assert!(got["wrong"].is_err());
+    assert!(got["wrongKind"].is_err());
+}
+
+#[test]
+fn mapped_record_subsumption_does_not_widen_a_stage_contract() {
+    let got: HashMap<_, _> = types(
+        r#"
+cols : row (mapValue (expr col ?r) ?s) -> query ?r -> query ?s = select
+project : row (mapValue (expr col ?r) ?s) -> query ?r -> query ?s = f => select f
+q = users & project { v = .id }
+polyResult : row (mapValue (expr const ?r) ?s) -> row (mapValue (expr ?g ?r) ?s) = x => x
+tooWide : row (mapValue (expr win ?r) ?s) -> query ?r -> query ?s = cols
+bad = users & cols { n = rowNumber {} }
+"#,
+    )
+    .into_iter()
+    .collect();
+    assert_eq!(got["q"].as_deref(), Ok("query { v = int }"));
+    assert!(got["cols"].is_ok(), "{:?}", got["cols"]);
+    assert!(got["polyResult"].is_ok(), "{:?}", got["polyResult"]);
+    assert!(got["tooWide"].is_err());
+    assert!(got["bad"].is_err());
 }

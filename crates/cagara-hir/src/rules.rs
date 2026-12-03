@@ -104,11 +104,7 @@ pub fn place(place: Place, p: Phase) -> Result<(), String> {
         (Place::Where, Win) => {
             "`where` cannot filter on a window function; `select` it first, then filter the new column"
         }
-        (Place::Select, Agg) => "is an aggregate; aggregates belong in `agg`, not `select`",
-        (Place::Agg, Col) => {
-            "uses a column that is not grouped; wrap it in `group` or aggregate it"
-        }
-        (Place::Agg, Win) => "is a window function; compute it in a `select` stage after `agg`",
+        (Place::Select | Place::Agg, _) => return Err(field_phase_mismatch(p, place.cap())),
         (Place::Key, Agg | Win) => {
             "sort and partition keys must be plain column expressions; \
              compute aggregates or windows in an earlier stage"
@@ -122,6 +118,23 @@ pub fn place(place: Place, p: Phase) -> Result<(), String> {
         (_, _) => unreachable!("`place` accepts everything below its cap"),
     };
     Err(msg.into())
+}
+
+/// Explain a failed phase check without assuming which function consumed the record.
+pub(crate) fn field_phase_mismatch(actual: Phase, expected: Phase) -> String {
+    use Phase::*;
+    match (actual, expected) {
+        (Agg, Win) => "is an aggregate; aggregates belong in `agg`, not `select`".into(),
+        (Col, Agg) => {
+            "uses a column that is not grouped; wrap it in `group` or aggregate it".into()
+        }
+        (Win, Agg) => "is a window function; compute it in a `select` stage after `agg`".into(),
+        _ => format!(
+            "has phase {}; expected at most {}",
+            actual.name(),
+            expected.name()
+        ),
+    }
 }
 
 /// Phase of an expression built from parts of phases `a` and `b`.

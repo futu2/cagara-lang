@@ -353,7 +353,7 @@ things of different kinds were mixed together**.
 | **A** | `Expr` is a functor over values | `A ⟹ B` gives `Expr g r A ⟹ Expr g r B`; likewise `list`/`maybe` |
 | **B** | unit and subeffecting | `A ⟹ Expr const r A`; `g ≤ g'`; and the inverse at `const` |
 | **C** | the SQL three-valued-logic bridge | `Expr row (join r s) (maybe bool) ⟹ Expr row (join r s) bool` |
-| **D** | implementation machinery | `record_expr` slots, `sortkey`, `winspec` |
+| **D** | implementation machinery | checking against a mapped record, `sortkey`, `winspec` |
 
 Eleven rules become four classes. Old rules 3 and 5 are **the same rule**: `list a`
 is just a value, so `list a ⟹ Expr g r (list a)` is (Unit) applied to `list`. Old
@@ -439,44 +439,25 @@ conflated:
 |---|---|---|
 | `sortkey`, `winspec` | no, they are syntax entry points | not type rules (but removing them is not worth it) |
 | the fallback `unify` | no, it is the default | not a rule |
-| `record_expr` | **yes** (two rows) | **it is a type rule**, see below |
+| `row (mapValue (expr g r) s)` | **yes** (input and value rows) | **it is a type rule**, see below |
 
-#### 5.5.1 `record_expr` carries real information
-
-`record_expr(g, r, fields, out)` has **two rows**:
+#### 5.5.1 A projection record is not a scalar expression
 
 ```text
-select : expr ?g ?r (row ?s) -> query ?r -> query ?s
+select : row (mapValue (expr win ?r) ?s) -> query ?r -> query ?s
+update : row (mapValue (expr win ?r) ?s) -> query ?r -> query (merge ?r ?s)
 ```
 
-`?s` names the **output** row. The argument literal's own type is the **field
-expression record**:
+The mapped record is checked pointwise. Its fields read `?r`, and their
+value types contribute the same labels to `?s`. Constants lift from `const`
+and need no columns. `win` is the context offered by the stage, not the
+phase required by each field.
+For example, given `?r = { a = int }`, the literal `{ x = .a }` has a field
+of type `expr col ?r int`, but the value row is `{ x = int }`.
 
-```text
-u : query { a = int } = table "s" "u"
-q = u & select { x = .a }
-```
-
-`?s` is `{ x = int }`; the literal `{ x = .a }` has type
-`{ x = expr { a = int } int }`.
-
-The two rows **differ**, and that is measurable: writing `select`'s signature as
-`row { x = int }` accepts `{ x = .a }`, while writing it as
-`row { x = expr … int }` **refuses** it ("expected int, found expr …"). So `?s`
-names the output row, not the field record.
-
-The third slot holds the field record itself: it is `fresh_row()` when the
-signature is parsed, and `coerce` writes the argument's actual type into it.
-
-**Their relationship is determined, not independent**: `output = strip_expr(fields)`
-— strip `expr g r _` from every field. So the fourth slot is **computable** from
-the third; it is redundant.
-
-Why keep both? Because the signature `expr ?r (row ?s)` **writes** `?s`, so the
-user must be able to name the output row, while the field record is **inferred**
-from the argument. Constraints flow in both directions and `coerce` handles each
-separately. **Merging them into one slot would make the signature unable to name
-its own result.**
+Writing the value row as `{ x = int }` accepts that field, while writing it as
+`{ x = expr … int }` **refuses** it. The raw field types belong to the record
+introduction rule, not to a hidden slot of the stage's type.
 
 ---
 
@@ -498,12 +479,11 @@ Isomorphic to `show :: Show a => a -> String`. **The key point**: `Scheme` carri
 both `τ` and `C`, and instantiation substitutes through both. So a deferred
 constraint is not dropped; it is **quantified along with the type**.
 
-There are 12 kinds of `Cons`, each recording something a stage's typing rule needs
-to know but inference does not know yet:
+Deferred constraints record what inference does not know yet:
 
 ```text
 C ::= Overload(name, cands, target)   |  Filter(pred, row)
-    | Project(fields, in, out)        |  Update(fields, in, out)
+    | ExprRow(fields, grade, in, out) |  NonEmpty(out)
     | JoinOn(l, r, pred)              |  Set(kind, l, r)
     | Lit(literal, target)            |  Ascribe(expr, type)
     | Within(fields, row)             |  Omit(row, key)
@@ -709,7 +689,7 @@ design it by condition 1.
 | §5.3 (Drop) | `coerce_value` + `is_row_free` | ✅ grouped |
 | §5.4 SQL bridge | `coerce_sql_bridge` | ✅ |
 | §5.5 class D | `coerce_record_slot`, `coerce_stage_entry` | ⚠ not type rules |
-| §5.5.1 two rows | `record_expr` four slots | ✅ carries real information |
+| §5.5.1 two rows | `row (mapValue (expr g input) values)` | ✅ carries real information |
 | §6.3 termination | has a proof | ✅ |
 | §6.4 principal types | unproven | ⚠ |
 | §6.5 completeness | invariant checked | ⚠ unproven |

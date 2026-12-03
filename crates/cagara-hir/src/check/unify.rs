@@ -5,12 +5,16 @@
 
 use super::*;
 
+/// Equality solves equations; subsumption additionally permits phase weakening.
+/// Only arrow parameters reverse the direction. Row and value indices stay invariant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Relation {
+    Equal,
+    Subtype,
+}
+
 impl<'w> Checker<'w> {
     // ── variables and substitution ─────────────────────────────────────────
-
-    pub(crate) fn fresh_id(&mut self, row_or_win: bool) -> u32 {
-        self.fresh_with(row_or_win, false, Kind::Type)
-    }
 
     pub(crate) fn fresh_with(&mut self, row_or_win: bool, nonnull: bool, kind: Kind) -> u32 {
         self.vars.push(VarInfo {
@@ -24,7 +28,7 @@ impl<'w> Checker<'w> {
     }
 
     pub(crate) fn fresh(&mut self) -> Ty {
-        Ty::Var(self.fresh_id(false))
+        Ty::Var(self.fresh_with(false, false, Kind::Type))
     }
 
     pub(crate) fn fresh_row(&mut self) -> Ty {
@@ -32,7 +36,7 @@ impl<'w> Checker<'w> {
     }
 
     pub(crate) fn fresh_col_phase(&mut self) -> Ty {
-        Ty::Var(self.fresh_id(true))
+        Ty::Var(self.fresh_with(true, false, Kind::Phase))
     }
 
     pub(crate) fn resolve(&self, t: &Ty) -> Ty {
@@ -157,7 +161,7 @@ impl<'w> Checker<'w> {
     /// `merge α { a = int }`, whose left operand only becomes known once the
     /// helper is applied to a query, so `a` looked absent.
     ///
-    /// This is the predicate `step_project` has always used; the other stages
+    /// This is the predicate `step_expr_row` has always used; the other stages
     /// that read their input's columns ask the same question, so they now ask
     /// it the same way.
     pub(crate) fn row_open(&self, t: &Ty) -> bool {
@@ -408,6 +412,14 @@ impl<'w> Checker<'w> {
     }
 
     pub(crate) fn unify(&mut self, actual: &Ty, expected: &Ty) -> U {
+        self.relate(actual, expected, Relation::Equal)
+    }
+
+    pub(crate) fn subsume(&mut self, actual: &Ty, expected: &Ty) -> U {
+        self.relate(actual, expected, Relation::Subtype)
+    }
+
+    fn relate(&mut self, actual: &Ty, expected: &Ty, relation: Relation) -> U {
         // A `keyMap` term can reduce into another `keyMap` term, so unification
         // needs a depth bound: without one, a cyclic reduction overflows the
         // stack instead of reporting a type error. The bound is generous enough
@@ -424,18 +436,49 @@ impl<'w> Checker<'w> {
             ));
         }
         self.unify_depth += 1;
-        let r = self.unify_inner(actual, expected);
+        let r = self.relate_inner(actual, expected, relation);
         self.unify_depth -= 1;
         r
     }
 
-    pub(crate) fn unify_inner(&mut self, actual: &Ty, expected: &Ty) -> U {
+    fn relate_inner(&mut self, actual: &Ty, expected: &Ty, relation: Relation) -> U {
         // `whnf` compresses the variable chain *and* reduces the row operations
         // in the head position. Unifying a `merge` that has fields to compute
         // against the row it should equal has to see the row, not the term; a
         // stuck operation is returned unchanged, so this costs nothing on the
         // paths that had nothing to reduce.
         let (a, e) = (self.whnf(actual), self.whnf(expected));
+        // A mapped record carries exactly the same indices as a single expression:
+        // phase can weaken; the shared input and the value schema cannot change.
+        let indices = match (&a, &e) {
+            (Ty::Con("expr", a), Ty::Con("expr", e)) if relation == Relation::Subtype => {
+                match (a.as_slice(), e.as_slice()) {
+                    ([g, r, s], [h, u, v]) => Some((
+                        (g.clone(), r.clone(), s.clone()),
+                        (h.clone(), u.clone(), v.clone()),
+                    )),
+                    _ => None,
+                }
+            }
+            (Ty::Con("row", _), Ty::Con("row", _)) if relation == Relation::Subtype => {
+                expr_row_parts(&a).zip(expr_row_parts(&e))
+            }
+            _ => None,
+        };
+        if let Some(((g, r, s), (h, u, v))) = indices {
+            let target = self.resolve(&h);
+            let weaker = match (phase_of(&self.resolve(&g)), phase_of(&target)) {
+                (Some(x), Some(y)) => x.is_below(y),
+                // `const` is below every choice of a universally quantified phase.
+                (Some(Phase::Const), None) => matches!(target, Ty::Rigid(..)),
+                _ => false,
+            };
+            if !weaker {
+                self.unify(&g, &h)?;
+            }
+            self.unify(&r, &u)?;
+            return self.unify(&s, &v);
+        }
         // Kind check before unifying.
         //
         // A *variable* has not committed to a kind yet: `self.fresh()` creates
@@ -625,6 +668,34 @@ impl<'w> Checker<'w> {
                 }
                 Ok(())
             }
+            // Invert a constructor map, including its unknown tail. The same
+            // equation works for `list`, `maybe`, and `expr g r`: C a = C b
+            // determines a = b. A wrapper *label* need not be injective.
+            (Ty::Stuck(RowOp::MapValue, parts), other @ (Ty::Empty | Ty::Row(..)))
+            | (other @ (Ty::Empty | Ty::Row(..)), Ty::Stuck(RowOp::MapValue, parts))
+                if matches!(parts.as_slice(), [Ty::Con(_, _), _]) =>
+            {
+                let [mapper @ Ty::Con(head, args), values] = parts.as_slice() else {
+                    unreachable!()
+                };
+                let (fields, tail) = self.flatten(other);
+                let mut raw = Vec::new();
+                for (name, field) in fields {
+                    let value = self.fresh();
+                    self.unify(&field, &apply_constructor(head, args, value.clone()))?;
+                    raw.push((name, value));
+                }
+                let rest = if tail == Ty::Empty {
+                    Ty::Empty
+                } else {
+                    self.fresh_row()
+                };
+                self.unify(values, &row_or_tail(raw, rest.clone()))?;
+                if tail != Ty::Empty {
+                    self.unify(&tail, &map_value(mapper.clone(), rest))?;
+                }
+                Ok(())
+            }
             // A row compared with any row term — including a neutral one — goes
             // through the flattening rule: an unreduced term is read through its
             // fields, so it waits until its operands are known instead of being
@@ -657,8 +728,11 @@ impl<'w> Checker<'w> {
                 if let Some(msg) = self.unsaturated_stage(&a, &a2, &e) {
                     return Err(Fail::kinded(crate::workspace::DiagKind::TypeMismatch, msg));
                 }
-                self.unify(&a1, &a2)?;
-                self.unify(&r1, &r2)
+                match relation {
+                    Relation::Equal => self.unify(&a1, &a2)?,
+                    Relation::Subtype => self.subsume(&a2, &a1)?,
+                }
+                self.relate(&r1, &r2, relation)
             }
             _ => Err(self.mismatch(&a, &e)),
         }
@@ -716,15 +790,14 @@ impl<'w> Checker<'w> {
         // the six apart.
         let (what, example) = match self.resolve(first) {
             Ty::Con("list", _) => ("a list of sort keys", "& order [asc .x]"),
-            // A stage whose argument is a record of field expressions. The first slot of
-            // `record_expr` is the *kind* the record is being used as — `row` for
-            // `select`/`update`, `agg` for `agg` — measured, because a plain `expr` check
-            // never matches: by the time the record is written, the parameter has already
-            // been replaced by the record form.
-            Ty::Con("record_expr", ra) if ra.len() == 4 => match self.resolve(&ra[0]) {
-                Ty::Con("agg", _) => ("an aggregate", "& agg { n = count }"),
-                _ => ("a record of fields", "& select { x = .id }"),
-            },
+            // The cap distinguishes aggregate from per-row projections.
+            ref t if expr_map(t).is_some() => {
+                if phase_of(&self.resolve(expr_map(t).unwrap().0)) == Some(Phase::Agg) {
+                    ("an aggregate", "& agg { n = count }")
+                } else {
+                    ("a record of fields", "& select { x = .id }")
+                }
+            }
             // `expr ?g ?r a` with the value type still open or known: `where`'s predicate and
             // `limit`/`offset`'s count, which are the two that are not records.
             Ty::Con("expr", ea) if ea.len() == 3 => match self.resolve(&ea[2]) {
@@ -742,6 +815,15 @@ impl<'w> Checker<'w> {
     pub(crate) fn unify_rows(&mut self, actual: &Ty, expected: &Ty) -> U {
         let (fa, ta) = self.flatten(actual);
         let (fe, te) = self.flatten(expected);
+        // The tail of an irreducible merge is the term itself. It is not
+        // equal to a declared row merely because it has no visible fields,
+        // and recursing on the same two tails cannot prove that it is.
+        let unproven_merge = |tail: &Ty, other: &Ty| {
+            matches!(tail, Ty::Stuck(RowOp::Merge, _)) && matches!(other, Ty::Empty | Ty::Rigid(..))
+        };
+        if unproven_merge(&ta, &te) || unproven_merge(&te, &ta) {
+            return Err(self.mismatch(actual, expected));
+        }
         for (l, t) in &fa {
             if let Some((_, u)) = fe.iter().find(|(k, _)| k == l) {
                 self.unify(t, u).map_err(|m| {

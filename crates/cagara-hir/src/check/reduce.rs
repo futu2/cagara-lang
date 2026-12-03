@@ -68,7 +68,7 @@ pub(crate) fn reduce_mapkey(km: &Ty, row: &Ty) -> Option<Ty> {
     }
 }
 
-/// Reduce a merge of two rows, if both are closed.
+/// Reduce a merge when the resulting field positions and types are known.
 /// Implements the rule: merge old new = old fields with collisions replaced by
 /// new, plus new fields not in old (appended at end).
 pub(crate) fn reduce_merge(left: &Ty, right: &Ty) -> Option<Ty> {
@@ -83,37 +83,18 @@ pub(crate) fn reduce_merge(left: &Ty, right: &Ty) -> Option<Ty> {
         return reduce_merge(left, &reduced);
     }
 
-    // Extract fields from both sides
-    let (left_fields, left_tail) = match left {
-        Ty::Empty => (vec![], Ty::Empty),
-        Ty::Row(fields, tail) => (fields.clone(), tail.as_ref().clone()),
-        Ty::Var(_) | Ty::Rigid(..) => return None, // Open: defer
-        _ => return None,
-    };
-
-    let (right_fields, right_tail) = match right {
-        Ty::Empty => (vec![], Ty::Empty),
-        Ty::Row(fields, tail) => (fields.clone(), tail.as_ref().clone()),
-        Ty::Var(_) | Ty::Rigid(..) => return None, // Open: defer
-        _ => return None,
-    };
-
-    // The fields overlay; the tails merge. `merge {a:int | r} {b:string | s}`
-    // is `{a:int, b:string | merge r s}` — computing the known part is what
-    // makes this a function on maps rather than a type former that waits for
-    // every operand to close.
-    //
-    // A tail that is `Empty` on both sides is the closed case and stays as it
-    // was. Otherwise the tails are merged, which recurses until one of them is a
-    // variable; that variable is what the result is left open by.
-    let tail = match (&left_tail, &right_tail) {
-        (Ty::Empty, Ty::Empty) => Ty::Empty,
-        (Ty::Empty, r) => r.clone(),
-        (l, Ty::Empty) => l.clone(),
-        (l, r) => reduce_merge(l, r)?,
-    };
-
-    Some(Ty::Row(overlay(left_fields, right_fields), Box::new(tail)))
+    match (left, right) {
+        (Ty::Empty, r) | (r, Ty::Empty) => Some(r.clone()),
+        (Ty::Row(l, lt), Ty::Row(r, rt))
+            if **rt == Ty::Empty
+                && (**lt == Ty::Empty || r.iter().all(|(k, _)| l.iter().any(|(n, _)| n == k))) =>
+        {
+            Some(Ty::Row(overlay(l.clone(), r.clone()), lt.clone()))
+        }
+        // A tail can still contain a colliding name. Appending a known right
+        // field ahead of the left tail would lose its position (or duplicate it).
+        _ => None,
+    }
 }
 
 /// Reduce a stuck row operation at the top of `t`, if its operands allow it.
@@ -175,29 +156,37 @@ pub(crate) fn value_map_of_label(label: &Ty) -> Option<ValueMap> {
     }
 }
 
-/// Reduce a `mapValue` term: decode its label, then wrap every field type.
+/// Apply the missing final argument of an already kind-checked constructor.
+pub(crate) fn apply_constructor(head: &'static str, prefix: &[Ty], value: Ty) -> Ty {
+    let args = prefix
+        .iter()
+        .cloned()
+        .chain(std::iter::once(value))
+        .collect();
+    Ty::Con(head, args)
+}
+
+/// Once the schema is closed, apply the mapper at each field. Keeping an open
+/// map intact also preserves its indices for checking a record introduction.
 pub(crate) fn reduce_mapvalues(label: &Ty, row: &Ty) -> Option<Ty> {
+    if let Ty::Con(head, args) = label {
+        mapper_parameters(head, args.len())?;
+        return map_closed_fields(row, |v| apply_constructor(head, args, v));
+    }
     reduce_mapvalue(&value_map_of_label(label)?, row)
 }
 
-/// Reduce a MapValue term when the row is closed.
-/// Returns None if the row is open (contains a variable tail).
 pub(crate) fn reduce_mapvalue(mapper: &ValueMap, row: &Ty) -> Option<Ty> {
+    map_closed_fields(row, |v| mapper.apply(v))
+}
+
+fn map_closed_fields(row: &Ty, f: impl Fn(Ty) -> Ty) -> Option<Ty> {
     match row {
         Ty::Empty => Some(Ty::Empty),
-        Ty::Row(fields, tail) => {
-            // If the tail is a variable or rigid, we can't reduce yet
-            if !matches!(tail.as_ref(), Ty::Empty) {
-                return None;
-            }
-            // Apply the value mapper to each field type
-            let mapped_fields = fields
-                .iter()
-                .map(|(name, ty)| (name.clone(), mapper.apply(ty.clone())))
-                .collect();
-            Some(Ty::Row(mapped_fields, Box::new(Ty::Empty)))
-        }
-        Ty::Var(_) | Ty::Rigid(..) => None, // Open row: defer
+        Ty::Row(fs, tail) if **tail == Ty::Empty => Some(Ty::Row(
+            fs.iter().map(|(k, v)| (k.clone(), f(v.clone()))).collect(),
+            tail.clone(),
+        )),
         _ => None,
     }
 }
@@ -237,6 +226,7 @@ pub(crate) fn kind_of(t: &Ty, vars: &[VarInfo]) -> Kind {
             | "labelRename",
             _,
         ) => Kind::KeyMap,
+        Ty::Con(head, args) if mapper_parameters(head, args.len()).is_some() => Kind::ValueMap,
         Ty::Con(_, _) => Kind::Type,
         Ty::Fun(_, _) => Kind::Type,
         Ty::Row(_, _) => Kind::Row,
@@ -270,6 +260,8 @@ pub(crate) const CONS: &[(&str, usize)] = &[
     ("list", 1),
     ("query", 1),
     ("expr", 3),
+    ("row", 1),
+    ("const", 0),
     ("join", 2),
     // `col`, `agg` and `win` are **phases**, not constructors: they appear as
     // `expr`'s first argument and nowhere else. They are listed because a
@@ -282,11 +274,6 @@ pub(crate) const CONS: &[(&str, usize)] = &[
     ("sortkey", 1),
     ("frame", 0),
     ("bound", 0),
-    // `row ?s` is the type of a record-of-columns expression, i.e. the argument
-    // of `select`/`update`/`agg`. It is a distinct constructor from `s` itself
-    // because a bare row used as a *value* would be a different (and
-    // nonsensical) thing: `row` marks a row-phase record in expression
-    // position. Its argument is a Row.
     // `keyMap ?m ?r` — the row term for a key mapping. `keymapper ?m` binds a
     // mapper variable of kind KeyMap.
     ("keyMap", 2),
@@ -323,17 +310,30 @@ pub(crate) const CONS: &[(&str, usize)] = &[
 
 /// Returns the expected kinds for each type constructor's arguments.
 /// Most take Type arguments, but query/winspec/sortkey take Row arguments.
-pub(crate) fn expected_arg_kinds(con: &str) -> Vec<Kind> {
+pub(crate) fn expected_arg_kinds(con: &str) -> &'static [Kind] {
     match con {
-        "query" => vec![Kind::Row],
-        "join" => vec![Kind::Row, Kind::Row],
-        "winspec" => vec![Kind::Row],
-        "sortkey" => vec![Kind::Row],
-        "expr" => vec![Kind::Phase, Kind::Row, Kind::Type],
-        "maybe" | "list" => vec![Kind::Type],
-        "agg" | "win" => vec![Kind::Type], // These are handled specially in conv
-        _ => vec![],
+        "query" => &[Kind::Row],
+        "join" => &[Kind::Row, Kind::Row],
+        "winspec" => &[Kind::Row],
+        "sortkey" => &[Kind::Row],
+        "expr" => &[Kind::Phase, Kind::Row, Kind::Type],
+        "maybe" | "list" => &[Kind::Type],
+        _ => &[],
     }
+}
+
+/// A constructor with just its final value argument missing is a value mapper.
+pub(crate) fn mapper_parameters(
+    head: &str,
+    supplied: usize,
+) -> Option<(&'static str, &'static [Kind])> {
+    let (last, prefix) = expected_arg_kinds(head).split_last()?;
+    if *last != Kind::Type || prefix.len() != supplied {
+        return None;
+    }
+    CONS.iter()
+        .find(|(name, _)| *name == head)
+        .map(|(name, _)| (*name, prefix))
 }
 
 pub(crate) const NULLABLE: &str = "expected a non-null value, found a `maybe`; use `x ?? default` \
@@ -366,6 +366,7 @@ pub(crate) const MAX_DEF_DEPTH: usize = 24;
 /// The IR phase a phase type stands for, once it is known.
 pub(crate) fn phase_of(t: &Ty) -> Option<Phase> {
     match t {
+        Ty::Con("const", _) => Some(Phase::Const),
         Ty::Con("col", _) => Some(Phase::Col),
         Ty::Con("agg", _) => Some(Phase::Agg),
         Ty::Con("win", _) => Some(Phase::Win),

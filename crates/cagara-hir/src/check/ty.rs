@@ -373,10 +373,10 @@ pub(crate) fn expr(p: Ty, r: Ty, a: Ty) -> Ty {
 /// A field is `expr` when it reads a column, and a plain scalar when it is a
 /// literal (`select { n = 1 }`) or a list literal — those carry no row, so
 /// stripping is the identity. Anything else is not a valid projection field and
-/// `step_project` reports it; this returns `None` so the caller keeps the
+/// `step_expr_row` reports it; this returns `None` so the caller keeps the
 /// message rather than inventing a type here.
 ///
-/// **Test-only.** `step_project` performs the same step inline, inside the
+/// **Test-only.** `step_expr_row` performs the same step inline, inside the
 /// loop where it also builds the error messages and suggestions, so it cannot
 /// call this without losing them. The function exists to state the invariant in
 /// one place and to check it, not to be the implementation.
@@ -465,15 +465,68 @@ pub(crate) fn remove_key(k: Ty, r: Ty) -> Ty {
     }
 }
 
-/// The type of a projection/update record argument.
-///
-/// Surface signatures spell this as `expr ?g ?r (row ?s)` (or
-/// `expr agg expr ?g ?r (row ?s)` for the aggregate stage), but a record literal is
-/// not itself a scalar expression. The extra `fields` slot retains the record
-/// of column expressions that the stage constraint consumes, while `output` is
-/// the row of resulting column values exposed by the signature.
-pub(crate) fn record_expr(p: Ty, r: Ty, fields: Ty, output: Ty) -> Ty {
-    Ty::Con("record_expr", vec![p, r, fields, output])
+/// Turn a row schema into the type of its records.
+pub(crate) fn record(schema: Ty) -> Ty {
+    Ty::Con("row", vec![schema])
+}
+
+/// Keep the introduction form for bidirectional checking. Normalization
+/// applies the mapper once its value schema is known.
+pub(crate) fn mapped_record(grade: Ty, input: Ty, values: Ty) -> Ty {
+    record(stuck(
+        RowOp::MapValue,
+        vec![Ty::Con("expr", vec![grade, input]), values],
+    ))
+}
+
+pub(crate) fn expr_map(t: &Ty) -> Option<(&Ty, &Ty, &Ty)> {
+    let Ty::Con("row", args) = t else { return None };
+    let [schema] = args.as_slice() else {
+        return None;
+    };
+    let Ty::Stuck(RowOp::MapValue, parts) = schema else {
+        return None;
+    };
+    let [Ty::Con("expr", indices), values] = parts.as_slice() else {
+        return None;
+    };
+    let [grade, input] = indices.as_slice() else {
+        return None;
+    };
+    Some((grade, input, values))
+}
+
+/// Recognize the same expected record before *or after* row normalization.
+/// Thus writing out a closed expression schema does not change its rule
+/// for introduction (constant lifting and inferring a shared phase).
+pub(crate) fn expr_row_parts(t: &Ty) -> Option<(Ty, Ty, Ty)> {
+    if let Some((g, r, s)) = expr_map(t) {
+        return Some((g.clone(), r.clone(), s.clone()));
+    }
+    let Ty::Con("row", args) = t else { return None };
+    let [Ty::Row(fs, tail)] = args.as_slice() else {
+        return None;
+    };
+    if **tail != Ty::Empty {
+        return None;
+    }
+    let Ty::Con("expr", indices) = &fs.first()?.1 else {
+        return None;
+    };
+    let [g, r, _] = indices.as_slice() else {
+        return None;
+    };
+    let values = fs
+        .iter()
+        .map(|(name, t)| match t {
+            Ty::Con("expr", args) => match args.as_slice() {
+                [p, input, value] if p == g && input == r => Some((name.clone(), value.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((g.clone(), r.clone(), row(values, Ty::Empty)))
 }
 
 /// `maybe a` — a column or value that may be SQL NULL.
@@ -526,12 +579,14 @@ pub(crate) enum Kind {
 pub(crate) enum Cons {
     /// `where pred`: pred is a row-phase bool expression over `row`.
     Filter { pred: Ty, row: Ty },
-    /// `select` / `agg` record over `input`, producing the `output` row.
-    Project {
+    /// The projection stages require at least one output column.
+    NonEmpty(Ty),
+    /// Pointwise checking against `row (mapValue (expr grade input) output)`.
+    ExprRow {
         fields: Ty,
         input: Ty,
         output: Ty,
-        agg: bool,
+        grade: Ty,
     },
     /// Join predicate over `join left right`.
     JoinOn { pred: Ty, left: Ty, right: Ty },
@@ -567,17 +622,6 @@ pub(crate) enum Cons {
     /// `row` (a query's columns) must contain the `req` row, once `row` is
     /// known (so the query's column order is kept).
     Within { req: Ty, row: Ty },
-    /// `update fields`: like `Project`, but merged over the input row —
-    /// listed names replace the ones they match in place, and names the input
-    /// does not have are appended.
-    Update {
-        fields: Ty,
-        input: Ty,
-        /// Row of the updated fields (`s` in the public signature).
-        output: Ty,
-        /// Final row after merging the updates over the input (`merge ?r ?s`).
-        result: Ty,
-    },
     /// `omit "k"`: the row equation `input ~ { k : t | output }`. The unifier
     /// solves this with its own leftover rule — there is no bespoke column
     /// computation here.
@@ -899,16 +943,17 @@ impl Cons {
                 pred: f(pred),
                 row: f(row),
             },
-            Cons::Project {
+            Cons::NonEmpty(r) => Cons::NonEmpty(f(r)),
+            Cons::ExprRow {
                 fields,
                 input,
                 output,
-                agg,
-            } => Cons::Project {
+                grade,
+            } => Cons::ExprRow {
                 fields: f(fields),
                 input: f(input),
                 output: f(output),
-                agg: *agg,
+                grade: f(grade),
             },
             Cons::JoinOn { pred, left, right } => Cons::JoinOn {
                 pred: f(pred),
@@ -939,17 +984,6 @@ impl Cons {
             Cons::Within { req, row } => Cons::Within {
                 req: f(req),
                 row: f(row),
-            },
-            Cons::Update {
-                fields,
-                input,
-                output,
-                result,
-            } => Cons::Update {
-                fields: f(fields),
-                input: f(input),
-                output: f(output),
-                result: f(result),
             },
             Cons::Omit {
                 label,
@@ -1156,7 +1190,7 @@ pub(crate) struct Checker<'w> {
     /// it knows where the two operands and the predicate are written.
     pub(crate) join_args: HashMap<(u32, u32), JoinArgs>,
     /// Where each `select`/`agg`/`update` field's *value* is written, keyed by
-    /// the span of the stage's application. The projection's types are settled
+    /// the record literal's span. The projection's types are settled
     /// by a constraint, long after the record literal is gone, and a fix that
     /// rewrites one field needs the field's own span — the same reason
     /// `join_args` keeps a join's parts.
@@ -1276,7 +1310,7 @@ pub(crate) struct Fail {
     pub(crate) message: String,
     /// Where the failure really is, when the layer that produced it knows.
     ///
-    /// A deferred constraint (`Cons::Update`, `Cons::Project`, …) is solved long
+    /// A deferred constraint (`Cons::ExprRow`, …) is solved long
     /// after the expression that queued it is gone, so a failure that happens
     /// while solving it has no span of its own — and the enclosing `check` then
     /// attaches *its* span, which is a node one or more levels out. That is how
@@ -1507,7 +1541,7 @@ mod strip_expr_tests {
         assert_eq!(strip_expr(&con("int")), Some(con("int")));
         // `select { xs = [1, 2] }` likewise.
         assert_eq!(strip_expr(&list(con("int"))), Some(list(con("int"))));
-        // Anything else is not a projection field; `step_project` reports it and
+        // Anything else is not a projection field; `step_expr_row` reports it and
         // this returns `None` so no type is invented here.
         assert_eq!(strip_expr(&con("query")), None);
         assert_eq!(strip_expr(&Ty::Empty), None);

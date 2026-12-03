@@ -20,6 +20,38 @@ columns. The bare `query ?r` form says nothing about the row's fields, so a
 helper that reads `.id` cannot be annotated with it — the checker reports “no
 column `id`” because `r` is unconstrained. Name the field instead.
 
+## Records of projection fields
+
+`row` turns a schema into a record type. `mapValue (expr ?g ?r) ?s` keeps
+`?s`'s labels and order and maps each value type `a` to `expr ?g ?r a`.
+For instance, `row (mapValue (expr col ?r) { name = string })` is just
+`row { name = expr col ?r string }`. The mapper is just a constructor missing
+its final value argument: `mapValue list { id = int }` likewise reduces to
+`{ id = list int }`. No `fields` constructor or type-level lambda is needed.
+
+When checking a record against that map, the checker infers a common input
+row and the least common phase of the fields (`const` for an empty record).
+An ordinary scalar operation on a column needs `col`; adding a window raises
+the record to `win`. Aggregates and ungrouped columns have no common phase.
+A stage parameter instead gives the phase at which it checks its argument.
+`win` here means a window is *allowed*, not that a window is *used*: both
+`{ x = upper .name }` and `{ x = upper .name, n = rowNumber {} }` fit the
+same parameter, without giving `upper .name` a different phase. The stage
+also requires a nonempty result:
+
+```cagara-fragment
+update : row (mapValue (expr win ?r) ?s) -> query ?r -> query (merge ?r ?s)
+```
+
+For example, given input `{ id = int, active = bool }`, the argument of
+`update { id = "redacted", old_id = .id }` produces the patch row
+`{ id = string, old_id = int }`. Both expressions see the original input.
+The result type `query (merge ?r ?s)` becomes
+`query { id = string, active = bool, old_id = int }`.
+
+`expr col ?r (row ?s)` denotes one expression returning a record. It is
+not interchangeable with a record whose individual fields are expressions.
+
 ## Operations
 
 | Type term | Meaning |
@@ -75,7 +107,7 @@ argument at the call site, so a helper can remain polymorphic in its mapper and 
 addPrefix = p => q => q & prefix p
 ```
 
-`mapValue` supports three wrappers. The wrapper is a label in the type — the
+The query stage named `mapValue` supports three wrapper labels. The wrapper is a label in the type — the
 signature is `mapValue : valueLabel ?w -> query ?r -> query (mapValue ?w r)`, so
 the literal binds `w` on both sides exactly as `prefix`'s affix does. The names
 are decoded by one table (`check/reduce.rs`, `value_map_of`):

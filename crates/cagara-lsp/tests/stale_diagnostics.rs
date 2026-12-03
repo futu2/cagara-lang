@@ -111,7 +111,7 @@ fn a_full_width_line_does_not_drift() {
     let commented = concat!(
         "t : query { s = maybe string, n = int } = table \"s\" \"t\"\n",
         "-- q = t & where (.s ?? \"\" != \"河南分行营业部银行卡中心（虚拟）\")\n",
-        "  & select { .n }\n",
+        "--  & select { .n }\n",
     );
     let _ = ws.add_buffer(&path, commented.to_string());
     assert!(

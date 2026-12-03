@@ -2534,12 +2534,12 @@ mod tests {
         let (here, general) = h.split_once("defined as").unwrap();
         assert!(
             here.contains(
-                "select : expr col { id = int, name = string } (row { n = string }) -> query { id = int, name = string } -> query { n = string }"
+                "select : row { n = expr win { id = int, name = string } string } -> query { id = int, name = string } -> query { n = string }"
             ),
             "{h}"
         );
         assert!(
-            general.contains("select : expr col ?r (row ?s) -> query ?r -> query ?s"),
+            general.contains("select : row (mapValue (expr win ?r) ?s) -> query ?r -> query ?s"),
             "{h}"
         );
         // A monomorphic use shows its type once.

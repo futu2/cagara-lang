@@ -234,13 +234,7 @@ impl RowType {
     /// row term: the left row's field *positions* are kept, a collision takes
     /// the **right** type, and right-only fields are appended.
     ///
-    /// This is the checker's rule, not a guess:
-    ///   * `check/reduce.rs` (`reduce_merge`, "Right-wins merge: keep left
-    ///     field positions, replace collisions with right values, append right
-    ///     fields not in left");
-    ///   * `check/infer.rs` `Cons::Update`, which builds each output column as
-    ///     `Some(v) => v` (the new value) and `None => old`, i.e. the
-    ///     replacement wins.
+    /// This is the closed-schema counterpart of `check/reduce.rs::reduce_merge`.
     ///
     /// Contrast [`RowType::merge`], which is left-wins and belongs to joins.
     pub fn overwrite(&self, right: &RowType) -> RowType {

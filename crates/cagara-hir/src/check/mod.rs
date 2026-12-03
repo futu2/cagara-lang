@@ -1,15 +1,12 @@
 //! Type checker: Hindley–Milner inference with extensible (Rémy-style) rows,
 //! run over the source AST.
 //!
-//! - Surface types: `expr ?g ?r a` (row expression), `expr agg expr ?g ?r a` and
-//!   `expr win expr ?g ?r a`. Internally one `expr` constructor carries a phase slot
-//!   (`row`, `agg`, `win`, or a variable), so `expr agg expr ?g ?r a` is `expr` at
-//!   phase `agg`. A plain `expr` in a signature is phase-polymorphic, shared
-//!   across the signature (so `_+_` also works on aggregates and windows),
-//!   except when the result is `agg`/`win`: then its `expr` arguments must be
-//!   row-phase (the depth-1 rule).
-//! - Column references (`.x`) get a phase variable that may become `row` or
-//!   `win` but never `agg`, which is how ungrouped columns are rejected.
+//! - `expr g r a` has explicit phase, input and value indices. `row s`
+//!   makes a schema into a record type; `mapValue (expr g r) s` wraps each
+//!   value in the same expression context. Checking a record against that
+//!   map infers the common input and the join of the field phases.
+//!   A concrete expected phase checks by weakening instead: `win` admits
+//!   `const`, `col` and `win` without requiring a window in the record.
 //! - Scalar constants lift into `expr` at call sites; int literals widen to
 //!   float and strings to date / timestamp when the expected value type is
 //!   already known.

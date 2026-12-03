@@ -105,11 +105,7 @@ fn shorthands() -> BTreeMap<String, String> {
         ast::{lower_source, ExprKind},
         op_name, ops,
     };
-    let (module, errors) = lower_source(concat!(
-        include_str!("../../../prelude/core.cagara"),
-        "\n",
-        include_str!("../../../prelude/std.cagara")
-    ));
+    let (module, errors) = lower_source(cagara_syntax::PRELUDE_SRC);
     assert!(errors.is_empty(), "{errors:?}");
     ops()
         .stages()

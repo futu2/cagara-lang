@@ -230,6 +230,15 @@ fn snapshot_path() -> PathBuf {
 /// and a change accepted that way must be explained in the commit that does it:
 /// the whole point is that a refactor which claims to preserve behaviour gets
 /// this file byte-for-byte.
+///
+/// One change is not a behaviour change and *is* expected to need a re-record:
+/// moving definitions between prelude files. The snapshot pins each `Loc`'s
+/// span, and a span is a byte offset into the joined prelude, so reordering
+/// the files shifts every offset after the move while the pipeline it
+/// describes stays the same. Erasing the `Span { .. }` payloads from both
+/// recorded and produced output is the check that this is what happened; a
+/// diff that survives that erasure is a real change and is not to be
+/// re-recorded without an explanation.
 #[test]
 fn the_pipeline_output_matches_its_snapshot() {
     let rendered = render_sources();

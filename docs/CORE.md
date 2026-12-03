@@ -58,8 +58,11 @@ The SQL library is deliberately not part of the semantic core. The parser,
 lambdas, application, records, row inference, and phase checking define the
 language; `prelude/core.cagara` adds only general function combinators. Query
 stages, SQL operators, aggregates, windows, null helpers, and domain functions
-are ordinary definitions in `prelude/std.cagara`, with compiler primitives only
-at the SQL boundary.
+are ordinary definitions in the rest of `prelude/` — `query.cagara`,
+`join.cagara`, `aggregate.cagara`, `scalar.cagara`, `text.cagara`, `math.cagara`,
+`cast.cagara`, `date.cagara` and `shorthand.cagara` — with compiler primitives
+only at the SQL boundary. The files are joined in a fixed order
+(`cagara_syntax::PRELUDE_SRC`) and checked as one module.
 
 ## 1. The pipeline
 

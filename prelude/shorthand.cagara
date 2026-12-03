@@ -1,0 +1,48 @@
+-- The stage shorthands: `q &? p` for `q & where p`, and one operator per other
+-- stage.
+
+-- One shorthand per stage. Each is a one-line wrapper around the named stage,
+-- which is what keeps a shorthand honest: the SQL, the phases and the nullability
+-- all come from the named definition, so `&?` cannot accept a predicate the
+-- `where` it spells would refuse. A shorthand written as its own `primitive`
+-- could — and did — drift away from the stage it spelled, and that drift is why
+-- these were once deleted; the fix is the wrapper, not the absence.
+--
+-- The argument order is **subject first**, because that is what an infix operator
+-- gets: `q &? p` desugars to `_&?_ q p`. The named stage takes its query last, so
+-- every wrapper below puts it there — `q => p => where p q`.
+--
+-- Being at `&`'s level is the whole of the syntax: the fixed table in
+-- `cagara-syntax`'s `ops` puts every spelling here, so `q &? p & select {.a}`
+-- parses as the same chain as `q & where p & select {.a}`.
+
+--- `q &? p` — `q & where p`, and it takes the same predicate: non-null `bool`.
+--- A nullable condition is `q & whereTrue p`.
+_&?_ : query ?r -> expr col ?r bool -> query ?r = q => p => where p q
+
+--- `q &= f` — `q & select f`.
+_&=_ : query ?r -> row (mapValue (expr win ?r) ?s) -> query ?s = q => f => select f q
+
+--- `q &+ f` — `q & update f`.
+_&+_ : query ?r -> row (mapValue (expr win ?r) ?s) -> query (merge ?r ?s) = q => f => update f q
+
+--- `q &* f` — `q & agg f`.
+_&*_ : query ?r -> row (mapValue (expr agg ?r) ?s) -> query ?s = q => f => agg f q
+
+--- `q &. keys` — `q & order keys`.
+_&._ : query ?r -> list (sortkey ?r) -> query ?r = q => ks => order ks q
+
+--- `q &- n` — `q & limit n`.
+_&-_ : query ?r -> expr col ?r int -> query ?r = q => n => limit n q
+
+--- `q &| r` — `q & union r`.
+_&|_ : query ?r -> query ?r -> query ?r = q => r => union r q
+
+--- `q &! r` — `q & unionAll r`.
+_&!_ : query ?r -> query ?r -> query ?r = q => r => unionAll r q
+
+--- `q &^ r` — `q & intersect r`.
+_&^_ : query ?r -> query ?r -> query ?r = q => r => intersect r q
+
+--- `q &~ r` — `q & except r`.
+_&~_ : query ?r -> query ?r -> query ?r = q => r => except r q

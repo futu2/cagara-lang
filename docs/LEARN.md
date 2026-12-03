@@ -1296,9 +1296,11 @@ elements are still homogeneous, so `inList [1, 2.0] .id` is a type error.
 
 ## 12. Functions, types, and the prelude
 
-The prelude — `prelude/core.cagara` (general function combinators) and
-`prelude/std.cagara` (the SQL/query library) — is imported into
-every module automatically. It is ordinary
+The prelude — `prelude/core.cagara` (general function combinators) and the SQL/
+query files beside it (`query.cagara`, `join.cagara`, `aggregate.cagara`,
+`scalar.cagara`, `text.cagara`, `math.cagara`, `cast.cagara`, `date.cagara`,
+`shorthand.cagara`) — is imported into every module automatically. The files are
+joined in a fixed order and checked as one module. It is ordinary
 Cagara — you can read it, and it is the best reference for what is available.
 It is built on the `sql "..."` and `primitive "..."` **body forms**, which are
 the whole of what the Rust core provides:
@@ -2257,8 +2259,16 @@ the computation one stage earlier.
   in depth.
 - [SQL dialect support](SQL-DIALECTS.md) — what each target guarantees, and why
   the date and string intrinsics are spelled in Rust.
-- [`prelude/core.cagara`](../prelude/core.cagara) and
-  [`prelude/std.cagara`](../prelude/std.cagara) — the whole standard library, in
-  Cagara, with comments.
+- [`prelude/`](../prelude) — the whole standard library, in Cagara, with
+  comments, written by topic: [`core.cagara`](../prelude/core.cagara) for the
+  combinators, then [`query.cagara`](../prelude/query.cagara),
+  [`join.cagara`](../prelude/join.cagara),
+  [`aggregate.cagara`](../prelude/aggregate.cagara),
+  [`scalar.cagara`](../prelude/scalar.cagara),
+  [`text.cagara`](../prelude/text.cagara),
+  [`math.cagara`](../prelude/math.cagara),
+  [`cast.cagara`](../prelude/cast.cagara),
+  [`date.cagara`](../prelude/date.cagara) and
+  [`shorthand.cagara`](../prelude/shorthand.cagara) for the SQL vocabulary.
 - [`docs/PLAN.md`](PLAN.md) — design and architecture, including the type
   system and the lowering rules.

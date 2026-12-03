@@ -1,0 +1,174 @@
+-- Joins and set operations.
+--
+-- `innerJoin` and its siblings, the join operators (`?`, `<?`, `?>`, `<?>`),
+-- and `union`, `unionAll`, `intersect`, `except`. Every stage here takes its
+-- subject last, so `orders ? on` and `users & union vips` read in the order
+-- the pipeline runs.
+
+--- Inner join: `users & innerJoin orders (.<id == .>user_id)`.
+---
+--- The predicate is a non-null `bool`, like every other condition here. Comparing
+--- a nullable key to a present one gives a `maybe bool` (`==` has no non-null
+--- answer when one side is NULL), so the choice is made explicit with `isTrue`:
+---
+--- ```
+--- t1   = a & leftJoin b (.<id == .>aid)
+--- main = t1 & leftJoin c (isTrue (.<bid == just .>bid2))
+--- ```
+---
+--- which emits `ON COALESCE(t2.bid = t3.bid2, FALSE)` — a NULL key matches
+--- nothing, which is the answer the query wants. Do **not** write
+--- `.<bid ?? 0 == .>bid2`: that matches a NULL-extended row to a real row whose
+--- key is 0.
+---
+--- The left side is the piped query. The predicate is a `bool` over the joined
+--- row, whose columns are `.x` for the left side and `.>x` for the right.
+---
+--- The output has the left input's columns, then the right input's that the
+--- left does not have. A name both sides have keeps the **left** value and drops
+--- the right one — that is what `merge ?r ?s` says, and it is what makes a join
+--- between two tables that both have an `id` writable without a projection. The
+--- compiler warns, because the right column cannot be read afterwards
+--- (`.<x`/`.>x` name the inputs only inside the predicate): rename it on the
+--- operand (`orders & select { user_id, order_id = .id }`) if you need it.
+innerJoin : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (joinOverlay ?r ?s) =
+  primitive "__innerJoin"
+
+--- `join` is `innerJoin` under the name SQL uses: `JOIN` and `INNER JOIN` are the
+--- same operator, so a query written from SQL should not have to spell it out.
+join : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (merge ?r ?s) = innerJoin
+
+--- Every pair of rows, one from each side — a cross join.
+---
+--- Written as `innerJoin s true` rather than as its own primitive: the join
+--- machinery threads a predicate through every stage, and `ON TRUE` is the same
+--- cartesian product (measured on PostgreSQL, DuckDB, MariaDB, SQLite and Trino,
+--- which agree row for row, and SQLite gives both forms the same query plan). The
+--- generated SQL therefore reads `INNER JOIN … ON TRUE`.
+crossJoin : query ?s -> query ?r -> query (merge ?r ?s) = s => innerJoin s true
+
+--- Left outer join: every left row survives, and the right side's columns
+--- become `maybe` — they are NULL for the unmatched rows.
+---
+--- The predicate is a join condition, not a `where`: a condition on the right
+--- side written after the join would drop the unmatched rows and turn the outer
+--- join back into an inner one.
+leftJoin : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (joinOverlay ?r (mapValue (AsNullable) ?s)) = primitive "__leftJoin"
+
+--- Right outer join: the mirror of `leftJoin`, with the left side's columns
+--- nullable instead.
+rightJoin : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (joinOverlay (mapValue (AsNullable) ?r) ?s) = primitive "__rightJoin"
+
+--- Full outer join: both sides survive, so both sides' columns become `maybe`.
+fullJoin : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (joinOverlay (mapValue (AsNullable) ?r) (mapValue (AsNullable) ?s)) =
+  primitive "__fullJoin"
+
+--- Semi join: the left rows that have a match on the right, with the left row
+--- unchanged. `EXISTS` rather than a join, so a right row can never duplicate a
+--- left one.
+semiJoin : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query ?r = primitive "__semiJoin"
+
+--- Anti join: the left rows that have *no* match on the right — `semiJoin`
+--- negated, and the idiomatic "rows without children".
+antiJoin : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query ?r = primitive "__antiJoin"
+
+--- `markExists q on` — the row plus an `exists` column: does this row have a
+--- match in `q`?
+---
+--- `semiJoin` as a value rather than a filter. It appends one `bool` column named
+--- `exists` (replacing a column of that name if the row already has one), so an
+--- existence test can be read as a column and combined with any other condition:
+---
+--- ```
+--- q = users & markExists orders (.<id == .>user_id)
+---              & select { id = .id, has = .exists }
+--- ```
+---
+--- `semiJoin` cannot do that — it is a stage, so its answer is which rows survive,
+--- not a value. Reach for it when the answer is the point; reach for `markExists`
+--- when the answer is one column among others, or when it has to be `||`-ed with a
+--- condition that is not itself an existence test.
+---
+--- The column is a *value* like any other, so a later `select` that does not name it
+--- drops it — and with it the `EXISTS`, since the clause is what computes it:
+---
+--- ```
+--- q = users & markExists orders (.<id == .>user_id) & select {.id}
+--- ```
+---
+--- asks a question and then throws the answer away, which reads as "filter by
+--- existence" and is not. Use `semiJoin` for that, or keep the column.
+markExists : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (merge ?r { exists = bool }) = primitive "__markExists"
+
+-- The join shorthands: one operator per join kind, each an alias of the named
+-- form. `_?_` and `innerJoin` have the same signature, so the operator adds a
+-- spelling and nothing else — and because the alias carries the named stage's
+-- type, which side survives an outer join is still the type's business, not the
+-- spelling's. An earlier version deleted these, on the grounds that named stages
+-- were used far more often; that measured frequency, not the defect. The defect
+-- was that each shorthand was its own `primitive`, so it could drift from the
+-- stage it spelled — which the wrapper fixes, and which deleting the spelling
+-- did not.
+
+--- `orders ? on` — `innerJoin orders on`, awaiting the piped query.
+_?_ : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (merge ?r ?s) = innerJoin
+
+--- `orders <? on` — `leftJoin orders on`: every left row survives.
+_<?_ : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (merge ?r (mapValue (AsNullable) ?s)) = leftJoin
+
+--- `orders ?> on` — `rightJoin orders on`: every right row survives.
+_?>_ : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (merge (mapValue (AsNullable) ?r) ?s) = rightJoin
+
+--- `orders <?> on` — `fullJoin orders on`: both sides survive.
+_<?>_ : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (merge (mapValue (AsNullable) ?r) (mapValue (AsNullable) ?s)) = fullJoin
+
+-- Join operators, between `&` and every expression operator:
+-- `users & teachers ? .<user_name == .>teacher_name`. The `<` / `>` mark the
+-- side whose rows are all kept: `<?` left, `?>` right, `<?>` both. Their
+-- spellings are in the syntax table like every other operator; being at level 3
+-- rather than `&`'s level 1 is what makes them ordinary operators that build a
+-- query rather than stages.
+
+-- Set-operation stages: `union`, `unionAll`, `intersect`, `except`. Every stage
+-- takes its subject **last**, and for a set operation the subject is the left
+-- operand, so `except vips users` and `users & except vips` are the same query:
+-- both mean `users EXCEPT vips`. `except` and `intersect` are the two where the
+-- order is observable; `union` and `unionAll` are symmetric.
+
+--- Union, deduplicated: `users & union vips`, or `union vips users`. Both
+--- queries must have the same row; the columns and their order come from the
+--- subject — the last argument, which is the query the pipeline supplies.
+union : query ?r -> query ?r -> query ?r = primitive "__union"
+
+--- Union keeping duplicates: `users &! vips`, SQL `UNION ALL`.
+unionAll : query ?r -> query ?r -> query ?r = primitive "__unionAll"
+
+--- Rows in both queries: `users &^ vips`, SQL `INTERSECT`.
+intersect : query ?r -> query ?r -> query ?r = primitive "__intersect"
+
+--- The rows of the subject that the argument does not have: `users & except
+--- vips` is `except vips users`, SQL `EXCEPT`, and it means `users EXCEPT vips`
+--- — the subject is the left operand, so the piped form reads in the order it
+--- runs. Not commutative.
+except : query ?r -> query ?r -> query ?r = primitive "__except"

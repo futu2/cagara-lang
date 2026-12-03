@@ -24,13 +24,10 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// The prelude defines the language's *meanings* (`_+_`, `_&^_`, …), so this
-/// crate reads it to check that the table and the definitions agree. Every
-/// other use of the prelude is in `cagara-hir`, which loads it as module 0.
+/// crate reads it to check that the table and the definitions agree. The text
+/// itself is [`crate::PRELUDE_SRC`].
 #[cfg(test)]
-pub const PRELUDE_SRC: &str = concat!(
-    include_str!("../../../prelude/core.cagara"),
-    include_str!("../../../prelude/std.cagara")
-);
+use crate::PRELUDE_SRC;
 
 /// Tightest level the table could use. Binding powers are compared as `u8` and
 /// an operator at level `n` spends `n + 1` on one of its two binding powers,

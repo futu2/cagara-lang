@@ -1,10 +1,18 @@
---! Cagara's small functional base prelude.
+--! Cagara's prelude.
 --!
---! The parser, lambda calculus, records, and type system are the language core.
---! This file adds only general function combinators. SQL expressions, query
---! stages, aggregates, windows, joins, null helpers, and domain-specific
---! functions live in `std.cagara`, which follows this file in the prelude.
---! Both files are in scope in every module.
+--! The prelude is one module written in several files. This one is the small
+--! functional base: the parser, lambda calculus, records, and type system are
+--! the language core, and what is added here is the general function
+--! combinators. The SQL vocabulary — query stages, joins, aggregates, windows,
+--! scalar operators, strings, numbers, casts, and dates — is in the files that
+--! follow: `query.cagara`, `join.cagara`, `aggregate.cagara`, `scalar.cagara`,
+--! `text.cagara`, `math.cagara`, `cast.cagara`, `date.cagara`, and
+--! `shorthand.cagara`.
+--!
+--! Every file is in scope in every module, and the order they are joined in is
+--! fixed in `cagara_syntax::PRELUDE_SRC`. The split is only about where the
+--! text lives: a definition in a later file may use a name from an earlier one,
+--! and a name is defined in exactly one file.
 
 -- ── combinators ────────────────────────────────────────────────────────────
 
@@ -21,7 +29,7 @@
 
 --- Reverse application, `Data.Function.(&)`: `x & f` is `f x`.
 ---
---- This is also the shape used by the query pipeline in `std.cagara`: a query
+--- This is also the shape used by the query pipeline in `query.cagara`: a query
 --- first, then a function describing what to do with it. The operation remains
 --- ordinary application, written left to right.
 _&_ : ?a -> (?a -> ?b) -> ?b = x => f => f x

@@ -1,0 +1,165 @@
+-- Numbers.
+--
+-- Rounding, powers and roots, the logarithms (each named for its base), the
+-- trigonometric conversions, `random`, negation, and the guarded division and
+-- share helpers.
+
+-- Math is scalar and non-null.
+
+--- Absolute value, overloaded on `int` and `float`.
+abs : expr ?g ?r int -> expr ?g ?r int = sql "ABS($1)"
+
+abs : expr ?g ?r float -> expr ?g ?r float = sql "ABS($1)"
+
+--- The magnitude of money, exact and at the declared `(p,s)` — a variance is the
+--- same units with the sign dropped.
+abs : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "ABS($1)"
+
+--- Round to the nearest integer, keeping the `float` type. Engines round ties
+--- differently; this leaves that to the target rather than pretending one rule
+--- is universal.
+round : expr ?g ?r float -> expr ?g ?r float = sql "ROUND($1)"
+
+round : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "ROUND($1)"
+
+--- `roundTo 2 .amount`: round to `digits` decimal places. Digits first, subject
+--- last, so `roundTo 2` is a reusable transformation.
+roundTo : expr ?g ?r int -> expr ?g ?r float -> expr ?g ?r float = sql "CAGARA_ROUND($2, $1)"
+
+roundTo : expr ?g ?r int -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) =
+  sql "ROUND($2, $1)"
+
+--- Round down to the nearest integer, as a `float`.
+floor : expr ?g ?r float -> expr ?g ?r float = sql "FLOOR($1)"
+
+--- Round up to the nearest integer, as a `float`.
+ceil : expr ?g ?r float -> expr ?g ?r float = sql "CEILING($1)"
+
+--- Square root. A negative input is the engine's error or NULL, not a
+--- documented value of this function.
+sqrt : expr ?g ?r float -> expr ?g ?r float = sql "SQRT($1)"
+
+--- `power exponent base`: `base` raised to `exponent`. Subject last, so
+--- `power 2` squares its argument.
+power : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "POWER($2, $1)"
+
+--- Sign of a number: -1, 0 or 1. Overloaded on `int` and `float`.
+sign : expr ?g ?r int -> expr ?g ?r int = sql "SIGN($1)"
+
+--- `SIGN` is integer-valued in SQL — -1, 0 or 1 — so a `float` input gives an
+--- `int`. It used to give a `float`, which made a `case` arm comparing against
+--- `0` need `0.0` for no reason.
+sign : expr ?g ?r float -> expr ?g ?r int = sql "CAST(SIGN($1) AS BIGINT)"
+
+-- Exponentials and logarithms. `exp` and `ln` are spelled the same on every target
+-- that has them; the logarithms are named for their base, because the bare `log`
+-- does not mean one thing: DuckDB and SQLite read `log(x)` as base 10, MariaDB reads
+-- it as the natural logarithm, and Trino refuses the one-argument form outright.
+-- A name that means three things is not a name, so there is no `log`.
+
+--- `e` raised to a power.
+exp : expr ?g ?r float -> expr ?g ?r float = sql "EXP($1)"
+
+--- The natural logarithm — the inverse of `exp`. Named for its base, like the two
+--- below: `log` alone means base 10 on DuckDB and SQLite and base `e` on MariaDB,
+--- so the language does not offer it.
+ln : expr ?g ?r float -> expr ?g ?r float = sql "LN($1)"
+
+--- The base-10 logarithm. `LOG10` on DuckDB, SQLite, MariaDB, Trino and Snowflake;
+--- the `CAGARA_LOG10` rewrite covers the targets that spell it otherwise.
+log10 : expr ?g ?r float -> expr ?g ?r float = sql "CAGARA_LOG10($1)"
+
+--- The base-2 logarithm. PostgreSQL has no `LOG2`, so `CAGARA_LOG2` spells it as
+--- `ln x / ln 2` there and as `LOG2` everywhere else.
+log2 : expr ?g ?r float -> expr ?g ?r float = sql "CAGARA_LOG2($1)"
+
+--- `logBase base x`: the logarithm of `x` to `base`.
+---
+--- The two-argument `LOG`, which every target here has: measured on SQLite 3.54,
+--- DuckDB, MariaDB and Trino, and written by `sqlglot-rust` 0.11.3 with the arguments
+--- in the order each target reads them — `LOG(base, x)` on those four, and
+--- `LOG(x, base)` on T-SQL and BigQuery, whose two-argument form is value-first.
+---
+--- It used to be `ln x / ln base`, because the generator used to swap the arguments
+--- and `logBase 2.0 8.0` answered `0.333` instead of `3`. That is fixed upstream, and
+--- the division is worth dropping: it makes a query with a constant base do two
+--- logarithms and a division at run time, and `ln 0` is an error on some engines
+--- where `LOG(b, 0)` is one everywhere rather than a domain error the engines disagree
+--- about.
+logBase : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "CAGARA_LOGBASE($1, $2)"
+
+--- Cube root. `CBRT` exists on DuckDB, Trino and MariaDB but not on SQLite, so this
+--- is `exp(ln|x| / 3)` with the sign put back, which is what
+--- `power(abs(x), 1.0/3)` gets wrong on MariaDB (`1.9999999986` for 8). The emulation
+--- is within a float ulp of the native call — `cbrt 27.0` is `3.0000000000000004` on
+--- DuckDB — so it is exact for the values a report shows and not bit-identical to
+--- `CBRT`.
+---
+--- The `0` case is written out because `ln 0` is not a number the engines agree on:
+--- SQLite answers NULL and DuckDB and PostgreSQL raise `cannot take logarithm of
+--- zero`, so an unguarded emulation answered `0.0` on one engine and *failed the
+--- query* on the others. The answer is `0` by definition, and `cbrt` is total.
+cbrt : expr col ?r float -> expr col ?r float = x => ifThenElse (x == 0.0) 0.0 (
+  toFloat (sign x) * exp (ln (abs x) / 3)
+)
+
+--- Degrees from radians.
+degrees : expr ?g ?r float -> expr ?g ?r float = sql "DEGREES($1)"
+
+--- Radians from degrees.
+radians : expr ?g ?r float -> expr ?g ?r float = sql "RADIANS($1)"
+
+--- `random` draws a float in `[0, 1)`. Use `order [asc random] & limit 10` to sample rows.
+--- With `select { r = random }`, downstream reads of `.r` reuse the row's draw. For two
+--- draws write `select { a = random, b = random }`; distinct draws need not be unequal.
+random : expr ?g ?r float = sql "CAGARA_RANDOM()"
+
+--- Arithmetic negation, overloaded on `int` and `float`.
+negate : expr ?g ?r int -> expr ?g ?r int = sql "-$1"
+
+negate : expr ?g ?r float -> expr ?g ?r float = sql "-$1"
+
+--- A `decimal p s` negates exactly, and the result keeps the declared `(p,s)`:
+--- a refund line is the same money with the opposite sign, not a wider type.
+negate : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "-($1)"
+
+--- `ratio whole part`: `part / whole` as a `float`, and `0.0` when `whole` is
+--- zero — a share that has no denominator is no share.
+---
+--- Subject last, like every other function here: `ratio .total .paid` is "what
+--- part of the total is paid". Without it the spelling is
+--- `toFloat part / toFloat whole`, which fails to compile on `int` (integer
+--- division is `int`), and `100 * .a / .b` silently truncates to `0` or `1`.
+---
+--- Two overloads rather than one polymorphic definition: the language has no
+--- numeric type class, so a body cannot do arithmetic on an `?a`. The `int` form
+--- is the one a raw column needs; the `float` form is what a `sum` produces.
+ratio : expr col ?r int -> expr col ?r int -> expr col ?r float = whole => part => ifThenElse (
+  whole == 0
+) 0.0 (toFloat part / toFloat whole)
+
+ratio : expr col ?r float -> expr col ?r float -> expr col ?r float = whole => part => ifThenElse (
+  whole == 0.0
+) 0.0 (part / whole)
+
+--- `percentOf whole part`: the same share out of a hundred —
+--- `percentOf .total .paid` is the paid share as a percentage. Zero when `whole`
+--- is zero, so a percentage column never needs a guard of its own.
+percentOf : expr col ?r int -> expr col ?r int -> expr col ?r float = whole => part =>
+  100.0 * ratio whole part
+
+percentOf : expr col ?r float -> expr col ?r float -> expr col ?r float = whole => part =>
+  100.0 * ratio whole part
+
+--- `safeDiv b a`: `a / b`, or NULL when `b` (the divisor, and the first
+--- argument) is zero — `safeDiv 0 .count` is "the count, divided by zero, or
+--- nothing".
+---
+--- The integer `/` operator keeps its `int` signature for compatibility. Use
+--- `safeDiv` when the divisor can be zero so the checker tracks the `maybe`.
+safeDiv : expr col ?r int -> expr col ?r int -> expr col ?r (maybe int) =
+  sql "CASE WHEN $1 = 0 THEN NULL ELSE CAGARA_IDIV($2, $1) END"
+
+--- `safeMod b a`: `a % b`, or NULL when the divisor is zero. See `safeDiv`.
+safeMod : expr col ?r int -> expr col ?r int -> expr col ?r (maybe int) =
+  sql "CASE WHEN $1 = 0 THEN NULL ELSE CAGARA_MOD($2, $1) END"

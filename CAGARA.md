@@ -1266,7 +1266,8 @@ main =
 The prelude is imported automatically. **Only these names exist** (plus the stage names in §5). If a
 function is missing, write a `sql` template (§8.4) or report it unavailable. The tables below are a
 summary: `cagara doc --prelude` prints the same catalog with each definition's own documentation,
-taken from the `---` blocks in `prelude/core.cagara` (and `prelude/std.cagara`).
+taken from the `---` blocks in the files under `prelude/` (joined in a fixed order and
+checked as one module).
 
 Notation: signatures are exact for the shown overloads; `expr ?g ?r ?a` means an expression over the
 current row. A name with several lines is overloaded. Two shorthands are used, because writing every

@@ -18,7 +18,27 @@ fn check(src: &str, expected: &str) {
 
 const SOURCES: &[(&str, &str)] = &[
     ("prelude/core", include_str!("../../../prelude/core.cagara")),
-    ("prelude/std", include_str!("../../../prelude/std.cagara")),
+    (
+        "prelude/query",
+        include_str!("../../../prelude/query.cagara"),
+    ),
+    ("prelude/join", include_str!("../../../prelude/join.cagara")),
+    (
+        "prelude/aggregate",
+        include_str!("../../../prelude/aggregate.cagara"),
+    ),
+    (
+        "prelude/scalar",
+        include_str!("../../../prelude/scalar.cagara"),
+    ),
+    ("prelude/text", include_str!("../../../prelude/text.cagara")),
+    ("prelude/math", include_str!("../../../prelude/math.cagara")),
+    ("prelude/cast", include_str!("../../../prelude/cast.cagara")),
+    ("prelude/date", include_str!("../../../prelude/date.cagara")),
+    (
+        "prelude/shorthand",
+        include_str!("../../../prelude/shorthand.cagara"),
+    ),
     ("report", include_str!("../../../examples/report.cagara")),
     ("public", include_str!("../../../examples/public.cagara")),
     ("schema", include_str!("../../../examples/schema.cagara")),
@@ -208,12 +228,20 @@ macro_rules! prefix_tests {
 
 prefix_tests! {
     every_prefix_of_the_core_prelude_formats => 0,
-    every_prefix_of_the_std_prelude_formats => 1,
-    every_prefix_of_the_report_example_formats => 2,
-    every_prefix_of_the_public_example_formats => 3,
-    every_prefix_of_the_schema_example_formats => 4,
-    every_prefix_of_the_errors_example_formats => 5,
-    every_prefix_of_the_reference_example_formats => 6,
+    every_prefix_of_the_query_prelude_formats => 1,
+    every_prefix_of_the_join_prelude_formats => 2,
+    every_prefix_of_the_aggregate_prelude_formats => 3,
+    every_prefix_of_the_scalar_prelude_formats => 4,
+    every_prefix_of_the_text_prelude_formats => 5,
+    every_prefix_of_the_math_prelude_formats => 6,
+    every_prefix_of_the_cast_prelude_formats => 7,
+    every_prefix_of_the_date_prelude_formats => 8,
+    every_prefix_of_the_shorthand_prelude_formats => 9,
+    every_prefix_of_the_report_example_formats => 10,
+    every_prefix_of_the_public_example_formats => 11,
+    every_prefix_of_the_schema_example_formats => 12,
+    every_prefix_of_the_errors_example_formats => 13,
+    every_prefix_of_the_reference_example_formats => 14,
 }
 
 #[test]

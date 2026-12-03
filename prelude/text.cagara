@@ -1,0 +1,156 @@
+-- Strings.
+--
+-- Case, trimming, padding, searching, slicing and the concatenation operators.
+-- Reading a `bool` out of a text column is in `cast.cagara`, with the other
+-- conversions.
+
+--- String concatenation, right-associative and looser than arithmetic, so
+--- `"a" <> .b <> "c"` groups as `"a" <> (.b <> "c")` and `x + 1 <> "!"` needs
+--- no parentheses. NULL if either side is NULL.
+_++_ : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string = sql "$1 || $2"
+
+--- `concat a b` is `a ++ b`, for a call site where an operator reads worse.
+concat : expr col ?r string -> expr col ?r string -> expr col ?r string = _++_
+
+--- `a <> b` — combine, in the sense Haskell's `<>` has: an operation on one
+--- type that is associative. Two instances exist, because two are what SQL can
+--- express: `string` is concatenation, and `maybe string` is "whichever side is
+--- present, concatenated when both are", whose identity is `nothing`.
+---
+--- This is why `<>` is not a second spelling of `++`. `++` is string
+--- concatenation and says so in its type; `<>` is the combining operator, so it
+--- also has a `maybe` instance — and that instance *ignores* a `nothing` rather
+--- than letting it swallow the other side, which is not what `||` does.
+_<>_ : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string = sql "$1 || $2"
+
+_<>_ : expr col ?r (maybe string) -> expr col ?r (maybe string) -> expr col ?r (maybe string) =
+  sql "COALESCE($1 || $2, $1, $2)"
+
+--- `a <> b` on lists: the same combining operation on a third type, and what
+--- makes two `arrayAgg` results compose across a grouping. `CAGARA_LIST_CONCAT`
+--- is `||` on PostgreSQL and `list_concat` on DuckDB; a dialect with no `list`
+--- type refuses the query rather than writing something else.
+_<>_ : expr col ?r (list ?a) -> expr col ?r (list ?a) -> expr col ?r (list ?a) =
+  sql "CAGARA_LIST_CONCAT($1, $2)"
+
+--- Uppercase a string, in the database's collation.
+upper : expr ?g ?r string -> expr ?g ?r string = sql "UPPER($1)"
+
+--- Lowercase a string, in the database's collation.
+lower : expr ?g ?r string -> expr ?g ?r string = sql "LOWER($1)"
+
+--- Strip leading and trailing whitespace.
+trim : expr ?g ?r string -> expr ?g ?r string = sql "TRIM($1)"
+
+--- Strip leading whitespace.
+ltrim : expr ?g ?r string -> expr ?g ?r string = sql "LTRIM($1)"
+
+--- Strip trailing whitespace.
+rtrim : expr ?g ?r string -> expr ?g ?r string = sql "RTRIM($1)"
+
+--- `lpad 12 "0" s`: `s` padded on the left to width 12 with copies of `"0"`.
+---
+--- The width comes first, then what to pad with, then the string — the same
+--- argument order as `left` / `right` / `substring`, which take their position
+--- or length before the string, so `lpad 12 "0"` is a reusable "pad to twelve".
+--- It is the reverse of SQL's own `LPAD(s, 12, '0')`, which is what the
+--- template below rearranges.
+---
+--- A value already at least `n` wide is returned whole, not truncated.
+---
+--- SQLite has neither `LPAD` nor `REPEAT`, so `CAGARA_LPAD` builds the padding from
+--- `HEX(ZEROBLOB(n))` — the character `0` repeated `2n` times, with each `0` replaced by
+--- the fill. Works on every dialect, so this is not a compile error anywhere.
+lpad : expr col ?r int -> expr col ?r string -> expr col ?r string -> expr col ?r string =
+  sql "CAGARA_LPAD($1, $2, $3)"
+
+--- `rpad 12 "0" s`: `s` padded on the right, the mirror of `lpad`.
+rpad : expr col ?r int -> expr col ?r string -> expr col ?r string -> expr col ?r string =
+  sql "CAGARA_RPAD($1, $2, $3)"
+
+--- The number of characters in a string — characters, not bytes, in every
+--- dialect (`CAGARA_LENGTH`).
+length : expr ?g ?r string -> expr ?g ?r int = sql "CAGARA_LENGTH($1)"
+
+--- `like "%foo%" .name`: SQL `LIKE`, so `%` and `_` are wildcards. The pattern
+--- comes first to keep the subject last; for a plain substring test use
+--- `contains`.
+---
+--- Case-sensitive everywhere, including SQLite. SQLite's own `LIKE` is
+--- case-insensitive for ASCII unless the connection turns that off, so the
+--- template is `CAGARA_LIKE` and the SQLite spelling is a `GLOB` with the pattern's
+--- metacharacters translated. Without that, the same program matched `"ABC"`
+--- there and did not on every other engine.
+like : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool = sql "CAGARA_LIKE($1, $2)"
+
+--- Case-insensitive `like`. Not every engine has `ILIKE`, so the template is
+--- `CAGARA_ILIKE`: SQLite gets both sides folded through `LOWER`.
+---
+--- That fold is ASCII-only, because SQLite's case mapping is: `ilike "%é%" "É"`
+--- does not match there. `upper`/`lower` have the same limit.
+ilike : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool = sql "CAGARA_ILIKE($1, $2)"
+
+--- `substring start len s`, 1-based as in SQL and `len` characters long.
+substring : expr col ?r int -> expr col ?r int -> expr col ?r string -> expr col ?r string =
+  sql "SUBSTRING($3, $1, $2)"
+
+--- `left n s`: the first `n` characters.
+left : expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r string = sql "CAGARA_LEFT($2, $1)"
+
+--- `right n s`: the last `n` characters.
+right : expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r string = sql "CAGARA_RIGHT($2, $1)"
+
+--- `replaceAll from to s`: every occurrence of `from` in `s` replaced by `to`.
+--- (SQL's `REPLACE`, not column renaming — use `update` for that.)
+replaceAll : expr col ?r string -> expr col ?r string -> expr col ?r string -> expr col ?r string =
+  sql "REPLACE($3, $1, $2)"
+
+--- `strpos sub s`: the 1-based position of the first `sub` in `s`, or 0 when it
+--- is absent.
+strpos : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r int = sql "CAGARA_STRPOS($2, $1)"
+
+--- `contains "@" .email`: whether `s` contains `sub`. A plain substring test —
+--- `%` and `_` are not wildcards here, which is the difference from `like`.
+contains : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool =
+  sql "CAGARA_STRPOS($2, $1) > 0"
+
+--- `startsWith "@" .domain`: whether `s` begins with `prefix`.
+startsWith : expr col ?r string -> expr col ?r string -> expr col ?r bool =
+  sql "CAGARA_LEFT($2, CAGARA_LENGTH($1)) = $1"
+
+--- `endsWith ".com" .domain`: whether `s` ends with `suffix`.
+endsWith : expr col ?r string -> expr col ?r string -> expr col ?r bool =
+  sql "CAGARA_RIGHT($2, CAGARA_LENGTH($1)) = $1"
+
+--- `position sub s`: the 1-based position of the first `sub` in `s`, or 0 when it is
+--- absent — the same answer `strpos` gives, under SQL's own name for it. `STRPOS` is
+--- spelled `INSTR` on SQLite and `LOCATE` on MySQL, which `CAGARA_STRPOS` already
+--- handles, so this is an alias rather than a second implementation.
+position : expr col ?r string -> expr col ?r string -> expr col ?r int = strpos
+
+--- `ascii s`: the code point of the first character of `s`, or 0 for an empty string.
+---
+--- For example, `ascii "A"` is 65.
+ascii : expr ?g ?r string -> expr ?g ?r int = sql "CAGARA_ASCII($1)"
+
+--- `chr n`: the character whose code point is `n`.
+---
+--- `CHR` on DuckDB, MySQL, PostgreSQL and Trino; SQLite spells it `CHAR`. The
+--- `CAGARA_CHR` rewrite covers the two.
+chr : expr ?g ?r int -> expr ?g ?r string = sql "CAGARA_CHR($1)"
+
+--- `repeat n s`: `s` repeated `n` times.
+---
+--- `REPEAT` on DuckDB, MySQL, PostgreSQL and Trino; SQLite has no such function, and
+--- `replace(hex(zeroblob(n)), '00', s)` is the spelling there — `hex` writes the `n`
+--- zero bytes as `2n` characters, so replacing each *pair* gives exactly `n` copies.
+--- Measured on all four.
+repeat : expr ?g ?r int -> expr ?g ?r string -> expr ?g ?r string = sql "CAGARA_REPEAT($2, $1)"
+
+--- `reverse s`: the characters of `s` in the opposite order.
+---
+--- `REVERSE` on DuckDB, MySQL, PostgreSQL and Trino. SQLite has none, so
+--- `CAGARA_REVERSE` is a scalar subquery carrying its own `WITH RECURSIVE` that walks
+--- the characters from the end — a recursive CTE is allowed inside an expression, which
+--- is what makes this portable rather than a refusal.
+reverse : expr ?g ?r string -> expr ?g ?r string = sql "CAGARA_REVERSE($1)"

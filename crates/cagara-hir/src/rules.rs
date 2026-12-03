@@ -403,10 +403,7 @@ mod tests {
     /// table only had to keep them in step.
     #[test]
     fn every_stage_shorthand_is_the_stage_it_spells() {
-        let prelude = concat!(
-            include_str!("../../../prelude/core.cagara"),
-            include_str!("../../../prelude/std.cagara")
-        );
+        let prelude = crate::workspace::PRELUDE_SRC;
         let ops = cagara_syntax::ops();
         // Every level-1 operator is a stage, and every one of them has a
         // definition: a spelling that parsed into nothing would be a name error

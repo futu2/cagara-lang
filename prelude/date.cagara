@@ -1,0 +1,306 @@
+-- Dates and timestamps.
+--
+-- The current time, the `add*` shifts, the `trunc*` buckets, the field
+-- extractors, the `*Between` differences, and parsing and formatting by
+-- pattern.
+
+-- String literals widen to `date` / `timestamp`: `.created_at >= "2024-01-01"`.
+-- Weeks start on Monday (ISO). `dayOfWeek` is 0 for Sunday.
+
+--- Today, as a `date`.
+currentDate : date = sql "CURRENT_DATE"
+
+--- The current instant, to the engine's precision.
+currentTimestamp : timestamp = sql "CAGARA_NOW()"
+
+--- Alias of `currentTimestamp`, under the shorter name.
+now : expr col ?r timestamp = currentTimestamp
+
+--- The day before today. The most common partition date there is: a table
+--- partitioned by day is read for the day that has finished, and `yesterday`
+--- says that in one word at a use site where `addDays (-1) currentDate` is a
+--- parenthesised expression in the middle of a pipeline.
+yesterday : expr col ?r date = addDays (-1) currentDate
+
+--- Convert to `date`: from a `timestamp` it truncates to the day, from a
+--- `string` it parses one.
+toDate : expr ?g ?r timestamp -> expr ?g ?r date = sql "CAGARA_TO_DATE($1)"
+
+toDate : expr ?g ?r string -> expr ?g ?r date = sql "CAGARA_TO_DATE($1)"
+
+--- Convert to `timestamp`: from a `date` (midnight) or from a `string`.
+toTimestamp : expr ?g ?r date -> expr ?g ?r timestamp = sql "CAGARA_TO_TIMESTAMP($1)"
+
+toTimestamp : expr ?g ?r string -> expr ?g ?r timestamp = sql "CAGARA_TO_TIMESTAMP($1)"
+
+--- `addDays 7 .created_at`: move a date or timestamp by whole days; negative
+--- counts go back. Overloaded on `date` and `timestamp`, returning the type it
+--- was given.
+---
+--- The week, quarter and year shifts below are defined from this one: 7 days,
+--- 3 months, 1 year. So the library needs only `DAY` and `MONTH`.
+addDays : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
+  sql "CAGARA_ADD('DATE', 'DAY', $2, $1)"
+
+addDays : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
+  sql "CAGARA_ADD('TIMESTAMP', 'DAY', $2, $1)"
+
+--- `addWeeks 2 .d`: move by whole weeks, spelled as `addDays` of `n * 7`.
+addWeeks : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
+  sql "CAGARA_ADD('DATE', 'DAY', $2, $1 * 7)"
+
+addWeeks : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
+  sql "CAGARA_ADD('TIMESTAMP', 'DAY', $2, $1 * 7)"
+
+--- `addMonths 1 .d`: move by calendar months. The engine decides what the 31st
+--- of a month without a 31st becomes.
+addMonths : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
+  sql "CAGARA_ADD('DATE', 'MONTH', $2, $1)"
+
+addMonths : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
+  sql "CAGARA_ADD('TIMESTAMP', 'MONTH', $2, $1)"
+
+--- `addQuarters 1 .d`: move by quarters, spelled as `addMonths` of `n * 3`.
+addQuarters : expr col ?r int -> expr col ?r date -> expr col ?r date =
+  sql "CAGARA_ADD('DATE', 'MONTH', $2, $1 * 3)"
+
+addQuarters : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
+  sql "CAGARA_ADD('TIMESTAMP', 'MONTH', $2, $1 * 3)"
+
+--- `addYears 1 .d`: move by calendar years.
+addYears : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
+  sql "CAGARA_ADD('DATE', 'YEAR', $2, $1)"
+
+addYears : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
+  sql "CAGARA_ADD('TIMESTAMP', 'YEAR', $2, $1)"
+
+--- `addHours 2 .t`: move a timestamp by whole hours. Timestamps only — a `date`
+--- has no hour to move.
+addHours : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
+  sql "CAGARA_ADD('TIMESTAMP', 'HOUR', $2, $1)"
+
+--- `addMinutes 30 .t`: move a timestamp by whole minutes.
+addMinutes : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
+  sql "CAGARA_ADD('TIMESTAMP', 'MINUTE', $2, $1)"
+
+--- `addSeconds 30 .t`: move a timestamp by whole seconds.
+addSeconds : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
+  sql "CAGARA_ADD('TIMESTAMP', 'SECOND', $2, $1)"
+
+-- date_trunc: the start of the period containing the value, same type.
+
+--- `truncYear .d`: the first instant of the containing year, in the input's own
+--- type.
+truncYear : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'YEAR', $1)"
+
+truncYear : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'YEAR', $1)"
+
+--- `truncQuarter .d`: the first day of the containing quarter.
+truncQuarter : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'QUARTER', $1)"
+
+truncQuarter : expr col ?r timestamp -> expr col ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'QUARTER', $1)"
+
+--- `truncMonth .d`: the first day of the containing month — the usual spelling
+--- of a monthly bucket.
+truncMonth : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'MONTH', $1)"
+
+truncMonth : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'MONTH', $1)"
+
+--- `truncWeek .d`: the Monday of the containing week.
+truncWeek : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'WEEK', $1)"
+
+truncWeek : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'WEEK', $1)"
+
+--- `truncDay .t`: midnight of the containing day, as a timestamp.
+truncDay : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC('TIMESTAMP', 'DAY', $1)"
+
+--- `truncHour .t`: the start of the containing hour.
+truncHour : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'HOUR', $1)"
+
+--- `truncMinute .t`: the start of the containing minute.
+truncMinute : expr ?g ?r timestamp -> expr ?g ?r timestamp =
+  sql "CAGARA_TRUNC('TIMESTAMP', 'MINUTE', $1)"
+
+-- Fields as integers.
+
+--- The year of a date or timestamp: `yearOfDate .created_at`.
+---
+--- Named `yearOfDate` and not `year` because a field *of* a value and a bucket
+--- *of* a value are different questions, and `year` read as both. `group (year
+--- .d)` looked like "group by year" and was `GROUP BY EXTRACT(YEAR …)` — correct,
+--- by luck, because a year number is unique across years. `group (month .d)` was
+--- not: `EXTRACT(MONTH …)` is 1–12, so every January in the table became one row.
+--- The extractors say *which field*, the `trunc*` functions give a bucket, and the
+--- names now say which is which.
+yearOfDate : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'YEAR', $1)"
+
+yearOfDate : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'YEAR', $1)"
+
+--- The quarter, 1–4.
+quarter : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'QUARTER', $1)"
+
+quarter : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'QUARTER', $1)"
+
+--- The month number, 1–12 — a *field*, not a bucket.
+---
+--- `group (monthOfYear .d)` groups January 2024 with January 2025, because both
+--- are 1. That is what the name now says. For a month bucket use `truncMonth`,
+--- whose result is a date: `group (truncMonth .d)`.
+monthOfYear : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'MONTH', $1)"
+
+monthOfYear : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'MONTH', $1)"
+
+--- The day of the month, 1–31 — a field, like `monthOfYear`. For a day bucket
+--- use `truncDay`, whose result is a timestamp.
+dayOfMonth : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'DAY', $1)"
+
+dayOfMonth : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'DAY', $1)"
+
+--- The day of the week, 0 for Sunday — the numbering SQL engines use, not
+--- ISO's.
+dayOfWeek : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'DOW', $1)"
+
+dayOfWeek : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'DOW', $1)"
+
+--- The day of the year, 1–366.
+dayOfYear : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'DOY', $1)"
+
+dayOfYear : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'DOY', $1)"
+
+--- The hour, 0–23, of a timestamp.
+hour : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'HOUR', $1)"
+
+--- The minute, 0–59, of a timestamp.
+minute : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'MINUTE', $1)"
+
+--- The second, 0–59, of a timestamp. `CAGARA_PART` already had `SECOND`; the field
+--- was simply not exposed, which made `secondsBetween` unspellable.
+second : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'SECOND', $1)"
+
+--- `daysBetween start end`: whole days from `start` to `end`, negative if `end`
+--- is earlier. Subject last, so `daysBetween .created_at` is a function of the
+--- end — an age in days.
+daysBetween : expr ?g ?r date -> expr ?g ?r date -> expr ?g ?r int =
+  sql "CAGARA_DAYS_BETWEEN($1, $2)"
+
+--- `monthsBetween start end`: whole calendar months from `start` to `end`.
+---
+--- The **elapsed** count, not the number of month boundaries crossed. Those differ
+--- and the difference is not a rounding detail: `2024-01-31` to `2024-02-01` crosses
+--- one boundary and no whole month has passed, so this says `0` where `DATE_DIFF`
+--- says `1`. An age is elapsed months, which is why this is the definition — and why
+--- it is written out here rather than delegated to each engine's `DATEDIFF`, which
+--- does not agree on which of the two it means.
+---
+--- Measured equal on DuckDB, SQLite, MariaDB and Trino, because it is plain
+--- `yearOfDate`/`monthOfYear`/`dayOfMonth` arithmetic and those are already portable.
+monthsBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b =>
+  (yearOfDate b - yearOfDate a) * 12
+  + (monthOfYear b - monthOfYear a)
+  - ifThenElse (dayOfMonth b < dayOfMonth a) 1 0
+
+--- `yearsBetween start end`: whole calendar years from `start` to `end`, elapsed in
+--- the same sense as `monthsBetween` — `2020-05-01` to `2024-03-20` is `3`, because
+--- the fourth year is not complete.
+yearsBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b =>
+  monthsBetween a b / 12
+
+--- `secondsBetween start end`: whole seconds between two timestamps.
+---
+--- The elapsed duration, computed as whole days plus the difference between the two
+--- times of day. Writing it the obvious way — subtracting the `hour` fields, then the
+--- `minute` fields, then the `second` fields — is **wrong across midnight**:
+--- `23:30` to `01:15` the next day is 105 minutes, but `hour` gives `1 - 23 = -22`
+--- and the fields wrap independently, so the sum comes out as `2 * 60 - 15`. This
+--- spelling has no such seam: the day part is already a whole number of days, and the
+--- time of day is one signed quantity.
+secondsBetween : expr col ?r timestamp -> expr col ?r timestamp -> expr col ?r int = a => b =>
+  daysBetween (toDate a) (toDate b) * 86400
+  + ((hour b * 3600 + minute b * 60 + second b) - (hour a * 3600 + minute a * 60 + second a))
+
+--- `minutesBetween start end`: whole minutes, from `secondsBetween` so the two cannot
+--- disagree. Integer division truncates toward zero, so an interval of `-105` seconds
+--- is `-1` minute rather than `-2`.
+minutesBetween : expr col ?r timestamp -> expr col ?r timestamp -> expr col ?r int = a => b =>
+  secondsBetween a b / 60
+
+--- `hoursBetween start end`: whole hours, from `secondsBetween` for the same reason.
+hoursBetween : expr col ?r timestamp -> expr col ?r timestamp -> expr col ?r int = a => b =>
+  secondsBetween a b / 3600
+
+--- `weeksBetween start end`: whole weeks, from `daysBetween` so the two cannot
+--- disagree.
+weeksBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b =>
+  daysBetween a b / 7
+
+--- `quartersBetween start end`: whole quarters, from `monthsBetween` for the same
+--- reason.
+quartersBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b =>
+  monthsBetween a b / 3
+
+--- The ISO week number, 1–53: the week containing the year's first Thursday is
+--- week 1, which is what `truncWeek` buckets by. Written from `dayOfYear` and
+--- the weekday so it is the same number on every target — engines disagree about
+--- `WEEKOFYEAR`, and some count from 0.
+weekOfYear : expr col ?r date -> expr col ?r int = d => (dayOfYear d - dayOfWeek d + 10) / 7
+
+--- `parseDate "%Y-%m-%d" s` — a `date` from a string, by format. One interface
+--- for every target: PostgreSQL spells the format `YYYY-MM-DD` where the string
+--- says `%Y-%m-%d`, MySQL reads `%i` for minutes where the string says `%M`, and
+--- Spark writes `yyyy-MM-dd`; the translation happens here, not in your query.
+---
+--- The format is `%Y` (year), `%m` (month), `%d` (day), `%H` (hour), `%M`
+--- (minute), `%S` (second) and `%%` for a literal percent — nothing else, so a
+--- format that works on one target cannot mean something else on another. It
+--- must be a literal: it is compiled into the SQL. A bad value raises, exactly
+--- as the target's own parser does; use `toDate` when the shape is fixed and
+--- `tryDate` when the input may not be a date at all.
+parseDate : string -> expr ?g ?r string -> expr ?g ?r date = sql "CAGARA_PARSE_DATE($1, $2)"
+
+--- `parseTimestamp "%Y-%m-%d %H:%M:%S" s` — the same, keeping the time of day.
+--- `parseDate` drops it; this one is what a `%H`, `%M` or `%S` format wants.
+parseTimestamp : string -> expr col ?r string -> expr col ?r timestamp =
+  sql "CAGARA_PARSE_TIMESTAMP($1, $2)"
+
+--- `formatDate "%Y-%m" d` — the inverse: a `date` printed by format, with the
+--- same vocabulary as `parseDate`. `toString` is the fixed ISO spelling and needs
+--- no format.
+formatDate : string -> expr ?g ?r date -> expr ?g ?r string = sql "CAGARA_FORMAT_DATE($1, $2)"
+
+--- `formatTimestamp "%Y-%m-%d %H:%M" t` — a `timestamp` printed by format, with
+--- the same vocabulary as the rest.
+formatTimestamp : string -> expr col ?r timestamp -> expr col ?r string =
+  sql "CAGARA_FORMAT_TIMESTAMP($1, $2)"
+
+--- `tryDate` parses a `string` as a `date`, NULL on failure.
+tryDate : expr ?g ?r string -> expr ?g ?r (maybe date) = sql "CAGARA_TRY_DATE($1)"
+
+--- `tryTimestamp` parses a `string` as a `timestamp`, NULL on failure.
+tryTimestamp : expr ?g ?r string -> expr ?g ?r (maybe timestamp) = sql "CAGARA_TRY_TIMESTAMP($1)"
+
+--- `monthName d`: the month as its English name — `formatDate "%B" d`. A report
+--- axis labelled with a month reads better than one labelled `3`.
+monthName : expr col ?r date -> expr col ?r string = formatDate "%B"
+
+monthName : expr col ?r timestamp -> expr col ?r string = formatTimestamp "%B"
+
+--- `monthAbbrev d`: the month as its three-letter name — `formatDate "%b" d`.
+monthAbbrev : expr col ?r date -> expr col ?r string = formatDate "%b"
+
+monthAbbrev : expr col ?r timestamp -> expr col ?r string = formatTimestamp "%b"
+
+--- `dayName d`: the weekday as its English name — `formatDate "%A" d`. "Traffic
+--- by weekday" is a report that needs this and nothing else.
+dayName : expr col ?r date -> expr col ?r string = formatDate "%A"
+
+dayName : expr col ?r timestamp -> expr col ?r string = formatTimestamp "%A"
+
+--- `dayAbbrev d`: the weekday as its three-letter name — `formatDate "%a" d`.
+dayAbbrev : expr col ?r date -> expr col ?r string = formatDate "%a"
+
+dayAbbrev : expr col ?r timestamp -> expr col ?r string = formatTimestamp "%a"

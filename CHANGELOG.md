@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+- **The standard prelude is split by topic; `prelude/std.cagara` is gone.**
+  It had grown to 1638 lines and 88 KB, of which 833 were `---` documentation,
+  so finding `roundTo` meant scrolling past every string function and the file
+  no longer answered "what is in the library" at a glance. It is now
+  `query.cagara`, `join.cagara`, `aggregate.cagara`, `scalar.cagara`,
+  `text.cagara`, `math.cagara`, `cast.cagara`, `date.cagara` and
+  `shorthand.cagara`, each opening with a plain `--` note saying what it holds
+  and pointing at the neighbouring files, alongside `core.cagara` (unchanged).
+
+  The split is only about where the text lives. The checker still sees one
+  module: `cagara_syntax::PRELUDE_SRC` joins the files in a fixed order
+  (`core`, `query`, `join`, `aggregate`, `scalar`, `text`, `math`, `cast`,
+  `date`, `shorthand`) and every crate that needs the text reads that constant
+  rather than `include_str!`-ing files itself, so the list is one edit rather
+  than one per crate. Forward references already worked within the prelude, so
+  the move needed no dependency reordering; every definition, doc block and
+  standalone note was moved verbatim. `cagara doc --prelude` prints the same
+  238 definitions with the same signatures and documentation, and the pipeline
+  snapshot differs only in prelude byte offsets — verified by erasing the
+  `Span` payloads from both sides and getting an identical file.
+
+  `toBool` was the one name that had overloads in two topics (number→bool in
+  `cast`, text→bool in `text`); the text forms moved to `cast.cagara` to keep
+  one name in one file. `cagara-hir`'s `prelude_split` test now checks that the
+  joined text is exactly the listed files in order, that the directory holds
+  those files and nothing else, and that every prelude name is defined in
+  exactly one of them.
+
 ## 0.5.1 — 2026-11-30
 
 - **The Rustdoc job was failing.** Three doc comments on public items linked to private

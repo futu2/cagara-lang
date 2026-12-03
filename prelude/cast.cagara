@@ -1,0 +1,147 @@
+-- Conversions between value types.
+--
+-- A cast is named for the type it produces — `toInt`, `toFloat`, `toDecimal` —
+-- and the `from*` names say the same thing from the source's side; the `try*`
+-- forms yield NULL where the strict ones fail.
+
+-- Explicit casts are deliberately named by their result type. There is no
+-- implicit conversion between ordinary expressions.
+
+--- Render a value as a string, overloading `int`, `float`, `date`, `timestamp`
+--- and `bool`. The bool form is a `CASE` giving `'true'` / `'false'`, because
+--- engines disagree about how they print a boolean.
+toString : expr ?g ?r int -> expr ?g ?r string = sql "CAGARA_TO_STRING($1)"
+
+toString : expr ?g ?r float -> expr ?g ?r string = sql "CAGARA_TO_STRING($1)"
+
+toString : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r string = sql "CAGARA_TO_STRING($1)"
+
+toString : expr ?g ?r date -> expr ?g ?r string = sql "CAGARA_TO_STRING($1)"
+
+toString : expr ?g ?r timestamp -> expr ?g ?r string = sql "CAGARA_TO_STRING($1)"
+
+toString : expr ?g ?r bool -> expr ?g ?r string = sql "CASE WHEN $1 THEN 'true' ELSE 'false' END"
+
+-- Casts are named for the type they produce. Overloading picks the one that
+-- fits, so `toInt` applied to a `float` is a narrowing and `toInt` applied to a
+-- `string` is a parse -- the same destination reached from different sources.
+
+--- Convert to `int`: from a `float` it truncates toward zero, in every dialect
+--- (`CAGARA_TRUNC_INT`); from a `string` it parses an integer and fails on a
+--- value that is not one (`tryInt` yields NULL instead).
+toInt : expr ?g ?r float -> expr ?g ?r int = sql "CAGARA_TRUNC_INT($1)"
+
+toInt : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r int = sql "CAGARA_TRUNC_INT($1)"
+
+toInt : expr ?g ?r string -> expr ?g ?r int = sql "CAGARA_TO_INT($1)"
+
+--- Convert to `float`, a 64-bit IEEE double: from an `int` exactly, from a
+--- `string` by parsing.
+toFloat : expr ?g ?r int -> expr ?g ?r float = sql "CAGARA_TO_FLOAT($1)"
+
+toFloat : expr ?g ?r string -> expr ?g ?r float = sql "CAGARA_TO_FLOAT($1)"
+
+--- The one door out of `decimal`: it is a lossy conversion, so it is written out.
+toFloat : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r float = sql "CAGARA_TO_FLOAT($1)"
+
+--- Convert to `bool`. From a number, zero is false and everything else true;
+--- from text, `"true"`, `"t"`, `"yes"`, `"y"` and `"1"` are true and
+--- `"false"`, `"f"`, `"no"`, `"n"` and `"0"` are false, case-insensitively.
+---
+--- Any other text reads as **false**, because a `CASE` cannot raise and the
+--- alternative — a NULL — would not fit the non-null result. Use `tryBool` when
+--- "not a boolean" has to be distinguishable from `false`.
+toBool : expr ?g ?r int -> expr ?g ?r bool = sql "CAST($1 AS BOOLEAN)"
+
+toBool : expr ?g ?r float -> expr ?g ?r bool = sql "CAST($1 AS BOOLEAN)"
+
+toBool : expr col ?r string -> expr col ?r bool = s =>
+  ifThenElse
+    (inList ["true", "t", "yes", "y", "1"] (lower s))
+    true
+    (ifThenElse (inList ["false", "f", "no", "n", "0"] (lower s)) false false)
+
+--- `tryBool s`: `toBool` for a column that may hold something else — NULL where
+--- the text names neither.
+---
+--- Two templates, because a string literal cannot span a line and the whole
+--- `CASE` is past the width: `tryBoolTrue` recognises the true spellings, and
+--- this falls back to it. Composing two `maybe bool` values needs no `ifThenElse`
+--- (whose type variable is non-null, so it cannot join a `just` with a `nothing`).
+tryBool : expr col ?r string -> expr col ?r (maybe bool) = s => tryBoolOr (tryBoolTrue s) (
+  tryBoolFalse s
+)
+
+--- The first present `maybe bool`, still nullable when both are NULL.
+tryBoolOr : expr col ?r (maybe bool) -> expr col ?r (maybe bool) -> expr col ?r (maybe bool) = _??_
+
+--- The true half of `tryBool`: `just true`, or NULL.
+tryBoolTrue : expr col ?r string -> expr col ?r (maybe bool) =
+  sql "CASE WHEN LOWER($1) IN ('true','t','yes','y','1') THEN TRUE END"
+
+--- The false half of `tryBool`: `just false`, or NULL.
+tryBoolFalse : expr col ?r string -> expr col ?r (maybe bool) =
+  sql "CASE WHEN LOWER($1) IN ('false','f','no','n','0') THEN FALSE END"
+
+--- `toDecimal precision scale x` gives a value an exact SQL type. Money is the
+--- reason: plain `FLOAT` is binary floating point, so sums of it drift, while
+--- `DECIMAL(18, 2)` is exact. The *language* type stays `float` — there is no
+--- separate decimal scalar — so this changes the SQL type without adding one.
+--- Usable from `string`, `int` and `float` sources.
+toDecimal : expr col ?r int
+    -> expr col ?r int
+    -> expr col ?r string
+    -> expr col ?r (decimal ?p ?s) = sql "CAGARA_TO_DECIMAL($3, $1, $2)"
+
+toDecimal : expr col ?r int -> expr col ?r int -> expr col ?r int -> expr col ?r (decimal ?p ?s) =
+  sql "CAGARA_TO_DECIMAL($3, $1, $2)"
+
+toDecimal : expr col ?r int -> expr col ?r int -> expr col ?r float -> expr col ?r (decimal ?p ?s) =
+  sql "CAGARA_TO_DECIMAL($3, $1, $2)"
+
+--- Re-scaling an existing decimal is a cast too, and the result's parameters are
+--- its own: the source's `(p,s)` do not constrain where the value is going.
+toDecimal : expr col ?r int
+    -> expr col ?r int
+    -> expr col ?r (decimal ?p ?s)
+    -> expr col ?r (decimal ?q ?t) = sql "CAGARA_TO_DECIMAL($3, $1, $2)"
+
+-- A `from*` name says where the value came from rather than where it is going,
+-- which is the more useful reading at a call site: `fromString .man_grade` says
+-- the column is text and is being read as a number. Each is the `to*` above,
+-- so there is one implementation and two ways to name it.
+
+--- `fromString` reads a `string` as the type the context asks for — `int`,
+--- `float` or `date`. The `to*` cast with the direction named from the source.
+fromString : expr col ?r string -> expr col ?r int = x => toInt x
+
+fromString : expr col ?r string -> expr col ?r float = x => toFloat x
+
+fromString : expr col ?r string -> expr col ?r date = x => toDate x
+
+--- `fromInt` reads an `int` as a `float`: `toFloat` with the direction named
+--- from the source.
+fromInt : expr col ?r int -> expr col ?r float = x => toFloat x
+
+--- `fromFloat` reads a `float` as an `int`, truncating toward zero.
+fromFloat : expr col ?r float -> expr col ?r int = x => toInt x
+
+-- The casts above fail on a value they cannot convert. For a column typed
+-- `string` that holds a code -- and `icbase` has tens of thousands of those --
+-- one bad row would otherwise fail the whole query, so the `try*` forms yield
+-- NULL instead. They return `maybe`, because that NULL has to be handled
+-- somewhere: `coalesce 0 (tryInt .x)`.
+
+--- `tryInt` parses a `string` as an `int`, giving NULL where `toInt` would
+--- fail. Always `maybe`, so the caller decides what a bad row means.
+tryInt : expr ?g ?r string -> expr ?g ?r (maybe int) = sql "CAGARA_TRY_INT($1)"
+
+--- `tryFloat` parses a `string` as a `float`, NULL on failure.
+tryFloat : expr ?g ?r string -> expr ?g ?r (maybe float) = sql "CAGARA_TRY_FLOAT($1)"
+
+--- `tryDecimal precision scale x`: `toDecimal` for a `string` that may not be a
+--- number, NULL on failure.
+tryDecimal : expr col ?r int
+    -> expr col ?r int
+    -> expr col ?r string
+    -> expr col ?r (maybe (decimal ?p ?s)) = sql "CAGARA_TRY_DECIMAL($3, $1, $2)"

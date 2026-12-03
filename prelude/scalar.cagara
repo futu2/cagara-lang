@@ -1,0 +1,283 @@
+-- Scalar operators and values.
+--
+-- Comparison, boolean logic and arithmetic; the null helpers (`??`, `just`,
+-- `nothing`, `isNull`, `isTrue`, `whereTrue`); the typed conditional; the
+-- predicates built from them (`inList`, `between`, `eqMaybe`, `nullIf`); and
+-- the list accessors with `lift`.
+
+-- ── scalar operators and functions ────────────────────────────────────────
+
+--- `a == b`, SQL `=`. NULL if either side is NULL: a comparison with NULL is
+--- never true, which is what `isNull` and `eqMaybe` are for.
+_==_ : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r bool = sql "$1 = $2"
+
+_==_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe bool) = sql "$1 = $2"
+
+--- One nullable side and one present: `maybe bool`, because `NULL = 1` is unknown
+--- rather than false. This is the form a join on a nullable key uses — the key's
+--- nullability came from an outer join and is not a choice.
+_==_ : expr ?g ?r (maybe ?a) -> expr ?g ?r ?a -> expr ?g ?r (maybe bool) = sql "$1 = $2"
+
+_==_ : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe bool) = sql "$1 = $2"
+
+--- `a != b`, SQL `<>`.
+_!=_ : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r bool = sql "$1 <> $2"
+
+_!=_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe bool) = sql "$1 <> $2"
+
+_!=_ : expr ?g ?r (maybe ?a) -> expr ?g ?r ?a -> expr ?g ?r (maybe bool) = sql "$1 <> $2"
+
+_!=_ : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe bool) = sql "$1 <> $2"
+
+--- `a < b`. NULL if either side is NULL.
+_<_ : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r bool = sql "$1 < $2"
+
+_<_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe bool) = sql "$1 < $2"
+
+--- `a <= b`. NULL if either side is NULL.
+_<=_ : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r bool = sql "$1 <= $2"
+
+_<=_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe bool) = sql "$1 <= $2"
+
+--- `a > b`. NULL if either side is NULL.
+_>_ : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r bool = sql "$1 > $2"
+
+_>_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe bool) = sql "$1 > $2"
+
+--- `a >= b`. NULL if either side is NULL.
+_>=_ : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r bool = sql "$1 >= $2"
+
+_>=_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe bool) = sql "$1 >= $2"
+
+--- Boolean AND. Both sides are non-null `bool`, so SQL's three-valued logic
+--- does not apply here; a nullable predicate is made non-null first
+--- (`isTrue`, `??`).
+_&&_ : expr ?g ?r bool -> expr ?g ?r bool -> expr ?g ?r bool = sql "$1 AND $2"
+
+--- Boolean OR. Non-null `bool` on both sides, like `&&`.
+_||_ : expr ?g ?r bool -> expr ?g ?r bool -> expr ?g ?r bool = sql "$1 OR $2"
+
+-- Arithmetic is overloaded on int and float (no implicit conversions). On
+-- ints, `/` truncates toward zero and `%` keeps the dividend's sign, in every
+-- dialect.
+
+--- Addition, overloaded on `int`, `float` and `decimal p s`.
+---
+--- Two decimals add only when they are the *same* `(p,s)` — no implicit conversion
+--- between them — and the result is that type: money keeps its scale, and the width
+--- is the declaration's promise about how large a value can be. A product is absent
+--- on purpose: its scale is the sum of the operands', which a signature cannot
+--- state (see `docs/PLAN.md`).
+_+_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) =
+  sql "$1 + $2"
+
+_+_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql "$1 + $2"
+
+_+_ : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "$1 + $2"
+
+--- Subtraction, overloaded on `int`, `float` and `decimal p s`. Money subtracts
+--- under the same rule as addition.
+_-_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) =
+  sql "$1 - $2"
+
+_-_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql "$1 - $2"
+
+_-_ : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "$1 - $2"
+
+--- Multiplication, overloaded on `int`, `float` and `decimal p s`.
+---
+--- Two decimals multiply only as the same `(p,s)`, like addition. The product is
+--- exact — the engine computes it exactly — but its *scale* is the sum of the
+--- operands', so the value can carry more digits than the type states: `toString`
+--- shows what the engine kept, and `toDecimal p s` is how it is brought back to the
+--- declared scale. Division is absent: DuckDB promotes a decimal quotient to
+--- `DOUBLE` (measured), so there is no same-type rule that stays exact on every
+--- target.
+_*_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) =
+  sql "$1 * $2"
+
+_*_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql "$1 * $2"
+
+_*_ : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "$1 * $2"
+
+--- Division, overloaded on `int` and `float`.
+---
+--- Integer division truncates toward zero in every dialect — `7 / 2` is 3 and
+--- `-7 / 2` is -3. The `CAGARA_IDIV` rewrite is what makes that uniform: SQL
+--- engines disagree about integer division. On a zero divisor the integer
+--- overload returns SQL NULL; use `safeDiv` to track that in the result type.
+_/_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql "CAGARA_IDIV($1, $2)"
+
+_/_ : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float = sql "$1 / $2"
+
+--- Remainder, `int` only. The result keeps the dividend's sign — `-7 % 2` is
+--- -1. A zero divisor yields SQL NULL; `safeMod` exposes that in the type.
+_%_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int = sql "CAGARA_MOD($1, $2)"
+
+-- ── nulls: operators need non-null arguments, so nulls are handled here ────
+
+--- `x ?? fallback` returns `x` when present, otherwise `fallback`.
+---
+--- The spelling everywhere in this prelude and in the reports built on it. It
+--- associates to the right, so `x ?? y ?? 0` uses zero only when both `x` and `y`
+--- are NULL, and it reads in the order the values arrive — the nullable thing
+--- first, the default second. `coalesce` is the same operation written subject
+--- last; it exists for partial application (`orZero = coalesce 0`), which the
+--- infix spelling cannot express.
+_??_ : expr ?g ?r (maybe ?a) -> expr ?g ?r ?a -> expr ?g ?r ?a = sql "COALESCE($1, $2)"
+
+_??_ : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) =
+  sql "COALESCE($1, $2)"
+
+--- `coalesce fallback x` is `x ?? fallback`, with the subject last.
+---
+--- Kept because the subject-last order is what makes a default reusable:
+--- `orZero = coalesce 0` is a function, where `x => x ?? 0` is a lambda around
+--- one. A nullable fallback leaves the result nullable.
+coalesce : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) -> expr ?g ?r ?a = fallback => x => x ?? fallback
+
+coalesce : expr ?g ?r (maybe ?a)
+    -> expr ?g ?r (maybe ?a)
+    -> expr ?g ?r (maybe ?a) = fallback => x => x ?? fallback
+
+--- Lift a value into SQL nullability. Lifting an already nullable value
+--- changes nothing: SQL has one NULL, not a separate `just nothing` value.
+just : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) = sql "$1"
+
+just : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) = sql "$1"
+
+--- A SQL NULL at any nullable type, in any phase. The only way to write NULL:
+--- every other expression is non-null by its signature.
+nothing : expr ?g ?r (maybe ?a) = sql "NULL"
+
+--- Whether a nullable value is NULL. The result is non-null `bool`, which is
+--- what makes it usable in `where`.
+isNull : expr ?g ?r (maybe ?a) -> expr ?g ?r bool = sql "$1 IS NULL"
+
+--- Whether a nullable value is not NULL; non-null `bool`.
+isNotNull : expr ?g ?r (maybe ?a) -> expr ?g ?r bool = sql "$1 IS NOT NULL"
+
+--- A nullable `bool` as a plain one, with NULL read as false.
+---
+--- This is the choice `whereTrue` makes implicitly; here it is made on the value,
+--- so it composes — `where (isTrue p)` filters like `whereTrue p`, and
+--- `select { x = isTrue .flag }` reports the same reading as a column.
+isTrue : expr ?g ?r (maybe bool) -> expr ?g ?r bool = sql "COALESCE($1, FALSE)"
+
+--- Filter on a nullable condition, keeping the rows where it is TRUE — SQL's
+--- three-valued filter, where a NULL condition drops the row.
+---
+--- This is the spelling for a predicate that may be NULL, and it is the *only*
+--- one: `where` takes a non-null `bool`. The two emit the same SQL — the predicate
+--- is passed through, not wrapped — so choosing between them is a question of
+--- saying what the data means, not of what the query costs.
+whereTrue : expr col ?r (maybe bool) -> query ?r -> query ?r = primitive "__where"
+
+-- ── scalar SQL expressions ─────────────────────────────────────────────────
+
+--- Typed conditional: `ifThenElse p a b` is a searched `CASE WHEN p THEN a ELSE b`.
+---
+--- Both branches are checked at the same expression phase, so it also works
+--- after `agg` or `select` when the surrounding stage permits that phase.
+ifThenElse : expr ?g ?r bool -> expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a =
+  sql "CASE WHEN $1 THEN $2 ELSE $3 END"
+
+--- A nullable branch makes the whole conditional nullable, which the signature
+--- above cannot express: its `?a` is a value type, and a value type here is never
+--- `maybe`. `case` has no such limit — its arms are checked against a result type
+--- that may be `maybe` — so the two spellings disagreed, and
+--- `ifThenElse p (just x) nothing` was rejected while
+--- `case { p => just x; true => nothing }` was accepted.
+ifThenElse : expr ?g ?r bool
+    -> expr ?g ?r (maybe ?a)
+    -> expr ?g ?r (maybe ?a)
+    -> expr ?g ?r (maybe ?a) = sql "CASE WHEN $1 THEN $2 ELSE $3 END"
+
+--- Case-style alias of `ifThenElse`, for reading a chain as if/else. Multi-way
+--- conditionals are written with the `case { p => a; ... }` form instead.
+caseWhen : expr col ?r bool -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r ?a = ifThenElse
+
+caseWhen : expr col ?r bool
+    -> expr col ?r (maybe ?a)
+    -> expr col ?r (maybe ?a)
+    -> expr col ?r (maybe ?a) = ifThenElse
+
+--- Membership: `inList [1, 2, 3] .id` is `id IN (1, 2, 3)`. The list comes
+--- first and the subject last, like every other predicate here.
+inList : list ?a -> expr col ?r ?a -> expr col ?r bool = primitive "__in"
+
+--- `in` is `inList`, under the name a use site reads better with:
+--- `in [1, 2, 3] .status`.
+in : list ?a -> expr col ?r ?a -> expr col ?r bool = inList
+
+--- Boolean negation.
+not : expr ?g ?r bool -> expr ?g ?r bool = sql "NOT $1"
+
+--- `greatest a b`: the larger of two non-null values, of any ordered type.
+--- SQLite has no `GREATEST`, so the `CASE` spelling is the portable one; with
+--- non-null arguments no NULL has to be resolved.
+greatest : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a =
+  sql "CASE WHEN $1 >= $2 THEN $1 ELSE $2 END"
+
+--- `least a b`: the smaller of two non-null values. Portable for the same
+--- reason as `greatest`.
+least : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a =
+  sql "CASE WHEN $1 <= $2 THEN $1 ELSE $2 END"
+
+--- `nullIf a b`: NULL when `a` equals `b`, `a` otherwise — how a sentinel value
+--- is turned into a real NULL.
+nullIf : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r (maybe ?a) = sql "NULLIF($1, $2)"
+
+--- Equality that treats two NULL values as equal, and never returns NULL — so
+--- it can be used directly in `where` and in join predicates, where a plain
+--- `==` between two nullables would filter everything out.
+eqMaybe : expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) -> expr col ?r bool =
+  sql "COALESCE(($1 = $2) OR ($1 IS NULL AND $2 IS NULL), FALSE)"
+
+--- `between lo hi x`: whether `x` is within `[lo, hi]`, both ends included —
+--- `where (between 1 10 .age)`.
+---
+--- The most-written analytics predicate, and the one shape a comparison chain
+--- spells worst: `x >= lo && x <= hi` names `x` twice and reads in the wrong
+--- order. Subject last, like every other predicate here.
+between : expr col ?r ?a -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r bool = lo => hi => x =>
+  x >= lo && x <= hi
+
+--- `listLength xs` — how many elements a list has. `CAGARA_LIST_LENGTH` is
+--- `cardinality` on PostgreSQL and `len` on DuckDB.
+listLength : expr ?g ?r (list ?a) -> expr ?g ?r int = sql "CAGARA_LIST_LENGTH($1)"
+
+listLength : expr ?g ?r (list (maybe ?a)) -> expr ?g ?r int = sql "CAGARA_LIST_LENGTH($1)"
+
+--- `listContains xs x` — whether the list holds `x`. `CAGARA_LIST_CONTAINS` is
+--- `x = ANY(xs)` on PostgreSQL and `list_contains(xs, x)` on DuckDB, and it takes
+--- a list *value*: the literal membership operator is `in`.
+listContains : expr ?g ?r (list ?a) -> expr ?g ?r ?a -> expr ?g ?r bool =
+  sql "CAGARA_LIST_CONTAINS($1, $2)"
+
+--- `listAt i xs` — the element at 1-based position `i`, NULL when the list is shorter.
+---
+--- 1-based because every engine's array subscript is: PostgreSQL's `xs[i]`, DuckDB's
+--- `xs[i]` and Trino's `element_at(xs, i)` all count from 1, and a 0-based name here
+--- would mean the compiler had to add one to every call. Out of range is NULL rather
+--- than an error, which is what `element_at` does and what a query can handle; an
+--- engine that raises instead is one whose own semantics say so.
+listAt : expr ?g ?r int -> expr ?g ?r (list ?a) -> expr ?g ?r (maybe ?a) =
+  sql "CAGARA_LIST_AT($2, $1)"
+
+--- `lift f x` — apply a function to the value inside a `maybe`: `nothing` stays
+--- `nothing`, `just v` becomes `just (f v)`. The result is a `maybe`, so a
+--- missing value never flows into a place that expects a present one — and a
+--- function needs no nullable overload of its own:
+---
+---     paid = orders & agg { at = lift (parseDate "%Y%m%d") .created_at }
+---
+--- The function comes first, as it does in `map` and `fmap`, so a lifted
+--- function is reusable on its own: `lift (parseDate "%Y%m%d")` is
+--- `expr col ?r (maybe string) -> expr col ?r (maybe date)`.
+---
+--- The SQL is `CASE WHEN x IS NULL THEN NULL ELSE f(x) END`, so the function is
+--- never handed the NULL. `x` appears twice, so an expensive expression is
+--- evaluated twice — bind it with `let` first if that matters.
+lift : (expr ?g ?r ?a -> expr ?g ?r ?b) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?b) =
+  primitive "__lift"

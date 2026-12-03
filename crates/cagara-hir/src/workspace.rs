@@ -14,14 +14,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The prelude, in two files: the language's own core and the standard
-/// library. One string, because the checker sees one module — the split is a
-/// fact about where the definitions live, not about how they are resolved.
-pub const PRELUDE_SRC: &str = concat!(
-    include_str!("../../../prelude/core.cagara"),
-    "\n",
-    include_str!("../../../prelude/std.cagara")
-);
+/// The prelude, as the checker sees it: one module, whatever the files.
+///
+/// The text and its file order live in `cagara_syntax::PRELUDE_SRC`, which is
+/// also what the formatter and the tests read, so there is one list of prelude
+/// files rather than one per crate.
+pub const PRELUDE_SRC: &str = cagara_syntax::PRELUDE_SRC;
 pub(crate) const PRELUDE_PATH: &str = "<prelude>";
 
 /// Where the speculative probe module of [`Workspace::probe_fields`] is filed.

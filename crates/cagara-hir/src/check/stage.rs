@@ -141,8 +141,8 @@ impl RowStage {
             Limit => RowStage::Limit,
             Offset => RowStage::Offset,
             Distinct => RowStage::Distinct,
-            Table | In | Lift | Join(_) | Set(_) | MarkExists | Group | Rollup | Cube | Asc
-            | Desc | NullsFirst | ArrayAggBy | Filtered | DistinctAgg | Over => return None,
+            Table | In | Lift | Join(_) | Set(_) | MarkExists | Group | Grouping | SortKey
+            | NullsFirst | ArrayAggBy | Filtered | DistinctAgg | Over => return None,
         })
     }
 

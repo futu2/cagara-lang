@@ -83,16 +83,10 @@ pub(crate) fn primitive<'a>(
             row: ev.row(module, expr),
             origin,
         }),
-        // `asc` / `desc`: an ordering whose direction is the primitive it
-        // resolved to, not the word `asc` in some source file.
-        crate::primitive::Prim::Asc => Ok(Value::Direction {
-            ascending: true,
-            nulls_first: false,
-            args: Vec::new(),
-            origin,
-        }),
-        crate::primitive::Prim::Desc => Ok(Value::Direction {
-            ascending: false,
+        // `sortKey "asc"` / `sortKey "desc"`: an ordering whose direction is
+        // the label it is given, so the word is data rather than a variant.
+        crate::primitive::Prim::SortKey => Ok(Value::Direction {
+            ascending: None,
             nulls_first: false,
             args: Vec::new(),
             origin,
@@ -109,13 +103,8 @@ pub(crate) fn primitive<'a>(
             origin,
         }),
         crate::primitive::Prim::Group => Ok(Value::Group { arg: None, origin }),
-        crate::primitive::Prim::Rollup => Ok(Value::Grouping {
-            shape: crate::ir::GroupingShape::Rollup,
-            arg: None,
-            origin,
-        }),
-        crate::primitive::Prim::Cube => Ok(Value::Grouping {
-            shape: crate::ir::GroupingShape::Cube,
+        crate::primitive::Prim::Grouping => Ok(Value::Grouping {
+            shape: None,
             arg: None,
             origin,
         }),

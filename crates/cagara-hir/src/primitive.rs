@@ -41,13 +41,21 @@ pub enum Prim {
     /// condition.
     MarkExists,
     Group,
-    /// `rollup e`: a grouping key that also gets subtotal rows, so its column is
-    /// `maybe` and is NULL on the rows of the coarser groups.
-    Rollup,
-    /// `cube e`: like `rollup`, but every subset of the marked keys is grouped.
-    Cube,
-    Asc,
-    Desc,
+    /// `grouping "rollup" e` / `grouping "cube" e`: a grouping key that also
+    /// gets subtotal rows, so its column is `maybe` and is NULL on the rows of
+    /// the coarser groups.
+    ///
+    /// One primitive carrying a **label** rather than two variants: `rollup`
+    /// and `cube` share one type rule (`?a` to `maybe ?a`) and differ only in
+    /// the word the SQL clause uses, so the word is data. The prelude's
+    /// `rollup`/`cube` are one-line equations over this.
+    Grouping,
+    /// `sortKey "asc" e` / `sortKey "desc" e`: a sort key with its direction.
+    ///
+    /// The direction is a label for the same reason: `asc` and `desc` share one
+    /// type rule and differ only in a bit, and that bit is the kind of thing a
+    /// prelude equation can pass.
+    SortKey,
     /// `nullsFirst key`: the NULLs sort first in this key, overriding the
     /// language's default (last, in both directions).
     ///
@@ -103,13 +111,11 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__intersect", Prim::Set(SetKind::Intersect)),
     ("__except", Prim::Set(SetKind::Except)),
     ("__group", Prim::Group),
-    ("__rollup", Prim::Rollup),
-    ("__cube", Prim::Cube),
-    ("__asc", Prim::Asc),
+    ("__grouping", Prim::Grouping),
+    ("__sortKey", Prim::SortKey),
     ("__nullsFirst", Prim::NullsFirst),
     ("__arrayAggBy", Prim::ArrayAggBy),
     ("__rename", Prim::Rename),
-    ("__desc", Prim::Desc),
 ];
 
 /// The primitive `name` stands for, if it names one.
@@ -143,9 +149,9 @@ impl Prim {
     pub fn arity(self) -> usize {
         use Prim::*;
         match self {
-            Group | Rollup | Cube | Asc | Desc | NullsFirst => 1,
+            Group | NullsFirst => 1,
             Where | Unnest | Select | Update | Omit | AggStage | Order | Limit | Offset | Table
-            | Prefix | Suffix | MapValue | Lift => 2,
+            | Prefix | Suffix | MapValue | Lift | Grouping | SortKey => 2,
             Distinct => 1,
             In => 2,
             Join(_) | MarkExists | Rename => 3,

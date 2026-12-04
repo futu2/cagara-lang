@@ -189,9 +189,12 @@ pub(crate) enum Value<'a> {
     /// A `symbol` argument: an affix, a removed column, a value wrapper, or a
     /// count.
     Label(Label),
-    /// `asc expr` / `desc expr`, awaiting the key.
+    /// `sortKey "asc"` / `sortKey "desc"`, awaiting the direction word and then
+    /// the key.
     Direction {
-        ascending: bool,
+        /// `None` until the direction label arrives; the word is data, so this
+        /// is set by the first argument.
+        ascending: Option<bool>,
         /// `nullsFirst (asc …)`, when one wrapped this direction. There is no
         /// "last" flag: the default is last in both directions, so a key that
         /// is not `nullsFirst` says nothing about NULLs.
@@ -220,11 +223,11 @@ pub(crate) enum Value<'a> {
         arg: Option<crate::checked::CheckedExpr>,
         origin: Origin,
     },
-    /// `rollup expr` / `cube expr`, awaiting the key. The shape is in the
-    /// variant rather than a field, so the two cannot be confused with `group`
-    /// by a reader or a match.
+    /// `grouping "rollup" expr` / `grouping "cube" expr`, awaiting the shape
+    /// word and then the key. The shape is data (a label the prelude passes),
+    /// so one primitive covers both grouping sets.
     Grouping {
-        shape: crate::ir::GroupingShape,
+        shape: Option<crate::ir::GroupingShape>,
         arg: Option<crate::checked::CheckedExpr>,
         origin: Origin,
     },

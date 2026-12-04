@@ -143,15 +143,22 @@ offset : expr col ?r int -> query ?r -> query ?r = primitive "__offset"
 --- Drop duplicate rows: `SELECT DISTINCT`.
 distinct : query ?r -> query ?r = primitive "__distinct"
 
---- Sort key, ascending — `asc .name` inside an `order` list.
-asc : expr col ?r ?a -> sortkey ?r = primitive "__asc"
+--- `sortKey "asc" .name`: a sort key with its direction. The direction is a
+--- **label**, not a second primitive, because `asc` and `desc` share one type
+--- rule and differ only in that word.
+sortKey : symbol ?k -> expr col ?r ?a -> sortkey ?r = primitive "__sortKey"
 
-asc : expr col ?r (maybe ?a) -> sortkey ?r = primitive "__asc"
+sortKey : symbol ?k -> expr col ?r (maybe ?a) -> sortkey ?r = primitive "__sortKey"
+
+--- Sort key, ascending — `asc .name` inside an `order` list.
+asc : expr col ?r ?a -> sortkey ?r = e => sortKey "asc" e
+
+asc : expr col ?r (maybe ?a) -> sortkey ?r = e => sortKey "asc" e
 
 --- Sort key, descending — `desc .created_at` inside an `order` list.
-desc : expr col ?r ?a -> sortkey ?r = primitive "__desc"
+desc : expr col ?r ?a -> sortkey ?r = e => sortKey "desc" e
 
-desc : expr col ?r (maybe ?a) -> sortkey ?r = primitive "__desc"
+desc : expr col ?r (maybe ?a) -> sortkey ?r = e => sortKey "desc" e
 
 --- `nullsFirst (asc .m)`: the NULLs sort before the values in this key.
 ---

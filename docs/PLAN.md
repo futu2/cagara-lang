@@ -379,7 +379,8 @@ came before it. Two exclusions, both measured: a `limit`/`offset` cannot fold (S
 `QUALIFY` before `LIMIT`), and the predicate names the window *function*, not the
 output alias, because a later projection can drop the alias.
 
-**Grouping sets.** `rollup e` and `cube e` are primitives beside `group`, and the key
+**Grouping sets.** `rollup e` and `cube e` are equations over one `grouping` primitive
+beside `group` — the shape word is a label — and the key
 they mark is `maybe` in the output row — the type is the whole point, since there is
 no cast that makes a subtotal row's key exist. The shape belongs to the stage:
 `ROLLUP(a, b)` is one clause over every marked key, so a plain `group` beside them

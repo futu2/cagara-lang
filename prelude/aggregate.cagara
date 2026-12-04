@@ -155,6 +155,15 @@ group : expr col ?r ?a -> expr agg ?r ?a = primitive "__group"
 
 group : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a) = primitive "__group"
 
+--- `grouping "rollup" e` / `grouping "cube" e`: the shape word a grouping set
+--- passes to this constructor. It is a label rather than a primitive per shape
+--- because the two share one type rule (`?a` to `maybe ?a`) and differ only in
+--- the word the SQL clause uses; `rollup` and `cube` below are one-line
+--- equations over it.
+grouping : symbol ?k -> expr col ?r ?a -> expr agg ?r (maybe ?a) = primitive "__grouping"
+
+grouping : symbol ?k -> expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a) = primitive "__grouping"
+
 --- `rollup e` — a grouping key that also gets subtotal rows.
 ---
 --- `agg { k = rollup .kind, n = count }` is `GROUP BY ROLLUP(kind)`: the rows of
@@ -172,18 +181,18 @@ group : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a) = primitive "__group"
 --- both, the compiler enumerates the sets instead: one `agg` per set over the same
 --- input, `UNION ALL`ed, with the excluded keys written as NULL. So this is available on
 --- every target rather than a compile error on two of them.
-rollup : expr col ?r ?a -> expr agg ?r (maybe ?a) = primitive "__rollup"
+rollup : expr col ?r ?a -> expr agg ?r (maybe ?a) = e => grouping "rollup" e
 
-rollup : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a) = primitive "__rollup"
+rollup : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a) = e => grouping "rollup" e
 
 --- `cube e` — like `rollup`, but every subset of the marked keys is grouped.
 ---
 --- `cube .a, cube .b` is `CUBE(a, b)`: `(a, b)`, `(a)`, `(b)`, and `()`. Use it
 --- when the subtotals are wanted per key rather than nested; `rollup` is the
 --- cheaper of the two and the usual one.
-cube : expr col ?r ?a -> expr agg ?r (maybe ?a) = primitive "__cube"
+cube : expr col ?r ?a -> expr agg ?r (maybe ?a) = e => grouping "cube" e
 
-cube : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a) = primitive "__cube"
+cube : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a) = e => grouping "cube" e
 
 -- ── window functions (depth 1) ────────────────────────────────────────────
 

@@ -1,6 +1,27 @@
 # Changelog
 
 ## Unreleased
+- **A grouping set and a sort direction are data, not variants.** `rollup e` and
+  `cube e` differed only in the SQL word, and so did `asc e` and `desc e`; each
+  pair shared one type rule. They are now one primitive each, with the word as a
+  **label** the prelude passes:
+
+  ```cagara
+  sortKey : symbol ?k -> expr col ?r ?a -> sortkey ?r = primitive "__sortKey"
+  asc : expr col ?r ?a -> sortkey ?r = e => sortKey "asc" e
+  desc : expr col ?r ?a -> sortkey ?r = e => sortKey "desc" e
+
+  grouping : symbol ?k -> expr col ?r ?a -> expr agg ?r (maybe ?a) = primitive "__grouping"
+  rollup : expr col ?r ?a -> expr agg ?r (maybe ?a) = e => grouping "rollup" e
+  cube : expr col ?r ?a -> expr agg ?r (maybe ?a) = e => grouping "cube" e
+  ```
+
+  Primitives go 36 to 34, and the surface syntax is unchanged: `asc .x`,
+  `order [desc .y]`, `agg { k = rollup .kind }` read and emit exactly as before.
+  A word outside the two is a program error (`"up" is not a sort direction`),
+  not a compiler gap. This is the "variant-as-data" rule the audit states: a
+  variant that only selects a SQL word and shares the type rule is data, so it
+  belongs in a label and an equation.
 - **A template can name its type parameters.** A `sql` body may write a *type
   hole* `$name` beside its value holes `$1`…: `name` is a variable of the
   definition's declared signature, and the template is lowered with the type

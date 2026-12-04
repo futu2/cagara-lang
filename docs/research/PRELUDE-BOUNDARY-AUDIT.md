@@ -19,18 +19,21 @@ the compiler's own tables):
 | | count |
 |---|---|
 | definition sites | 237 |
-| `primitive "…"` definitions | 37 |
-| distinct primitives (`primitive.rs` `PRIMS`) | 36 |
+| `primitive "…"` definitions | 33 |
+| distinct primitives (`primitive.rs` `PRIMS`) | 34 |
 | primitives with a stage contract | 10 |
 | `CAGARA_*` intrinsics in Rust | 45 |
 
 The frame primitives are gone: eight definitions, two type constructors, a
 normalizer module and three value variants became ten record definitions and one
-interpreter at the window boundary.
+interpreter at the window boundary. Two more names followed the same rule: the
+grouping-set shape and the sort direction are labels now (`grouping`,
+`sortKey`), so `rollup`/`cube` and `asc`/`desc` are prelude equations and the
+primitive table lost two variants.
 
 The shape is the point: the SQL vocabulary is already a library. Every definition
 is either a term of the core language or a typed SQL spelling; there is no third
-kind. The remaining Rust is the 36 primitives, the type-level row algebra the
+kind. The remaining Rust is the 34 primitives, the type-level row algebra the
 prelude's signatures use, and the dialect intrinsics.
 
 ## 2. The criterion
@@ -47,7 +50,7 @@ It **must** stay in the core iff one of these holds:
 | **C5** | it is a target- or type-determined SQL spelling | the `CAGARA_*` intrinsics |
 
 Anything outside C1–C5 is a prelude equation waiting to be written. The rest of
-this note applies the criterion to every one of the 36.
+this note applies the criterion to every one of the 34.
 
 ## 3. The 36, classified
 
@@ -73,28 +76,30 @@ Three notes:
   `check::infer::prim_type` reads the variant. A single `join "left"` would need
   the kind at type level, so dependent types or four names. Four names is cheaper.
 * The four set operations have the *same* type rule (equal columns, left operand's
-  order), so they could be one primitive with a kind argument. They are kept as
-  four because their bag semantics differ — `UNION` removes duplicates and
-  `UNION ALL` does not — and the emitted SQL must not conflate them. The tag would
-  be data, not a type, so no rule gets shorter; only the name table does.
+  order), so a label argument could collapse them the way `grouping` and
+  `sortKey` were collapsed (§3.2). It is deferred rather than rejected: the
+  checker's combine recording counts the two query operands and tracks their
+  partial application (`infer.rs`), so a leading label changes that machinery,
+  not just the name table. Their bag semantics also differ (`UNION` removes
+  duplicates, `UNION ALL` does not) and the emitted SQL must not conflate them.
 * `omit`, `rename`, `prefix`, `suffix`, `mapValue` are row algebra, not SQL
   spellings: they compute a row type from a row type. That computation lives in
   the checker's type-level row functions (`check/reduce.rs`), which is why they
   cannot be prelude definitions — see §6.5.
 
-### 3.2 Expression formers and eliminators (C2, C3, C4): 12
+### 3.2 Expression formers and eliminators (C2, C3, C4): 10
 
 | primitive | class | why a term cannot denote it |
 |---|---|---|
 | `in` | C2 | consumes a `list` **value** and splices its elements into a SQL `IN` list. A prelude fold would need list elimination at the term level; the language has no variadic splice. |
 | `lift` | C2/C3 | the only safe `maybe` eliminator: it applies a compile-time function to the *inner* expression and re-wraps. It is `fmap` for `maybe` at the SQL boundary. A surface `fromMaybe` would make nullability unprovable. |
 | `group` | C2 | `expr col → expr agg`; a phase coercion, not a function. |
-| `rollup`, `cube` | C2 | phase coercion plus a nullability change (`maybe a`); the result type is the operation. |
+| `grouping` | C2 | phase coercion plus a nullability change (`maybe a`); the result type is the operation. Its shape word (`"rollup"`/`"cube"`) is data, so one primitive covers both grouping sets. |
 | `filtered` | C3 | takes an **aggregate term** and wraps its input in `CASE`. The prelude cannot see the SQL of its argument. |
 | `distinctAgg` | C3 | same; rewrites the aggregate call to `DISTINCT`. |
 | `over` | C3/C1 | consumes a window spec (data) and an aggregate term, and moves it to the `win` phase. |
 | `arrayAggBy` | C3 | carries an ordered key list *inside* the aggregate call; keys and value are separate arguments with different types. |
-| `asc`, `desc` | C4 | inject a column expression into `sortkey ?r`. The type is existential over the key's value type, which is what lets one list hold `.x : int` and `.name : string`. |
+| `sortKey` | C4 | injects a column expression into `sortkey ?r`. The type is existential over the key's value type, which is what lets one list hold `.x : int` and `.name : string`; the direction word (`"asc"`/`"desc"`) is data, so `asc`/`desc` are equations over it. |
 | `nullsFirst` | C4 | consumes the existential package and flips one bit. |
 | `sortkey`'s `?r` | C4 | the existential itself. |
 
@@ -185,12 +190,13 @@ change a result, a type, or the set of targets that accept the query?
   is the predicate itself. A prelude definition would be `p => where (isTrue p)`,
   which is extensionally the same filter but emits `COALESCE(p, false)`. It would
   trade a duplicated primitive *use* for worse SQL, so it stays.
-* **Set operations 4 → 1.** Same type rule, different bag semantics. A tag
-  argument would move the distinction into data; the SQL still needs the four
-  spellings. No rule gets shorter.
-* **Sort keys 3 → 2.** `asc`/`desc` could be one `sortKey (asc : bool)`, with
-  `nullsFirst` still a modifier. It saves one name and makes direction data. The
-  existential `sortkey ?r` remains either way, so this is cosmetic.
+* **Set operations 4 → 1.** Same type rule, different bag semantics. A label
+  would move the distinction into data — the shape followed `grouping` and
+  `sortKey` — but the checker's combine recording (operand count and partial
+  application) would have to change, so it is a separate decision rather than a
+  name-table edit.
+* **Grouping sets and sort directions are done.** `grouping` and `sortKey` took
+  the shape/direction as labels; `rollup`/`cube` and `asc`/`desc` are equations.
 * **`addYears` = `addMonths (n * 12)`.** The same derivation as `addWeeks` and
   `addQuarters`, which are already prelude equations. Worth a dialect run; until
   then it is a candidate, not a finding.

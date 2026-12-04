@@ -735,8 +735,10 @@ are expression constructors used *inside* stages, not query stages themselves.
 | `intersect q2` | same | left row | deduplicates |
 | `except q2` | same | left row | deduplicates |
 | `inList [..] e` | `list a -> expr ?g ?r a -> expr ?g ?r bool` | `bool` | members homogeneous |
-| `asc e`, `desc e` | `expr ?g ?r a -> sortkey ?r` | sort key | only inside `order`/spec |
+| `asc e`, `desc e` | `expr ?g ?r a -> sortkey ?r` | sort key | only inside `order`/spec; one-line equations over `sortKey` |
+| `sortKey "asc" e` | `symbol ?k -> expr ?g ?r a -> sortkey ?r` | sort key | the direction is a label; `asc`/`desc` pass it |
 | `group e` | `expr ?g ?r a -> expr agg ?r a` | aggregate key | only inside `agg` |
+| `grouping "rollup" e` | `symbol ?k -> expr col ?r a -> expr agg ?r (maybe a)` | group key with subtotals | `rollup`/`cube` are equations over it |
 
 `row (mapValue (expr ?g ?r) ?s)` is a record of expressions, not an expression
 returning a record. The map preserves labels and wraps each value type from `?s`

@@ -300,9 +300,10 @@ belongs in a `select` after the aggregation; `order` keys and window
 partition/order keys are row-phase. The checker's types and the arena apply the
 same rules, so aggregates cannot nest and windows cannot nest.
 
-**Ordering.** `order [asc .x, desc .y]` takes `sortkey r` values; `asc`/`desc`
-are primitives (`Prim::Asc`/`Prim::Desc`), so an operator spelling or an alias
-is resolved by the primitive it denotes. `NULL`s sort last in either direction
+**Ordering.** `order [asc .x, desc .y]` takes `sortkey r` values. The direction
+is a **label**: `sortKey "asc" e` is the one primitive, and `asc`/`desc` are
+one-line equations over it, so an operator spelling or an alias is resolved by
+the equation it denotes. `NULL`s sort last in either direction
 (`cagara-sql/src/lower.rs::lower_order` sets `nulls_first: Some(false)`; window
 order keys spell `ASC NULLS LAST` / `DESC NULLS LAST` in
 `cagara-sql/src/stage.rs`). A constant key sorts nothing and is dropped.

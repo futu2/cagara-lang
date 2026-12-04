@@ -390,14 +390,24 @@ impl<'a> Normalizer<'a, 'a> {
             Value::Template(template) => scalar::apply_template(self, template, arg),
             Value::AggModifier(m) => scalar::apply_agg_modifier(self, m, arg),
             Value::Table { args, origin, .. } => self.apply_table(&args, arg, origin),
+            // `sortKey "asc"`: the direction word is the first argument, and
+            // the key is the second. A word that is not `asc`/`desc` is a
+            // program error, not a compiler gap: the primitive accepts one of
+            // two.
             Value::Direction {
-                ascending,
+                ascending: None,
                 nulls_first,
-                mut args,
+                origin,
+                ..
+            } => direction_label(arg, nulls_first, origin),
+            Value::Direction {
+                ascending: Some(ascending),
+                nulls_first,
+                args,
                 origin: _,
             } => {
                 let key = self.as_expr(arg, self.call_module(), self.call_expr()?)?;
-                args.clear();
+                let _ = args;
                 Ok(Value::SortKey(key, ascending, nulls_first))
             }
             // `nullsFirst key`: a sort key with its NULL placement moved. The
@@ -464,8 +474,15 @@ impl<'a> Normalizer<'a, 'a> {
                     .map(Value::Scalar)
                     .map_err(Control::Program)
             }
+            // `grouping "rollup"`: the shape word is the first argument and the
+            // key is the second.
             Value::Grouping {
-                shape,
+                shape: None,
+                origin,
+                ..
+            } => grouping_shape(arg, origin),
+            Value::Grouping {
+                shape: Some(shape),
                 arg: None,
                 origin,
             } => {
@@ -1719,4 +1736,68 @@ pub(crate) fn rephase(expr: CheckedExpr, phase: crate::ir::Phase) -> CheckedExpr
         return original;
     };
     CheckedExpr::const_at(lit, phase, origin)
+}
+
+/// `sortKey "asc"`: turn the direction label into the direction bit.
+///
+/// A function of its own rather than an arm body so that [`Normalizer::apply`]
+/// keeps a small frame: `apply` is the recursion's hot frame — one per link of
+/// a definition chain — and a label's decoding runs once per sort key, not once
+/// per link.
+fn direction_label<'a>(
+    arg: Value<'a>,
+    nulls_first: bool,
+    origin: Origin,
+) -> Result<Value<'a>, Control> {
+    let Value::Label(label) = arg else {
+        return Err(Control::Program(
+            crate::core::Error::new("`sortKey` takes a direction first: `\"asc\"` or `\"desc\"`")
+                .at(origin),
+        ));
+    };
+    let ascending = match label.text.as_str() {
+        "asc" => true,
+        "desc" => false,
+        other => {
+            return Err(Control::Program(
+                crate::core::Error::new(format!(
+                    "`{other}` is not a sort direction; write `\"asc\"` or `\"desc\"`"
+                ))
+                .at(origin),
+            ))
+        }
+    };
+    Ok(Value::Direction {
+        ascending: Some(ascending),
+        nulls_first,
+        args: Vec::new(),
+        origin,
+    })
+}
+
+/// `grouping "rollup"`: turn the shape label into the grouping-set shape.
+fn grouping_shape<'a>(arg: Value<'a>, origin: Origin) -> Result<Value<'a>, Control> {
+    let Value::Label(label) = arg else {
+        return Err(Control::Program(
+            crate::core::Error::new("`grouping` takes a shape first: `\"rollup\"` or `\"cube\"`")
+                .at(origin),
+        ));
+    };
+    let shape = match label.text.as_str() {
+        "rollup" => crate::ir::GroupingShape::Rollup,
+        "cube" => crate::ir::GroupingShape::Cube,
+        other => {
+            return Err(Control::Program(
+                crate::core::Error::new(format!(
+                    "`{other}` is not a grouping set; write `\"rollup\"` or `\"cube\"`"
+                ))
+                .at(origin),
+            ))
+        }
+    };
+    Ok(Value::Grouping {
+        shape: Some(shape),
+        arg: None,
+        origin,
+    })
 }

@@ -204,25 +204,27 @@ different intrinsic spelling or semantic adjustment.
 ## Why the date and string intrinsics are spelled in Rust
 
 It is tempting to write the prelude's date and string operations as ANSI SQL
-and let `sqlglot-rust` transpile them. The pinned version (0.11.2, the newest
-published) cannot do that, and feeding it dialect-specific SQL text is actively
-unsafe:
+and let `sqlglot-rust` transpile them. The pinned version (**0.11.4**) cannot do
+that, and feeding it dialect-specific SQL text is actively unsafe:
 
 - **The translations are missing.** `DATE_TRUNC('DAY', x)`, `EXTRACT(YEAR FROM
   x)`, `x + 3 * INTERVAL '1' DAY`, `LEFT` / `RIGHT`, and `STRPOS(s, 'a')` all
   pass through unchanged to MySQL and SQLite, which have no `DATE_TRUNC`,
-  `INTERVAL` arithmetic, or `STRPOS`.
+  `INTERVAL` arithmetic, or `STRPOS` (measured on 0.11.4; MySQL does have
+  `EXTRACT`, SQLite does not).
 - **The typed date functions are only partly covered.** sqlglot parses
   `DATE_TRUNC` and `DATE_ADD` into typed nodes and regenerates them; the
-  generator special-cases T-SQL and Oracle only, so MySQL and SQLite still
-  receive `DATE_TRUNC('DAY', x)`.
+  generator special-cases T-SQL, Snowflake, BigQuery, Oracle and the Hive family,
+  so MySQL and SQLite still receive `DATE_TRUNC('DAY', x)`.
 - **Re-parsing corrupts correct SQL.** A `sql` template is parsed by sqlglot
   and then rewritten for the target dialect, so dialect-specific text does not
   survive: `DATE_ADD(x, INTERVAL 3 DAY)` becomes
   `DATEADD(DAY, INTERVAL 3 DAY, x)` for T-SQL and
   `DATE_ADD(x, INTERVAL INTERVAL 3 DAY DAY)` for BigQuery, and
-  `TIMESTAMPADD(DAY, 3, x)` becomes `DATE_ADD(DAY, 3)`. SQLGlot has no raw
-  expression node that would let such text through untouched.
+  `TIMESTAMPADD(DAY, 3, x)` becomes `DATE_ADD(DAY, 3)` on PostgreSQL, MySQL,
+  SQLite, DuckDB and Trino and `DATEADD(DAY, 3, DAY)` on T-SQL and Snowflake —
+  the value argument is dropped. SQLGlot has no raw expression node that would
+  let such text through untouched.
 - **A template can only spell one piece of text.** The prelude's `try*`
   functions call a `CAGARA_*` intrinsic rather than writing
   `sql "TRY_CAST($1 AS BIGINT)"`, because the two targets without `TRY_CAST`
@@ -252,3 +254,19 @@ So the prelude names a `CAGARA_*` function and
 builds the target's expression tree directly, per dialect family. A
 `CAGARA_*` call the backend does not recognize is a compile error rather than
 SQL that the engine would reject.
+
+**These are gaps of the Rust port, not of sqlglot's design.** Python sqlglot
+(30.37.0, measured against this tree) already generates the MySQL and SQLite
+forms for most of the list above — `STR_TO_DATE`/`DATE_FORMAT`, `POSITION` →
+`LOCATE`/`INSTR`/`CHARINDEX`, `CAST AS BIGINT` → `SIGNED`/`INTEGER`, `TRY_CAST`
+lowering, `DATE_ADD` interval forms — and the port's README states parity with
+Python sqlglot as its goal. The `CAGARA_*` table is therefore partly a **backlog
+of upstream fixes**: [`SQLGLOT-UPSTREAM.md`](SQLGLOT-UPSTREAM.md) lists each
+family, what 0.11.4 does, what Python does, and which intrinsic it retires. When
+a fix lands here, the intrinsic is deleted and the prelude writes the ANSI
+construct.
+
+The exceptions that are Cagara's own semantics — exact decimal averages, the
+truncation direction of `int` division, the `date`/`timestamp` distinction in a
+template's name, and which targets may hold a `list` — stay in this crate by
+design and are not proposed upstream.

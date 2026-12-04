@@ -1125,11 +1125,8 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             // list is shorter — measured. That is exactly what `maybe a` promises, so
             // no guard is needed.
             //
-            // DuckDB has `list_extract(xs, i)`, which is 1-based and NULL when the
-            // list is shorter — measured. That is exactly what `maybe a` promises.
-            //
-            // PostgreSQL would need the subscript `xs[i]`, and `sqlglot-rust` 0.11.2 can
-            // now *build* that node (`Expr::ArrayIndex`) but not *parenthesise* it:
+            // PostgreSQL would need the subscript `xs[i]`, and `sqlglot-rust` can
+            // *build* that node (`Expr::ArrayIndex`) but does not *parenthesise* it:
             // `(ARRAY_AGG(id)[2])` is what it generates, and PostgreSQL rejects it with
             // `syntax error at or near "["` — the aggregate has to be wrapped,
             // `(ARRAY_AGG(id))[2]`. Measured on PGlite: the wrapped form is `20`. Since

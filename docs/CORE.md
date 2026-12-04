@@ -241,6 +241,13 @@ Set operations (`ir::SetKind`, `cagara-sql/src/lower.rs::lower_set`):
 | `Intersect` | `INTERSECT` | removed |
 | `Except` | `EXCEPT` | removed |
 
+All four are **one primitive**, `Prim::Set`, and the kind is a **tag** on the
+definition that names it — `union = primitive "__set:union"`. The four share one
+type rule and one arity; only the SQL word differs, so the word is data checked
+against a closed table (`primitive::tags`) rather than a variant. Keeping the tag
+on the body form is what lets the checker record the stage from the definition
+itself, exactly as it does for a tagless primitive.
+
 `Intersect` and `Except` are the standard, duplicate-removing forms: there is no
 `INTERSECT ALL` or `EXCEPT ALL` in the language. Both operands must have the
 same *columns* — the same names with the same types, matched by name, so the

@@ -145,17 +145,25 @@ fn every_prelude_name_lives_in_exactly_one_file() {
 /// The compiler primitives the prelude exposes are exactly the registered ones.
 #[test]
 fn the_primitive_surface_is_exactly_what_is_registered() {
+    // A `primitive "…"` body may carry a **tag** (`__set:union`), so the
+    // comparison is on the primitive each body names, not on its spelling:
+    // `resolve` rejects an unknown base or an unknown tag, and the base is what
+    // the registered table lists once.
     let mut std_primitives = BTreeSet::new();
     for file in FILES {
-        std_primitives.extend(
-            module(file)
-                .defs
+        for def in module(file).defs.iter() {
+            let ExprKind::Primitive(name) = &def.body.kind else {
+                continue;
+            };
+            let (prim, _tag) = cagara_hir::primitive::resolve(name)
+                .unwrap_or_else(|why| panic!("prelude primitive `{name}`: {why}"));
+            let base = PRIMS
                 .iter()
-                .filter_map(|def| match &def.body.kind {
-                    ExprKind::Primitive(name) => Some(name.clone()),
-                    _ => None,
-                }),
-        );
+                .find(|&&(_, p)| p == prim)
+                .map(|&(name, _)| name)
+                .expect("a resolved primitive is registered");
+            std_primitives.insert(base.to_string());
+        }
     }
     let registered = PRIMS.iter().map(|&(name, _)| name.to_string()).collect();
     assert_eq!(

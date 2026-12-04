@@ -1,6 +1,22 @@
 # Changelog
 
 ## Unreleased
+- **The four set operations are one primitive with a checked tag.** `union`,
+  `unionAll`, `intersect` and `except` share one type rule and one arity; only
+  the SQL word differs. The word is now a tag on the definition:
+
+  ```cagara
+  union   : query ?b -> query ?a -> query ?a = primitive "__set:union"
+  unionAll: query ?b -> query ?a -> query ?a = primitive "__set:unionAll"
+  ```
+
+  The tag is validated against a closed table, so `__set:nope`, a missing tag on
+  `__set`, and a tag on a primitive that takes none are all errors at the
+  definition, with the alternatives in the message. Primitives go 34 to 31, the
+  emitted SQL is unchanged, and the checker still records the stage from the
+  definition because the body form is still a primitive application. This is the
+  variant-as-data rule without the arity change a label argument would have
+  forced on the checker's combine recording.
 - **A grouping set and a sort direction are data, not variants.** `rollup e` and
   `cube e` differed only in the SQL word, and so did `asc e` and `desc e`; each
   pair shared one type rule. They are now one primitive each, with the word as a

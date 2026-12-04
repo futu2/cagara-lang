@@ -558,7 +558,7 @@ impl<'w> Checker<'w> {
         let ExprKind::Primitive(name) = &self.defs.get(*d).body.kind else {
             return None;
         };
-        crate::primitive::prim_of(name)
+        crate::primitive::prim_and_tag(name).map(|(prim, _)| prim)
     }
 
     pub(crate) fn check_def(&mut self, i: usize) -> R<Ty> {
@@ -587,7 +587,7 @@ impl<'w> Checker<'w> {
         // and `.right_id` would read `?a`. The contract's type is what the stage
         // answers with; the declaration is still checked against it below.
         if let Some(prim) = self.primitive_under_alias(&def.body) {
-            if prim.has_stage_contract() && matches!(prim, Prim::Join(_) | Prim::Set(_)) {
+            if prim.has_stage_contract() && matches!(prim, Prim::Join(_) | Prim::Set) {
                 let t = ann.ok_or_else(|| {
                     at(def.span)(format!(
                         "`{}` needs a type signature: it is a stage, and its type is what \
@@ -625,8 +625,7 @@ impl<'w> Checker<'w> {
             }
         }
         if let ExprKind::Primitive(name) = &def.body.kind {
-            let prim = crate::primitive::prim_of(name)
-                .ok_or_else(|| at(def.body.span)(format!("unknown primitive `{name}`")))?;
+            let (prim, _) = crate::primitive::resolve(name).map_err(at(def.body.span))?;
             // A primitive's signature is its type: the type annotation is required
             // and describes the primitive's behavior.
             return match ann {
@@ -635,7 +634,7 @@ impl<'w> Checker<'w> {
                     // contracts. In particular, `update` must return the merge
                     // of its input and its field values, not a fresh row.
                     if prim.has_stage_contract() {
-                        if matches!(prim, Prim::Join(_) | Prim::Set(_)) {
+                        if matches!(prim, Prim::Join(_) | Prim::Set) {
                             // A join and a set operation are the two stages whose
                             // result row is a rule the *constraints* compute: the
                             // join's `Cons::JoinOut` also binds the predicate's two
@@ -1641,7 +1640,7 @@ impl<'w> Checker<'w> {
     pub(crate) fn def_stage(&self, i: usize) -> Option<RowStage> {
         match &self.defs.get(i).body.kind {
             ExprKind::Primitive(name) => {
-                crate::primitive::prim_of(name).and_then(RowStage::of_prim)
+                crate::primitive::prim_and_tag(name).and_then(|(prim, _)| RowStage::of_prim(prim))
             }
             _ => None,
         }
@@ -1649,11 +1648,17 @@ impl<'w> Checker<'w> {
 
     pub(crate) fn def_combine(&self, i: usize) -> Option<CombineKind> {
         match &self.defs.get(i).body.kind {
-            ExprKind::Primitive(name) => match crate::primitive::prim_of(name) {
-                Some(crate::primitive::Prim::Join(kind)) => Some(CombineKind::Join(kind)),
-                Some(crate::primitive::Prim::Set(kind)) => Some(CombineKind::Set(kind)),
-                _ => None,
-            },
+            ExprKind::Primitive(name) => {
+                let (prim, tag) = crate::primitive::resolve(name).ok()?;
+                match prim {
+                    crate::primitive::Prim::Join(kind) => Some(CombineKind::Join(kind)),
+                    crate::primitive::Prim::Set => {
+                        let kind = crate::primitive::set_kind(tag?)?;
+                        Some(CombineKind::Set(kind))
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -3604,7 +3609,7 @@ impl<'w> Checker<'w> {
                 self.pending.push((c, sp));
                 fun(query(r), fun(pred, fun(query(l), query(out))))
             }
-            Set(_) => {
+            Set => {
                 // `union b a`: two rows that must agree, and the answer is the
                 // *subject's* row — the last argument, which the pipeline
                 // supplies. `Cons::Set` is where "must agree" is checked, so the

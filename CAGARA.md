@@ -1738,7 +1738,10 @@ prelude, not in user code.
 ### 8.5 Internal forms, and `mapValue`
 
 `primitive "..."` is internal: it names a built-in operation, and it is how the prelude defines its
-own stages. Unknown primitive names are errors at the definition. `merge ?r ?s` and
+own stages. Unknown primitive names are errors at the definition. A primitive whose operation is
+selected by a word carries it as a **tag** after a colon (`primitive "__set:union"`); the tag is
+checked against a closed table, so `__set:nope` and a tag on a primitive that takes none are both
+errors at the definition. `merge ?r ?s` and
 `joinOverlay ?r ?s` are row *type* formers — in `update`'s and the joins' signatures respectively —
 not operations on queries; their collision rules differ (`merge` keeps the right value,
 `joinOverlay` keeps both columns). To combine queries, use a join or a set operation, and note

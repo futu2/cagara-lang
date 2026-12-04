@@ -34,7 +34,14 @@ pub enum Prim {
     /// `over spec agg`: the aggregate as a window function.
     Over,
     /// A set operation: `union`, `unionAll`, `intersect`, `except`.
-    Set(SetKind),
+    ///
+    /// Which one is a **tag** on the definition that names it —
+    /// `primitive "__set:union"` — rather than a variant. The four differ only
+    /// in the SQL word and share one type rule, so the word is data, kept
+    /// where the primitive's name is (and validated against [`TAGS`]). The
+    /// checker still records the stage from the definition, because the
+    /// definition's body is the primitive form either way.
+    Set,
     /// `markExists q on`: the row plus one `exists` column, true where the
     /// predicate finds a match in `q`. `semiJoin`'s filter as a value, so an
     /// existence test can be a column and can be combined with any other
@@ -81,6 +88,13 @@ pub enum Prim {
 /// Keeping it out of scope is what makes the prelude an ordinary module. Its
 /// `where = primitive "__where"` line is a definition like any other, and a
 /// module that never imports the prelude simply has no `where`.
+///
+/// A primitive whose operation is selected by a word takes that word as a
+/// **tag** after a colon (`primitive "__set:union"`), checked against the table
+/// in [`tags`]. The tag is data rather than a variant because the four set
+/// operations share one type rule, and it stays on the definition rather than
+/// becoming an argument so the checker still records the stage from the
+/// definition's own body — the same fact a tagless primitive records.
 pub const PRIMS: &[(&str, Prim)] = &[
     ("__table", Prim::Table),
     ("__where", Prim::Where),
@@ -106,10 +120,7 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__rightJoin", Prim::Join(JoinKind::Right)),
     ("__fullJoin", Prim::Join(JoinKind::Full)),
     ("__markExists", Prim::MarkExists),
-    ("__union", Prim::Set(SetKind::Union)),
-    ("__unionAll", Prim::Set(SetKind::UnionAll)),
-    ("__intersect", Prim::Set(SetKind::Intersect)),
-    ("__except", Prim::Set(SetKind::Except)),
+    ("__set", Prim::Set),
     ("__group", Prim::Group),
     ("__grouping", Prim::Grouping),
     ("__sortKey", Prim::SortKey),
@@ -127,22 +138,98 @@ pub fn prim_of(name: &str) -> Option<Prim> {
     PRIMS.iter().find(|(n, _)| *n == name).map(|(_, p)| *p)
 }
 
+/// The tag words a primitive accepts, in the order diagnostics list them.
+///
+/// A primitive whose operation is selected by a word takes that word as part of
+/// its name (`primitive "__set:union"`), not as a variant. This table is what
+/// makes the word *checked*: a name outside it is a definition error, the same
+/// way an unknown intrinsic is. There is one spelling per word, so the tag is
+/// data the prelude writes, and the primitive table lists the operation once.
+pub fn tags(prim: Prim) -> &'static [&'static str] {
+    match prim {
+        Prim::Set => &["union", "unionAll", "intersect", "except"],
+        _ => &[],
+    }
+}
+
+/// The `(primitive, tag)` a `primitive "…"` body names.
+///
+/// `None` when the base name is not a primitive or the tag is not one of its
+/// words. The error-reporting form is [`resolve`]; this is the lookup.
+pub fn prim_and_tag(name: &str) -> Option<(Prim, Option<&str>)> {
+    match name.split_once(':') {
+        Some((base, tag)) => {
+            let prim = prim_of(base)?;
+            tags(prim).contains(&tag).then_some((prim, Some(tag)))
+        }
+        None => prim_of(name).map(|prim| (prim, None)),
+    }
+}
+
+/// The `(primitive, tag)` a `primitive "…"` body names, or why it names none.
+///
+/// The single validator for the body form. A tag on a primitive that takes none
+/// is as much a mistake as a missing one, so both directions are named here
+/// rather than left to a later lookup returning `None`.
+pub fn resolve(name: &str) -> Result<(Prim, Option<&str>), String> {
+    let Some((base, tag)) = name.split_once(':') else {
+        let Some(prim) = prim_of(name) else {
+            return Err(format!("unknown primitive `{name}`"));
+        };
+        let words = tags(prim);
+        if words.is_empty() {
+            return Ok((prim, None));
+        }
+        return Err(format!(
+            "`{name}` needs its kind: write `primitive \"{name}:{}\"` (one of {})",
+            words[0],
+            words
+                .iter()
+                .map(|word| format!("`{word}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    };
+    let Some(prim) = prim_of(base) else {
+        return Err(format!("unknown primitive `{base}`"));
+    };
+    let words = tags(prim);
+    if words.is_empty() {
+        return Err(format!(
+            "`{base}` takes no kind; write `primitive \"{base}\"`"
+        ));
+    }
+    if !words.contains(&tag) {
+        return Err(format!(
+            "`{base}:{tag}` is not one of its kinds; write {}",
+            words
+                .iter()
+                .map(|word| format!("`{base}:{word}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok((prim, Some(tag)))
+}
+
+/// The set operation a tag names.
+pub fn set_kind(tag: &str) -> Option<SetKind> {
+    match tag {
+        "union" => Some(SetKind::Union),
+        "unionAll" => Some(SetKind::UnionAll),
+        "intersect" => Some(SetKind::Intersect),
+        "except" => Some(SetKind::Except),
+        _ => None,
+    }
+}
+
 impl Prim {
     /// These stages have a compiler-side contract as well as a declaration.
     pub fn has_stage_contract(self) -> bool {
         use Prim::*;
         matches!(
             self,
-            Where
-                | Select
-                | Update
-                | AggStage
-                | Join(_)
-                | Set(_)
-                | Omit
-                | Prefix
-                | Suffix
-                | MapValue
+            Where | Select | Update | AggStage | Join(_) | Set | Omit | Prefix | Suffix | MapValue
         )
     }
 
@@ -157,7 +244,7 @@ impl Prim {
             Join(_) | MarkExists | Rename => 3,
             Filtered | Over | ArrayAggBy => 2,
             DistinctAgg => 1,
-            Set(_) => 2,
+            Set => 2,
         }
     }
 }

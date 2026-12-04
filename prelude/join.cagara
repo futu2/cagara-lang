@@ -189,16 +189,16 @@ _<?>_ : query ?s
 --- single variable would let the result bind to whichever operand unification
 --- reached first, which is exactly how `a & union b` once reported `b`'s column
 --- order while the SQL emitted `a`'s.
-union : query ?b -> query ?a -> query ?a = primitive "__union"
+union : query ?b -> query ?a -> query ?a = primitive "__set:union"
 
 --- Union keeping duplicates: `users &! vips`, SQL `UNION ALL`.
-unionAll : query ?b -> query ?a -> query ?a = primitive "__unionAll"
+unionAll : query ?b -> query ?a -> query ?a = primitive "__set:unionAll"
 
 --- Rows in both queries: `users &^ vips`, SQL `INTERSECT`.
-intersect : query ?b -> query ?a -> query ?a = primitive "__intersect"
+intersect : query ?b -> query ?a -> query ?a = primitive "__set:intersect"
 
 --- The rows of the subject that the argument does not have: `users & except
 --- vips` is `except vips users`, SQL `EXCEPT`, and it means `users EXCEPT vips`
 --- — the subject is the left operand, so the piped form reads in the order it
 --- runs. Not commutative.
-except : query ?b -> query ?a -> query ?a = primitive "__except"
+except : query ?b -> query ?a -> query ?a = primitive "__set:except"

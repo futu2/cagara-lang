@@ -20,7 +20,7 @@ the compiler's own tables):
 |---|---|
 | definition sites | 237 |
 | `primitive "…"` definitions | 33 |
-| distinct primitives (`primitive.rs` `PRIMS`) | 34 |
+| distinct primitives (`primitive.rs` `PRIMS`) | 31 |
 | primitives with a stage contract | 10 |
 | `CAGARA_*` intrinsics in Rust | 45 |
 
@@ -57,12 +57,12 @@ this note applies the criterion to every one of the 34.
 Notation: **core** = no term of the core denotes it; **move** = a prelude equation
 (or ordinary data) denotes it today; **move?** = expressible but at a stated cost.
 
-### 3.1 Relational constructors (C1): 24
+### 3.1 Relational constructors (C1): 21
 
 `table`, `where`, `select`, `update`, `agg`, `order`, `limit`, `offset`,
 `distinct`, `unnest`, `omit`, `rename`, `prefix`, `suffix`, `mapValue`,
-`innerJoin`, `leftJoin`, `rightJoin`, `fullJoin`, `markExists`, `union`,
-`unionAll`, `intersect`, `except`.
+`innerJoin`, `leftJoin`, `rightJoin`, `fullJoin`, `markExists`, `set`
+(`__set:union` and its three siblings).
 
 These build `Rel` nodes. A query is a value only in the core, because only the
 core owns the relational arena (`normalize/arena.rs`); a prelude definition cannot
@@ -75,13 +75,14 @@ Three notes:
   primitive's *identity* rather than an argument — `nullable` in
   `check::infer::prim_type` reads the variant. A single `join "left"` would need
   the kind at type level, so dependent types or four names. Four names is cheaper.
-* The four set operations have the *same* type rule (equal columns, left operand's
-  order), so a label argument could collapse them the way `grouping` and
-  `sortKey` were collapsed (§3.2). It is deferred rather than rejected: the
-  checker's combine recording counts the two query operands and tracks their
-  partial application (`infer.rs`), so a leading label changes that machinery,
-  not just the name table. Their bag semantics also differ (`UNION` removes
-  duplicates, `UNION ALL` does not) and the emitted SQL must not conflate them.
+* The four set operations share one type rule (equal columns, left operand's
+  order) and one arity, so they are **one primitive** now. The kind is a tag on
+  the definition that names it (`primitive "__set:union"`) rather than an
+  argument: a label argument would have changed the checker's combine recording
+  (operand count, partial application), while a tag on the body form keeps the
+  definition a primitive application, so the stage is still recorded from the
+  definition. The tag is checked against a closed table, so the SQL word cannot
+  be misspelt into a different operation.
 * `omit`, `rename`, `prefix`, `suffix`, `mapValue` are row algebra, not SQL
   spellings: they compute a row type from a row type. That computation lives in
   the checker's type-level row functions (`check/reduce.rs`), which is why they
@@ -190,13 +191,10 @@ change a result, a type, or the set of targets that accept the query?
   is the predicate itself. A prelude definition would be `p => where (isTrue p)`,
   which is extensionally the same filter but emits `COALESCE(p, false)`. It would
   trade a duplicated primitive *use* for worse SQL, so it stays.
-* **Set operations 4 → 1.** Same type rule, different bag semantics. A label
-  would move the distinction into data — the shape followed `grouping` and
-  `sortKey` — but the checker's combine recording (operand count and partial
-  application) would have to change, so it is a separate decision rather than a
-  name-table edit.
-* **Grouping sets and sort directions are done.** `grouping` and `sortKey` took
-  the shape/direction as labels; `rollup`/`cube` and `asc`/`desc` are equations.
+* **Grouping sets, sort directions and set operations are done.** `grouping`
+  and `sortKey` took the shape/direction as labels and `rollup`/`cube`,
+  `asc`/`desc` became equations; `__set` took its kind as a checked tag on the
+  definition. The variant-as-data rule held in all three cases.
 * **`addYears` = `addMonths (n * 12)`.** The same derivation as `addWeeks` and
   `addQuarters`, which are already prelude equations. Worth a dialect run; until
   then it is a candidate, not a finding.

@@ -30,7 +30,7 @@ pub(crate) fn primitive<'a>(
     name: &str,
 ) -> Result<Value<'a>, Control> {
     let origin = Origin::new(module, expr.span);
-    let Some(prim) = crate::primitive::prim_of(name) else {
+    let Some((prim, tag)) = crate::primitive::prim_and_tag(name) else {
         return Err(Control::unsupported(
             origin,
             format!("`{name}` is not a known primitive"),
@@ -71,11 +71,21 @@ pub(crate) fn primitive<'a>(
             args: Vec::new(),
             site: ev.definition_site.or_else(|| ev.call_site().copied()),
         })),
-        crate::primitive::Prim::Set(kind) => Ok(Value::Combine(CombineFn::Set {
-            kind,
-            args: Vec::new(),
-            site: ev.definition_site.or_else(|| ev.call_site().copied()),
-        })),
+        crate::primitive::Prim::Set => {
+            let Some(kind) = tag.and_then(crate::primitive::set_kind) else {
+                // The checker rejects a `__set` body without a known tag, so
+                // this is a capability gap rather than a bad program.
+                return Err(Control::unsupported(
+                    origin,
+                    "`__set` has no kind; write `primitive \"__set:union\"` and its siblings",
+                ));
+            };
+            Ok(Value::Combine(CombineFn::Set {
+                kind,
+                args: Vec::new(),
+                site: ev.definition_site.or_else(|| ev.call_site().copied()),
+            }))
+        }
         // `table "s" "t"`: the only leaf. Its two arguments are labels; the
         // columns are the row the checker closed for the call.
         crate::primitive::Prim::Table => Ok(Value::Table {

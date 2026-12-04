@@ -1601,7 +1601,7 @@ over `[NULL, 5]`, `avg .x` is `5`, while `avg (coalesce 0 .x)` is `2.5`.
 A window specification is a record:
 
 ```text
-{ partition = [expr, ...], order = [asc expr, desc expr, ...], frame = frame }
+{ partition = [expr, ...], order = [asc expr, desc expr, ...], frame = <a frame record> }
 ```
 
 All fields are optional; `{}` is valid. `partition`/`order` keys are row-phase: scalar expressions
@@ -1615,13 +1615,17 @@ firstValue lastValue     : winspec ?r -> expr ?g ?r ?a -> expr win ?r (maybe ?a)
 ntile                    : winspec ?r -> expr ?g ?r int -> expr win ?r int
 percentRank cumeDist     : winspec ?r -> expr win ?r float
 
-rows range groups        : bound -> bound -> frame
-unboundedPreceding       : bound
-unboundedFollowing       : bound
-currentRow               : bound
-preceding following      : expr col ?r int -> bound
-wholePartition           : frame
-runningFrame             : frame
+rows range groups        : { at = string, offset = int } -> { at = string, offset = int }
+                           -> { unit = string, start = { at = string, offset = int },
+                                end = { at = string, offset = int } }
+unboundedPreceding       : { at = string, offset = int }
+unboundedFollowing       : { at = string, offset = int }
+currentRow               : { at = string, offset = int }
+preceding following      : int -> { at = string, offset = int }
+wholePartition           : { unit = string, start = { at = string, offset = int },
+                             end = { at = string, offset = int } }
+runningFrame             : { unit = string, start = { at = string, offset = int },
+                             end = { at = string, offset = int } }
 ```
 
 ```cagara
@@ -1639,8 +1643,10 @@ main = orders & select {
 comparison over a monthly partition. They are separate names because a name's definitions must all
 take the same number of parameters, so `lag spec` and `lag spec 2` could not be overloads.
 
-A frame is not a spec: `lag wholePartition .amount` is wrong; write
-`lag {frame = wholePartition} .amount`. A spec is a record, not a list: `rowNumber [asc .id]` is
+A frame is data — an ordinary record, not a built-in type — so it is written with
+ordinary record syntax and its `int` offsets are compile-time values: `preceding
+(1 + 2)` folds, while `preceding .id` is a type error. A frame is not a spec:
+`lag wholePartition .amount` is wrong; write `lag {frame = wholePartition} .amount`. A spec is a record, not a list: `rowNumber [asc .id]` is
 wrong; write `rowNumber {order = [asc .id]}`. The spec comes first: `ntile {order = [asc .id]} 4`,
 not `ntile 4 {order = [asc .id]}`.
 

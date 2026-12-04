@@ -126,7 +126,6 @@ apply (Join|Set c, v)       = accumulate; build the node when saturated
 apply (Direction, v)        = a sort key
 apply (Group, v)            = a grouping key
 apply (Membership, v)       = accumulate; build `in` when saturated
-apply (Fold, v)             = accumulate; build a frame bound or Frame
 apply (Table|Label, v)      = a table leaf, or a symbol argument
 ```
 
@@ -303,10 +302,15 @@ it also says what order it is in, which the checker does not enforce.
 **Windows.** A window function is a `win (expr ?r a)` template applied to a
 window specification record (`{ partition = [..], order = [..], frame = .. }`) and
 then to its expression arguments; the spec is the first argument and is consumed
-by the template application in `normalize/scalar.rs`. Frames are built by
-`rows`/`range`/`groups` — the three frame *units* — together with `preceding`/`following`
-and the fixed bounds, and validated by `checked::frame`. `Frame.unit` carries which unit
-was chosen, because the emitted clause differs: `ROWS` counts rows, `RANGE` counts
+by the template application in `normalize/scalar.rs`. **A frame is data, not a
+constructor**: the prelude's `rows`/`range`/`groups` and the five bounds build
+ordinary records (`{ unit, start, end }` with bounds `{ at, offset }`), the
+checker types that record at the spec's `frame` field, and `normalize/scalar.rs`
+interprets it into `ir::Frame`. The only frame rule the kernel keeps is
+well-formedness (`checked::frame`: `start` is not `UNBOUNDED FOLLOWING`, `end` is
+not `UNBOUNDED PRECEDING`, and `start` is not after `end`), plus the decoder that
+rejects a word that names no unit or bound. `Frame.unit` carries which unit was
+chosen, because the emitted clause differs: `ROWS` counts rows, `RANGE` counts
 distance in the sort key, and `GROUPS` counts peer groups. Two targets cannot take all
 three and the backend refuses rather than emitting SQL they reject — see
 [`SQL-DIALECTS.md`](SQL-DIALECTS.md).

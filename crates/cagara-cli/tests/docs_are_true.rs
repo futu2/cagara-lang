@@ -297,8 +297,6 @@ fn the_catalog_writes_type_variables_the_way_the_language_does() {
         "sortkey",
         "symbol",
         "winspec",
-        "frame",
-        "bound",
         "keyLabel",
         "valueLabel",
         "name",

@@ -1183,7 +1183,7 @@ Frames are built from `rows` and the bounds `unboundedPreceding`,
 frames cover the common cases: `wholePartition` and `runningFrame`.
 
 Note that a frame is **not** a spec. `lag wholePartition .amount` is a type
-error (`expected winspec ?a, found frame`); wrap it:
+error (`expected winspec ?a, found row { unit = string, … }`); wrap it:
 `lag {frame = wholePartition} .amount`.
 
 ### Windows may not go where a value cannot

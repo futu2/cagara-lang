@@ -240,9 +240,9 @@ fn direct_typed_pipeline_uses_production_normalizer() {
 fn direct_plain_select_uses_production_normalizer() {
     let ws = Workspace::from_source(
         "users : query { id = int, name = string } = table \"public\" \"users\"\n\
-         frameRows : bound -> bound -> frame = rows\n\
-         frameStart : bound = preceding 2\n\
-         running : frame = frameRows frameStart currentRow\n\
+         frameRows : { at = string, offset = int } -> { at = string, offset = int } -> { unit = string, start = { at = string, offset = int }, end = { at = string, offset = int } } = rows\n\
+         frameStart : { at = string, offset = int } = preceding 2\n\
+         running : { unit = string, start = { at = string, offset = int }, end = { at = string, offset = int } } = frameRows frameStart currentRow\n\
          q = users & select { id = .id, next = .id + 1, name = upper .name, tag = \"active\", \
              case_name = case { .id > 0 => .name; true => \"unknown\" }, \
              total = over { partition = [], order = [asc .id], frame = running } (sum .id) }\n",
@@ -358,8 +358,8 @@ fn plain_expression_helper_uses_production_normalizer() {
 fn closed_window_projection_helper_uses_production_normalizer() {
     let ws = Workspace::from_source(
         "users : query { id = int } = table \"public\" \"users\"\n\
-         frameRows : bound -> bound -> frame = rows\n\
-         running : frame = frameRows unboundedPreceding currentRow\n\
+         frameRows : { at = string, offset = int } -> { at = string, offset = int } -> { unit = string, start = { at = string, offset = int }, end = { at = string, offset = int } } = rows\n\
+         running : { unit = string, start = { at = string, offset = int }, end = { at = string, offset = int } } = frameRows unboundedPreceding currentRow\n\
          numbered : query { id = int } -> query { id = int, rn = maybe int } = q => \
              q & select { id = .id, rn = over { order = [asc .id], frame = running } (sum .id) }\n\
          q = users & numbered\n",

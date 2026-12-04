@@ -46,7 +46,6 @@
 //!                             saturated
 //! apply (Join/Set c, v)     = accumulate; build the join/set node when
 //!                             saturated
-//! apply (Fold f, v)         = accumulate; build a frame bound, or a Frame
 //! apply (Table/Label, v)    = a table leaf, or a symbol argument
 //! ```
 //!
@@ -72,7 +71,6 @@
 pub(crate) mod arena;
 pub(crate) mod budget;
 mod env;
-mod frame;
 pub(crate) mod route;
 mod scalar;
 mod value;
@@ -242,16 +240,6 @@ pub(crate) enum Value<'a> {
     Lift {
         args: Vec<Value<'a>>,
         origin: Origin,
-    },
-    /// A row frame, consumed by a window specification.
-    Frame(crate::ir::Frame),
-    /// A window frame bound, consumed by a row frame.
-    Bound(crate::ir::Bound),
-    /// A frame accumulator: `rows a b`, `preceding n`, `following n`.
-    Fold {
-        partial: Vec<Value<'static>>,
-        origin: Origin,
-        spec: frame::FoldSpec,
     },
     /// A record or a list: its values in source order, and — for a record — its
     /// field names, because a projection's output row is stated by the checker

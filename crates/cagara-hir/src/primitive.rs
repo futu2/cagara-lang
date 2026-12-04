@@ -61,16 +61,6 @@ pub enum Prim {
     ArrayAggBy,
     /// `rename "to" "from"`: rename one column, leaving the rest.
     Rename,
-    Rows,
-    /// `range start end`: a frame counted in the order key's *values*.
-    Range,
-    /// `groups start end`: a frame counted in peer groups.
-    Groups,
-    UnboundedPreceding,
-    UnboundedFollowing,
-    CurrentRow,
-    Preceding,
-    Following,
 }
 
 /// The `__` vocabulary of `primitive "..."`.
@@ -120,14 +110,6 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__arrayAggBy", Prim::ArrayAggBy),
     ("__rename", Prim::Rename),
     ("__desc", Prim::Desc),
-    ("__rows", Prim::Rows),
-    ("__range", Prim::Range),
-    ("__groups", Prim::Groups),
-    ("__unboundedPreceding", Prim::UnboundedPreceding),
-    ("__unboundedFollowing", Prim::UnboundedFollowing),
-    ("__currentRow", Prim::CurrentRow),
-    ("__preceding", Prim::Preceding),
-    ("__following", Prim::Following),
 ];
 
 /// The primitive `name` stands for, if it names one.
@@ -161,12 +143,9 @@ impl Prim {
     pub fn arity(self) -> usize {
         use Prim::*;
         match self {
-            UnboundedPreceding | UnboundedFollowing | CurrentRow => 0,
-            Group | Rollup | Cube | Asc | Desc | NullsFirst | Preceding | Following => {
-                1
-            }
+            Group | Rollup | Cube | Asc | Desc | NullsFirst => 1,
             Where | Unnest | Select | Update | Omit | AggStage | Order | Limit | Offset | Table
-            | Rows | Range | Groups | Prefix | Suffix | MapValue | Lift => 2,
+            | Prefix | Suffix | MapValue | Lift => 2,
             Distinct => 1,
             In => 2,
             Join(_) | MarkExists | Rename => 3,

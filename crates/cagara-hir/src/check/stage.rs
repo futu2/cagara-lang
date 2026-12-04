@@ -142,9 +142,7 @@ impl RowStage {
             Offset => RowStage::Offset,
             Distinct => RowStage::Distinct,
             Table | In | Lift | Join(_) | Set(_) | MarkExists | Group | Rollup | Cube | Asc
-            | Desc | NullsFirst | ArrayAggBy | Rows | Range | Groups | Filtered
-            | DistinctAgg | Over | UnboundedPreceding | UnboundedFollowing | CurrentRow
-            | Preceding | Following => return None,
+            | Desc | NullsFirst | ArrayAggBy | Filtered | DistinctAgg | Over => return None,
         })
     }
 

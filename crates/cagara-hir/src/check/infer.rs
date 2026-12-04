@@ -32,6 +32,40 @@ fn key_label(p: &Ty) -> Ty {
 /// Two forms can: a literal (the use-site spelling, `prefix "u_"`) and a bare
 /// name (a helper's own parameter, `addPrefix = p => q => q & prefix p`). A
 /// computed string cannot name a column, so it is refused rather than deferred.
+/// The type of a window frame: the record the prelude builds.
+///
+/// `rows start end` is `{ unit = "rows", start = start, end = end }`, and a
+/// bound is `{ at = "preceding", offset = 2 }`. The two `string` fields are
+/// deliberately *words* — the type system cannot make the word space closed —
+/// so `normalize::scalar::frame_value` is the decoder that rejects an unknown
+/// one, and this type is what makes a missing field or a bound where a unit
+/// belongs a type error instead.
+///
+/// This is the whole of the checker's frame rule: the frame itself has no
+/// constructor, no primitive, and no type constructor.
+fn frame_record_type() -> Ty {
+    // `record(..)` wraps a row schema as a *value* type (`row <schema>`), which
+    // is what a record expression has; the winspec's fields are values, so the
+    // frame is `record { unit : string, start : bound, end : bound }`.
+    let bound = || {
+        record(row(
+            vec![
+                ("at".to_string(), con("string")),
+                ("offset".to_string(), con("int")),
+            ],
+            Ty::Empty,
+        ))
+    };
+    record(row(
+        vec![
+            ("unit".to_string(), con("string")),
+            ("start".to_string(), bound()),
+            ("end".to_string(), bound()),
+        ],
+        Ty::Empty,
+    ))
+}
+
 fn is_key_argument(arg: &ast::Expr) -> bool {
     matches!(
         arg.kind,
@@ -3125,7 +3159,11 @@ impl<'w> Checker<'w> {
                     want
                 }
                 rules::winspec::ORDER => list(sortkey(r.clone())),
-                rules::winspec::FRAME => con("frame"),
+                // A frame is data, not a constructor: the prelude builds a
+                // record and `over` reads it. Typing it here is the *only*
+                // frame rule the checker has; the words it accepts are checked
+                // where the record is interpreted (`normalize::scalar`).
+                rules::winspec::FRAME => frame_record_type(),
                 o => {
                     return Err(Fail::from(format!(
                         "unknown window spec field `{o}`; expected {}",

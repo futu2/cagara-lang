@@ -500,8 +500,9 @@ pub fn window_spec(
     Ok(spec)
 }
 
-/// A `ROWS BETWEEN` frame from two bounds, rejecting impossible ones (the
-/// check for `__rows`).
+/// A `ROWS BETWEEN` frame from two bounds, rejecting impossible ones. This is
+/// the kernel's only frame rule: the prelude builds a frame as an ordinary
+/// record, and every frame reaches this function through the window boundary.
 pub fn frame(unit: crate::ir::FrameUnit, start: Bound, end: Bound) -> Result<Frame, Error> {
     if start == Bound::UnboundedFollowing
         || end == Bound::UnboundedPreceding

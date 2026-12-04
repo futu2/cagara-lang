@@ -12,8 +12,8 @@ use cagara_syntax::ast::{Expr, ExprKind, Lit};
 use super::arena::{Kept, Projection, QueryNodeKind, Rewrite};
 use super::scalar;
 use super::{
-    frame, moved, BodyRef, Closure, CombineFn, Control, Env, Label, Normalizer, Site, StageFn,
-    StageSpec, Value,
+    moved, BodyRef, Closure, CombineFn, Control, Env, Label, Normalizer, Site, StageFn, StageSpec,
+    Value,
 };
 use crate::check::NodeRef;
 use crate::check::{Resolved, TypedExpr};
@@ -504,11 +504,6 @@ impl<'a> Normalizer<'a, 'a> {
                     .map(Value::Scalar)
                     .map_err(Control::Program)
             }
-            Value::Fold {
-                partial,
-                origin,
-                spec,
-            } => frame::fold(self, &partial, spec, arg, origin),
             // A name that reached application unbound: the lambda that applied
             // it did not receive its argument. On an accepted program the
             // closure carries it in the environment, so this is a capability
@@ -1418,7 +1413,7 @@ impl<'a> Normalizer<'a, 'a> {
 /// is anything else — a function call, a string, an operator whose arguments are
 /// not both literal — returns `None`, which the caller reports as "expects an
 /// int". Division is checked for zero rather than panicking.
-fn fold_int(sql: &str, args: &[i64]) -> Option<i64> {
+pub(crate) fn fold_int(sql: &str, args: &[i64]) -> Option<i64> {
     // `-(x)` / `-$1`: a negation, which the parser writes as a template too.
     if let Some(rest) = sql.trim().strip_prefix('-') {
         let inner = rest
@@ -1558,8 +1553,6 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
             Value::SortKey(expr.clone(), *ascending, *nulls_first)
         }
         Value::WinSpec(spec) => Value::WinSpec(spec.clone()),
-        Value::Frame(frame) => Value::Frame(*frame),
-        Value::Bound(bound) => Value::Bound(*bound),
         Value::Stage(stage) => Value::Stage(stage.clone()),
         Value::Combine(combine) => Value::Combine(combine.clone()),
         Value::Template(template) => Value::Template(template.clone()),
@@ -1607,15 +1600,6 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
             value: value.clone(),
             origin: *origin,
         },
-        Value::Fold {
-            partial,
-            origin,
-            spec,
-        } => Value::Fold {
-            partial: partial.iter().map(own).collect(),
-            origin: *origin,
-            spec: *spec,
-        },
         Value::Tuple { items, names } => Value::Tuple {
             items: items.iter().map(own).collect(),
             names: names.clone(),
@@ -1648,9 +1632,6 @@ pub(crate) fn value_class(value: &Value<'_>) -> &'static str {
         Value::Grouping { .. } => "a grouping key with subtotals",
         Value::Membership { .. } => "a membership test",
         Value::WinSpec(_) => "a window specification",
-        Value::Frame(_) => "a row frame",
-        Value::Bound(_) => "a frame bound",
-        Value::Fold { .. } => "a frame or offset",
         Value::Tuple { .. } => "a record or list",
     }
 }

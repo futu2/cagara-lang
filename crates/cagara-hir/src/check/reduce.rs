@@ -324,8 +324,6 @@ pub(crate) const CONS: &[(&str, usize)] = &[
     ("win", 0),
     ("winspec", 1),
     ("sortkey", 1),
-    ("frame", 0),
-    ("bound", 0),
     // `keyMap ?m ?r` — the row term for a key mapping. `keymapper ?m` binds a
     // mapper variable of kind KeyMap.
     ("keyMap", 2),

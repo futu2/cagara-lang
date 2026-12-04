@@ -16,8 +16,7 @@ use cagara_syntax::ast::{Expr, ExprKind, Lit};
 
 use super::value::{own, stage_spec, value_class};
 use super::{
-    frame, AggModifierFn, CombineFn, Control, Env, ModifierKind, Normalizer, StageFn, TemplateFn,
-    Value,
+    AggModifierFn, CombineFn, Control, Env, ModifierKind, Normalizer, StageFn, TemplateFn, Value,
 };
 use crate::check::TemplateKind;
 use crate::checked::CheckedExpr;
@@ -43,9 +42,6 @@ pub(crate) fn primitive<'a>(
             args: Vec::new(),
             site: ev.definition_site.or_else(|| ev.call_site().copied()),
         }));
-    }
-    if let Some(value) = frame::primitive_value(prim, origin) {
-        return Ok(value);
     }
     match prim {
         crate::primitive::Prim::Filtered => Ok(Value::AggModifier(AggModifierFn {
@@ -688,15 +684,7 @@ pub(crate) fn window_spec<'a>(
                     }
                 }
             }
-            winspec::FRAME => match value {
-                Value::Frame(built) => frame = Some(*built),
-                other => {
-                    return Err(Control::unsupported(
-                        origin,
-                        format!("`frame` is a row frame, and this is {}", value_class(other)),
-                    ))
-                }
-            },
+            winspec::FRAME => frame = Some(frame_value(value, origin)?),
             // An unknown key is the checker's to reject for the record type it
             // gave the specification; here it is a capability gap rather than a
             // guess about what the field was meant to be.
@@ -711,4 +699,158 @@ pub(crate) fn window_spec<'a>(
     crate::checked::window_spec(partition, order, frame)
         .map(|spec| Value::WinSpec(Box::new(spec)))
         .map_err(Control::Program)
+}
+
+/// Read the `frame` field of a window specification.
+///
+/// A frame is **data**: the prelude's `rows`/`range`/`groups` and the five
+/// bounds build ordinary records, and this is the one place the core reads one
+/// as an [`ir::Frame`]. The shape the record must have is stated by the
+/// checker (`check::infer::winspec` types the field), so what is left here is
+/// the *interpretation*: which unit, which edge of the frame, and how far.
+///
+/// The well-formedness rule is [`crate::checked::frame`], the same function a
+/// window specification runs, so a frame accepted here cannot be impossible
+/// where the checked layer reads it.
+fn frame_value(value: &Value<'_>, origin: Origin) -> Result<crate::ir::Frame, Control> {
+    let (names, items) = match value {
+        Value::Tuple {
+            names: Some(names),
+            items,
+        } => (names, items),
+        _ => return Err(frame_program_error(origin, FRAME_SHAPE)),
+    };
+    let mut unit = None;
+    let mut start = None;
+    let mut end = None;
+    for (name, item) in names.iter().zip(items.iter()) {
+        match name.as_str() {
+            "unit" => unit = Some(frame_unit(item, origin)?),
+            "start" => start = Some(bound_value(item, origin)?),
+            "end" => end = Some(bound_value(item, origin)?),
+            other => {
+                return Err(frame_program_error(
+                    origin,
+                    &format!("`{other}` is not a frame field; {FRAME_SHAPE}"),
+                ))
+            }
+        }
+    }
+    let (Some(unit), Some(start), Some(end)) = (unit, start, end) else {
+        return Err(frame_program_error(origin, FRAME_SHAPE));
+    };
+    crate::checked::frame(unit, start, end).map_err(|error| Control::Program(error.at(origin)))
+}
+
+const FRAME_SHAPE: &str =
+    "a frame is a record `{ unit, start, end }`, such as `rows unboundedPreceding currentRow`";
+
+/// The word a frame's `unit` field names.
+fn frame_unit(value: &Value<'_>, origin: Origin) -> Result<crate::ir::FrameUnit, Control> {
+    match label_text(value) {
+        Some("rows") => Ok(crate::ir::FrameUnit::Rows),
+        Some("range") => Ok(crate::ir::FrameUnit::Range),
+        Some("groups") => Ok(crate::ir::FrameUnit::Groups),
+        other => Err(frame_program_error(
+            origin,
+            &format!(
+                "`{}` is not a frame unit; expected `rows`, `range` or `groups`",
+                other.unwrap_or("this")
+            ),
+        )),
+    }
+}
+
+/// Read one edge of a frame: the record `{ at, offset }` a bound builds.
+fn bound_value(value: &Value<'_>, origin: Origin) -> Result<crate::ir::Bound, Control> {
+    use crate::ir::Bound;
+    let (names, items) = match value {
+        Value::Tuple {
+            names: Some(names),
+            items,
+        } => (names, items),
+        _ => return Err(frame_program_error(origin, BOUND_SHAPE)),
+    };
+    let mut at = None;
+    let mut offset = None;
+    for (name, item) in names.iter().zip(items.iter()) {
+        match name.as_str() {
+            "at" => at = Some(label_text(item).map(str::to_string)),
+            "offset" => offset = Some(frame_offset(item, origin)?),
+            other => {
+                return Err(frame_program_error(
+                    origin,
+                    &format!("`{other}` is not a frame bound field; {BOUND_SHAPE}"),
+                ))
+            }
+        }
+    }
+    let (Some(at), Some(offset)) = (at, offset) else {
+        return Err(frame_program_error(origin, BOUND_SHAPE));
+    };
+    match at.as_deref() {
+        Some("unboundedPreceding") => Ok(Bound::UnboundedPreceding),
+        Some("unboundedFollowing") => Ok(Bound::UnboundedFollowing),
+        Some("currentRow") => Ok(Bound::CurrentRow),
+        Some("preceding") => Ok(Bound::Preceding(offset)),
+        Some("following") => Ok(Bound::Following(offset)),
+        Some(other) => Err(frame_program_error(
+            origin,
+            &format!(
+                "`{other}` is not a frame bound; expected `unboundedPreceding`, \
+                 `unboundedFollowing`, `currentRow`, `preceding n` or `following n`"
+            ),
+        )),
+        None => Err(frame_program_error(origin, BOUND_SHAPE)),
+    }
+}
+
+const BOUND_SHAPE: &str = "a frame bound is a record `{ at, offset }`";
+
+/// A frame offset: an int literal, or a constant expression over int literals
+/// (`preceding (1 + 2)`), which is folded the same way a `limit` count is.
+fn frame_offset(value: &Value<'_>, origin: Origin) -> Result<i64, Control> {
+    match value {
+        Value::Label(label) => label
+            .int
+            .ok_or_else(|| frame_program_error(origin, OFFSET_SHAPE)),
+        Value::Scalar(expr) => {
+            let (_, _, node, _) = expr.clone().into_parts();
+            match node {
+                crate::checked::CheckedExprNode::Lit(crate::ir::Lit::Int(value)) => Ok(value),
+                crate::checked::CheckedExprNode::Template { sql, args } => {
+                    let values = args
+                        .iter()
+                        .map(|a| match a.node() {
+                            crate::checked::CheckedExprNode::Lit(crate::ir::Lit::Int(v)) => {
+                                Some(*v)
+                            }
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<i64>>>();
+                    let Some(values) = values else {
+                        return Err(frame_program_error(origin, OFFSET_SHAPE));
+                    };
+                    super::value::fold_int(&sql, &values)
+                        .ok_or_else(|| frame_program_error(origin, OFFSET_SHAPE))
+                }
+                _ => Err(frame_program_error(origin, OFFSET_SHAPE)),
+            }
+        }
+        _ => Err(frame_program_error(origin, OFFSET_SHAPE)),
+    }
+}
+
+const OFFSET_SHAPE: &str = "a frame offset must be a constant int, such as `preceding 2`";
+
+fn frame_program_error(origin: Origin, message: &str) -> Control {
+    Control::Program(crate::core::Error::new(message.to_string()).at(origin))
+}
+
+/// The text a label-shaped value carries, if it carries one.
+fn label_text<'a>(value: &'a Value<'_>) -> Option<&'a str> {
+    match value {
+        Value::Label(label) => Some(label.text.as_str()),
+        _ => None,
+    }
 }

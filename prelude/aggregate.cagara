@@ -250,18 +250,52 @@ percentRank : winspec ?r -> expr win ?r float = sql "PERCENT_RANK()"
 cumeDist : winspec ?r -> expr win ?r float = sql "CUME_DIST()"
 
 -- ── window frames ─────────────────────────────────────────────────────────
+--
+-- A frame is **data**, not a primitive. The core has no frame constructor, no
+-- `frame` type and no `bound` type: a frame is an ordinary record with a unit
+-- and two bounds, `over` types that record at the window boundary, and the one
+-- frame rule the compiler keeps is that the record describes a possible frame.
+--
+-- The record types are written out in full below because the language has no
+-- type synonyms; that verbosity is the price of keeping two opaque types and
+-- eight constructors out of the kernel.
+
+--- A frame bound: which edge it is, and — for `preceding`/`following` — how far.
+---
+--- The `at` word names the edge; `offset` is read only by the two offset
+--- bounds. `{ at = "unboundedPreceding", offset = 0 }` is the partition's start.
+unboundedPreceding : { at = string, offset = int } = { at = "unboundedPreceding", offset = 0 }
+
+--- Frame bound: the end of the partition, with no limit.
+unboundedFollowing : { at = string, offset = int } = { at = "unboundedFollowing", offset = 0 }
+
+--- Frame bound: the current row.
+currentRow : { at = string, offset = int } = { at = "currentRow", offset = 0 }
+
+--- Frame bound `n` rows before the current row: `rows (preceding 7) currentRow`
+--- is a seven-row trailing window. The offset is a compile-time `int`, so a
+--- column cannot be one.
+preceding : int -> { at = string, offset = int } = n => { at = "preceding", offset = n }
+
+--- Frame bound `n` rows after the current row, for a centred window.
+following : int -> { at = string, offset = int } = n => { at = "following", offset = n }
 
 --- `rows start end`: a frame counted in rows —
 --- `rows unboundedPreceding currentRow` is the running total. The spec's
---- `frame` field is where the two bounds go.
+--- `frame` field is where the unit and the two bounds go.
 ---
---- The three units differ in what an offset *counts*, which is why there are three
---- constructors rather than one: `rows (preceding 1)` is the row before, `range
---- (preceding 1)` is every row whose order key is within 1 of this one, and `groups
---- (preceding 1)` is the previous peer group. `range` needs exactly one order key,
---- and that key has to be something a distance makes sense for — a number or a date,
---- not a string.
-rows : bound -> bound -> frame = primitive "__rows"
+--- The three units differ in what an offset *counts*: `rows (preceding 1)` is the
+--- row before, `range (preceding 1)` is every row whose order key is within 1 of
+--- this one, and `groups (preceding 1)` is the previous peer group. `range` needs
+--- exactly one order key, and that key has to be something a distance makes sense
+--- for — a number or a date, not a string.
+rows : { at = string, offset = int }
+    -> { at = string, offset = int }
+    -> {
+      unit = string,
+      start = { at = string, offset = int },
+      end = { at = string, offset = int }
+    } = start => end => { unit = "rows", start = start, end = end }
 
 --- `range start end`: a frame counted in the order key's *values*. With no order
 --- key, `range` covers the whole partition (every row is a peer of every other).
@@ -269,34 +303,38 @@ rows : bound -> bound -> frame = primitive "__rows"
 --- This is what SQL itself defaults to, which is why a running total over a repeated
 --- order key needs `rows` instead: `range unboundedPreceding currentRow` includes
 --- every peer of the current row, so a tie gives several rows the same running total.
-range : bound -> bound -> frame = primitive "__range"
+range : { at = string, offset = int }
+    -> { at = string, offset = int }
+    -> {
+      unit = string,
+      start = { at = string, offset = int },
+      end = { at = string, offset = int }
+    } = start => end => { unit = "range", start = start, end = end }
 
 --- `groups start end`: a frame counted in peer groups. `groups (preceding 1)
 --- currentRow` is this group and the one before it, whatever their sizes.
 ---
 --- Needs an order key, because "the previous group" is defined by the sort.
-groups : bound -> bound -> frame = primitive "__groups"
-
---- Frame bound: the start of the partition, with no limit.
-unboundedPreceding : bound = primitive "__unboundedPreceding"
-
---- Frame bound: the end of the partition, with no limit.
-unboundedFollowing : bound = primitive "__unboundedFollowing"
-
---- Frame bound: the current row.
-currentRow : bound = primitive "__currentRow"
-
---- Frame bound `n` rows before the current row: `rows (preceding 7) currentRow`
---- is a seven-row trailing window.
-preceding : expr col ?r int -> bound = primitive "__preceding"
-
---- Frame bound `n` rows after the current row, for a centred window.
-following : expr col ?r int -> bound = primitive "__following"
+groups : { at = string, offset = int }
+    -> { at = string, offset = int }
+    -> {
+      unit = string,
+      start = { at = string, offset = int },
+      end = { at = string, offset = int }
+    } = start => end => { unit = "groups", start = start, end = end }
 
 --- The whole partition as a frame. Needed when a window aggregate should cover
 --- the partition rather than accumulate over it.
-wholePartition : frame = rows unboundedPreceding unboundedFollowing
+wholePartition : {
+    unit = string,
+    start = { at = string, offset = int },
+    end = { at = string, offset = int }
+  } = rows unboundedPreceding unboundedFollowing
 
 --- The frame from the partition's start to the current row: the running total,
 --- spelled out because writing it is how a running aggregate is meant.
-runningFrame : frame = rows unboundedPreceding currentRow
+runningFrame : {
+    unit = string,
+    start = { at = string, offset = int },
+    end = { at = string, offset = int }
+  } = rows unboundedPreceding currentRow

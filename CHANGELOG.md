@@ -1,6 +1,29 @@
 # Changelog
 
 ## Unreleased
+- **Frames are data: eight primitives and two types leave the kernel.** A window
+  frame was built by `rows`/`range`/`groups` and five bound primitives, with a
+  `frame` and a `bound` type of its own. It is now an ordinary record that the
+  prelude builds and the core interprets:
+
+  ```cagara
+  bound : { at = string, offset = int }
+  frame : { unit = string, start = bound, end = bound }
+  ```
+
+  `preceding`/`following` take a compile-time `int`, so a column offset is a
+  **type** error at the call site instead of `internal error in main`, and a
+  constant offset such as `preceding (1 + 2)` now folds to `3 PRECEDING`
+  instead of being refused. The kernel keeps one frame rule — the
+  well-formedness check `checked::frame` — and one decoder that rejects a word
+  naming no unit or bound. `frame` and `bound` are no longer type names: a
+  signature that annotated one must write the record type instead, and
+  `docs/CORE.md`, `docs/LEARN.md`, `CAGARA.md` and the prelude reference say so.
+
+  The count the change is for: primitives 44 to 36, type constructors 34 to 32,
+  and `normalize/frame.rs`, the `Fold` accumulator, and three `Value` variants
+  are gone. The move also changes the diagnostic for a malformed frame from a
+  compiler fault to a program error at the window spec.
 - **`just` is a constructor again, not an overloaded coercion.** It had two
   definitions:
 

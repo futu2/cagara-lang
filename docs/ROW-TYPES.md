@@ -60,6 +60,7 @@ not interchangeable with a record whose individual fields are expressions.
 | `removeKey ?k ?r` | Drop the field named `k` from `r`; `k` is a label type (`symbol ?k`) |
 | `mapValue w r` | Apply a value wrapper to every field type in `r` |
 | `merge ?r ?s` | Overlay `s` on `r`; right-hand fields replace same-name fields |
+| `joinOverlay ?r ?s` | The row a join produces: `r`'s columns, then `s`'s that `r` does not have; a colliding `s` name becomes `right_<name>` |
 
 `removeKey` takes its label as a type. A signature names it with `symbol ?k`,
 which the call site binds to the literal: `omit "name"` binds `k` to `"name"`,
@@ -128,10 +129,11 @@ names:
 - **`merge ?r ?s`** keeps the left row's field positions, replaces collisions with
   the right row's types, and appends right-only fields. This is the row rule for
   `update` and for the `merge ?r ?s` term itself.
-- **A join's row** keeps the left row's columns and *renames* a collision to
-  `right_<name>` rather than replacing it, so both values stay readable. It is
+- **`joinOverlay ?r ?s`** keeps the left row's columns and *renames* a collision
+  to `right_<name>` rather than replacing it, so both values stay readable. It is
   `rules::join_columns`, the same function the checker, the row type and the SQL
-  take the join's output from.
+  take the join's output from — and it is what every join's signature says, so
+  the declared row, the computed row and the emitted `AS` are one rule.
 
 These are *type-level* row operations: the checker reduces them during
 inference, and the row they build is what the enclosing stage's own constructors
@@ -139,8 +141,8 @@ read.
 
 `keyMap` and `merge` have no stage spelling at all. `merge ?r ?s` is the row former
 that `update` uses: fields in `?s` replace fields of the same name in `?r`.
-Joins that return both sides use `joinOverlay` instead to retain colliding columns.
-Neither row computation is itself an operation on queries.
+Joins use `joinOverlay`, whose collision rule is the opposite one — it retains both
+columns. Neither row computation is itself an operation on queries.
 
 `mapValue` is the exception: the prelude exposes it as a stage, so
 `q & mapValue "nullable"` and `q & mapValue "list"` are writable and lower

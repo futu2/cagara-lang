@@ -157,9 +157,16 @@ percentOf : expr col ?r float -> expr col ?r float -> expr col ?r float = whole 
 ---
 --- The integer `/` operator keeps its `int` signature for compatibility. Use
 --- `safeDiv` when the divisor can be zero so the checker tracks the `maybe`.
-safeDiv : expr col ?r int -> expr col ?r int -> expr col ?r (maybe int) =
-  sql "CASE WHEN $1 = 0 THEN NULL ELSE CAGARA_IDIV($2, $1) END"
+---
+--- The body is the `ifThenElse` that says exactly that. The divisor appears
+--- twice in the emitted SQL (`b = 0` and `a / b`), which is what a conditional
+--- means; a template spelling it as one `CASE` did not evaluate it any fewer
+--- times.
+safeDiv : expr col ?r int -> expr col ?r int -> expr col ?r (maybe int) = b => a => ifThenElse (
+  b == 0
+) nothing (just (a / b))
 
 --- `safeMod b a`: `a % b`, or NULL when the divisor is zero. See `safeDiv`.
-safeMod : expr col ?r int -> expr col ?r int -> expr col ?r (maybe int) =
-  sql "CASE WHEN $1 = 0 THEN NULL ELSE CAGARA_MOD($2, $1) END"
+safeMod : expr col ?r int -> expr col ?r int -> expr col ?r (maybe int) = b => a => ifThenElse (
+  b == 0
+) nothing (just (a % b))

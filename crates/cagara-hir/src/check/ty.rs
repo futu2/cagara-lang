@@ -534,8 +534,20 @@ pub(crate) fn expr_row_parts(t: &Ty) -> Option<(Ty, Ty, Ty)> {
 /// A constructor like `list`/`expr`/`query` rather than a bare
 /// `Ty::Con("maybe", vec![..])`, because `maybe` is written in six places and
 /// comparing its spelling across them is how a reader checks they agree.
+/// `maybe a`, with `maybe` idempotent: `maybe (maybe a)` is `maybe a`.
+///
+/// The constructor is the one place every wrapper goes through — a signature's
+/// `maybe`, `mapValue (AsNullable)`, a join's null-extended side — so idempotence
+/// stated here is idempotence everywhere. It is a law of the type, not a
+/// simplification applied at one call site: `ScalarType::maybe` and
+/// `ValueMap::apply` already say the same thing, and a third spelling that
+/// recursed (`maybe (maybe string)` out of a left join over a nullable column) is
+/// what this removes.
 pub(crate) fn maybe(a: Ty) -> Ty {
-    Ty::Con("maybe", vec![a])
+    match a {
+        Ty::Con("maybe", _) => a,
+        other => Ty::Con("maybe", vec![other]),
+    }
 }
 
 pub(crate) fn list(a: Ty) -> Ty {
@@ -590,14 +602,14 @@ pub(crate) enum Cons {
     },
     /// Join predicate over `join left right`.
     JoinOn { pred: Ty, left: Ty, right: Ty },
-    /// Output columns of a join: left, then right columns not on the left.
-    /// `nullable`: whether the left / right columns become `maybe`.
+    /// Output columns of a join: left, then the right columns the left does not
+    /// have, with a colliding right name renamed. `nullable`: whether the left /
+    /// right columns become `maybe`.
     JoinOut {
         left: Ty,
         right: Ty,
         out: Ty,
         nullable: (bool, bool),
-        left_only: bool,
     },
     /// Set operations require both inputs to expose the same row.
     /// The two operands of a set operation, in **source** order.
@@ -619,9 +631,6 @@ pub(crate) enum Cons {
     /// A literal of scalar type `lit` used where `target` is expected, once
     /// `target` is known (int widens to float, string to date / timestamp).
     Lit { lit: &'static str, target: Ty },
-    /// `row` (a query's columns) must contain the `req` row, once `row` is
-    /// known (so the query's column order is kept).
-    Within { req: Ty, row: Ty },
     /// `omit "k"`: the row equation `input ~ { k : t | output }`. The unifier
     /// solves this with its own leftover rule — there is no bespoke column
     /// computation here.
@@ -965,13 +974,11 @@ impl Cons {
                 right,
                 out,
                 nullable,
-                left_only,
             } => Cons::JoinOut {
                 left: f(left),
                 right: f(right),
                 out: f(out),
                 nullable: *nullable,
-                left_only: *left_only,
             },
             Cons::Set { left, right } => Cons::Set {
                 left: f(left),
@@ -980,10 +987,6 @@ impl Cons {
             Cons::Lit { lit, target } => Cons::Lit {
                 lit,
                 target: f(target),
-            },
-            Cons::Within { req, row } => Cons::Within {
-                req: f(req),
-                row: f(row),
             },
             Cons::Omit {
                 label,

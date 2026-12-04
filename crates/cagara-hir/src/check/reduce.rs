@@ -97,6 +97,44 @@ pub(crate) fn reduce_merge(left: &Ty, right: &Ty) -> Option<Ty> {
     }
 }
 
+/// Reduce `joinOverlay left right` when both sides are closed.
+///
+/// The row a join produces: the left's columns in place, then the right's that
+/// the left does not have, with a colliding right name renamed. Unlike
+/// [`reduce_merge`], which takes the right's *type* on a collision, this keeps
+/// both columns — the left under its own name, the right under `right_<name>` —
+/// so it is a different function, not a flag on one.
+pub(crate) fn reduce_overlay(left: &Ty, right: &Ty) -> Option<Ty> {
+    // A nested neutral term has to be reduced first, for the same reason
+    // `reduce_merge` does it: `join a (merge b c)` must see through the merge
+    // before deciding whether the sides are known. Every recursive call is on a
+    // strictly smaller term, so this terminates.
+    if let Some(reduced) = reduce_inner(left) {
+        return reduce_overlay(&reduced, right);
+    }
+    if let Some(reduced) = reduce_inner(right) {
+        return reduce_overlay(left, &reduced);
+    }
+    let (lf, lt) = match left {
+        Ty::Empty => (vec![], &Ty::Empty),
+        Ty::Row(fs, t) => (fs.clone(), t.as_ref()),
+        _ => return None,
+    };
+    let (rf, rt) = match right {
+        Ty::Empty => (vec![], &Ty::Empty),
+        Ty::Row(fs, t) => (fs.clone(), t.as_ref()),
+        _ => return None,
+    };
+    // Both tails have to be closed for the collision set to be final.
+    if !matches!(lt, Ty::Empty) || !matches!(rt, Ty::Empty) {
+        return None;
+    }
+    Some(Ty::Row(
+        crate::rules::join_columns(&lf, &rf),
+        Box::new(Ty::Empty),
+    ))
+}
+
 /// Reduce a stuck row operation at the top of `t`, if its operands allow it.
 ///
 /// Only `merge` needs this eager retry: it is the one whose operands are
@@ -157,7 +195,21 @@ pub(crate) fn value_map_of_label(label: &Ty) -> Option<ValueMap> {
 }
 
 /// Apply the missing final argument of an already kind-checked constructor.
+///
+/// `maybe` is idempotent here exactly as it is in [`ValueMap::apply`]:
+/// `maybe (maybe t)` is `maybe t`. The two spellings have to agree — this one is
+/// what unifying a `mapValue` term *backwards* uses, so a second, non-idempotent
+/// rule would let the checker invent a narrower row than the signature states.
+/// A left join over an already-nullable column is where that showed: inverting
+/// `mapValue (AsNullable)` over `maybe string` has to answer `maybe string`, and
+/// answering `string` reported a type mismatch on a program that is well typed.
 pub(crate) fn apply_constructor(head: &'static str, prefix: &[Ty], value: Ty) -> Ty {
+    if head == "maybe" && prefix.is_empty() {
+        return match value {
+            Ty::Con("maybe", _) => value,
+            other => crate::check::ty::maybe(other),
+        };
+    }
     let args = prefix
         .iter()
         .cloned()
@@ -418,8 +470,15 @@ pub(crate) fn reduce_removekey(label: &Ty, row: &Ty) -> Option<Ty> {
             if !fields.iter().any(|(n, _)| n == k) {
                 return None;
             }
-            let kept = fields.iter().filter(|(n, _)| n != k).cloned().collect();
-            Some(Ty::Row(kept, Box::new(Ty::Empty)))
+            let kept: Vec<(String, Ty)> =
+                fields.iter().filter(|(n, _)| n != k).cloned().collect();
+            // A row with no fields *is* the empty row, and the empty row has one
+            // spelling: `Ty::Empty`. Building `Row([], Empty)` instead was a
+            // second spelling of it, and the stage check compared the two for
+            // equality — so `t & omit "c"` over a one-column table panicked in
+            // `row_stage_agrees` with "did not produce its output row from its
+            // input row" for a program that is otherwise well typed.
+            Some(row_or_tail(kept, Ty::Empty))
         }
         _ => None,
     }

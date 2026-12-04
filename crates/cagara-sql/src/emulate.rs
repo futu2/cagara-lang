@@ -126,12 +126,21 @@ fn full_join(left: &Rel, right: &Rel, on: &Expr) -> Rel {
         right: Box::new(right.clone()),
         on: on.clone(),
     };
-    let unmatched = Rel::Join {
-        kind: JoinKind::Anti,
-        left: Box::new(right.clone()),
-        right: Box::new(left.clone()),
-        on: swap_sides(on),
-    };
+    // The unmatched right rows are "right rows with no matching left row" —
+    // an existence test, not a join kind. `MarkExists` is `EXISTS` as a *value*
+    // (the language's `markExists`), so the anti-join is `MarkExists` then a
+    // filter on its own column. The predicate's sides are exchanged because the
+    // test now runs from the right relation, and the `exists` column is dropped
+    // by the projection below like every other field that branch does not name.
+    let unmatched = Rel::Where(
+        Box::new(Rel::MarkExists {
+            input: Box::new(right.clone()),
+            right: Box::new(left.clone()),
+            on: swap_sides(on),
+        }),
+        // `not .exists`, the spelling `antiJoin` itself is defined with.
+        Expr::Tpl("NOT $1".into(), vec![Expr::Col(Side::Single, "exists".into())]),
+    );
     // A name in `lc` comes from the left input, which is absent in this branch;
     // a name that is only in `rc` is the right row's own column. A name in both
     // is the left's — `join_columns` keeps the left one — so it is NULL here too.
@@ -472,17 +481,28 @@ mod tests {
         let Rel::Select(anti, fields) = right.bare() else {
             panic!("the second branch is not a projection: {right:?}");
         };
-        let Rel::Join {
-            kind: JoinKind::Anti,
-            left: anti_left,
+        // The second branch keeps the right rows whose existence test is false:
+        // `MarkExists` then a filter on its own column.
+        let Rel::Where(marked, keeps) = anti.bare() else {
+            panic!("the second branch is not filtered: {anti:?}");
+        };
+        assert_eq!(
+            *keeps,
+            Expr::Tpl(
+                "NOT $1".into(),
+                vec![Expr::Col(Side::Single, "exists".into())]
+            )
+        );
+        let Rel::MarkExists {
+            input: anti_left,
             right: anti_right,
             on,
-        } = anti.bare()
+        } = marked.bare()
         else {
-            panic!("the second branch is not an anti-join: {anti:?}");
+            panic!("the second branch is not an existence test: {marked:?}");
         };
-        // The anti-join's left input is the right relation, and its predicate is
-        // the original with the sides exchanged.
+        // The existence test's outer input is the right relation, and its
+        // predicate is the original with the sides exchanged.
         assert!(matches!(anti_left.bare(), Rel::Table { name, .. } if name == "r"));
         assert!(matches!(anti_right.bare(), Rel::Table { name, .. } if name == "l"));
         assert_eq!(

@@ -168,7 +168,13 @@ nullsFirst : sortkey ?r -> sortkey ?r = primitive "__nullsFirst"
 
 --- `nullsLast (asc .m)`: the default, stated. Useful where a key sits beside a
 --- `nullsFirst` one and the contrast is the point.
-nullsLast : sortkey ?r -> sortkey ?r = primitive "__nullsLast"
+---
+--- It is `id`, and that is the whole definition: NULLs sort last in both
+--- directions, so a key that says nothing about NULLs already means this. Being
+--- the identity rather than a second primitive is what keeps the statement from
+--- drifting from the default it restates — there is no separate `__nullsLast`
+--- for the word to mean something else.
+nullsLast : sortkey ?r -> sortkey ?r = id
 
 --- `unnest xs` — every input row once per element of the list, the element
 --- under `value`: `agg { k = group .id, ids = arrayAgg .id } & unnest .ids`

@@ -461,6 +461,11 @@ pub fn atomic(e: Expr) -> Expr {
         | Expr::Cast { .. }
         | Expr::Extract { .. }
         | Expr::Case { .. }
+        // `EXISTS (SELECT …)` is a primary expression: `NOT $1` of it is
+        // `NOT EXISTS (…)`, and parenthesizing it writes `NOT (EXISTS (…))` —
+        // which is the same query spelled worse, and it is what an anti-join
+        // lowered to once `antiJoin` became `where (not .exists)`.
+        | Expr::Exists { .. }
         | Expr::Nested(_)
         // A list literal is a primary expression: `ARRAY[1, 2]` in a
         // projection needs no parentheses around it.

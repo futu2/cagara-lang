@@ -194,8 +194,10 @@ pub(crate) enum Value<'a> {
     /// `asc expr` / `desc expr`, awaiting the key.
     Direction {
         ascending: bool,
-        /// `nullsFirst`/`nullsLast`, when one wrapped this direction.
-        nulls: Option<crate::ir::NullOrder>,
+        /// `nullsFirst (asc …)`, when one wrapped this direction. There is no
+        /// "last" flag: the default is last in both directions, so a key that
+        /// is not `nullsFirst` says nothing about NULLs.
+        nulls_first: bool,
         args: Vec<Value<'static>>,
         origin: Origin,
     },
@@ -206,21 +208,15 @@ pub(crate) enum Value<'a> {
         args: Vec<Value<'static>>,
         origin: Origin,
     },
-    /// `nullsFirst` / `nullsLast`, awaiting a sort key.
-    NullsOrder {
-        order: crate::ir::NullOrder,
+    /// `nullsFirst`, awaiting a sort key.
+    NullsFirst {
         args: Vec<Value<'static>>,
         origin: Origin,
     },
-    /// A sort key: the expression and its direction.
-    /// `asc e` / `desc e`, with the direction and — when `nullsFirst` wrapped it
-    /// — where the NULLs go. `None` is the language's default, which is last in
+    /// A sort key: the expression, its direction, and whether `nullsFirst`
+    /// wrapped it. Not-null-first is the language's default, which is last in
     /// both directions.
-    SortKey(
-        crate::checked::CheckedExpr,
-        bool,
-        Option<crate::ir::NullOrder>,
-    ),
+    SortKey(crate::checked::CheckedExpr, bool, bool),
     /// `group expr`, awaiting the key.
     Group {
         arg: Option<crate::checked::CheckedExpr>,

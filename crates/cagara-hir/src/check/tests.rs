@@ -2112,7 +2112,7 @@ fn nullable_coalesce_takes_its_result_nullability_from_the_fallback() {
     let t = "t : query { a = maybe int, b = maybe int } = table \"s\" \"t\"\n";
     let src = format!(
         "{t}orZero = coalesce 0\n\
-         q = t & select {{ a = coalesce (just .a) .b, b = .b ?? .a, c = .b ?? .a ?? 0, d = orZero .a, e = .b & orZero }}\n"
+         q = t & select {{ a = coalesce .a .b, b = .b ?? .a, c = .b ?? .a ?? 0, d = orZero .a, e = .b & orZero }}\n"
     );
     assert_eq!(
         ty(&src, "q"),
@@ -3024,6 +3024,18 @@ fn omit_errors() {
     assert!(err("q = users & omit .id\n", "q").contains("needs a literal column name"));
     // The omitted column is gone for later stages too.
     assert!(err("q = users & omit \"age\" & where (.age > 1)\n", "q").contains("no column `age`"));
+    // Removing the last column is refused, not diagnosed as a stage mismatch.
+    //
+    // It used to panic: the reducer built `Row([], Empty)` for the emptied row
+    // while every other spelling of "no fields" is `Ty::Empty`, and the stage
+    // check compared the two spellings for equality. Fixing the spelling alone
+    // left `SELECT  FROM …`, which no target accepts — so the answer is a
+    // diagnostic, the same way `select {}` is refused.
+    let e = err(
+        "t : query { a = int } = table \"s\" \"t\"\nq = t & omit \"a\"\n",
+        "q",
+    );
+    assert!(e.contains("no columns"), "{e}");
 }
 
 #[test]

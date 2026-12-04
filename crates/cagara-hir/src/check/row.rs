@@ -55,6 +55,11 @@ pub(crate) enum Row {
     Remove(Ty, Box<Row>),
     /// Two rows combined; right wins on a collision.
     Merge(Box<Row>, Box<Row>),
+    /// The row a join produces: the left's columns in place, then the right's
+    /// that the left does not have, with a colliding right name renamed
+    /// (`right_<name>`). A different former from [`Row::Merge`], whose collision
+    /// rule is the opposite, which is why it is a variant rather than a flag.
+    Overlay(Box<Row>, Box<Row>),
     /// Every field type wrapped by the witness a label names.
     MapValues(Ty, Box<Row>),
 }
@@ -84,6 +89,10 @@ impl Row {
             Ty::Stuck(crate::check::ty::RowOp::Remove, args) if args.len() == 2 => {
                 Row::Remove(args[0].clone(), Box::new(Row::of_ty(&args[1])))
             }
+            Ty::Stuck(crate::check::ty::RowOp::JoinOverlay, args) if args.len() == 2 => Row::Overlay(
+                Box::new(Row::of_ty(&args[0])),
+                Box::new(Row::of_ty(&args[1])),
+            ),
             other => Row::Tail(other.clone()),
         }
     }
@@ -99,6 +108,7 @@ impl Row {
             Row::MapKeys(km, row) => Ty::MapKey(Box::new(km.clone()), Box::new(row.to_ty())),
             Row::Remove(k, row) => remove_key(k.clone(), row.to_ty()),
             Row::Merge(left, right) => merge_rows(left.to_ty(), right.to_ty()),
+            Row::Overlay(left, right) => join_overlay(left.to_ty(), right.to_ty()),
             Row::MapValues(label, row) => map_value(label.clone(), row.to_ty()),
         }
     }
@@ -279,6 +289,9 @@ fn reduce(env: &impl RowEnv, t: Ty) -> RowOutcome {
                     Some(reduced) => cur = env.resolve(&reduced),
                     None => return RowOutcome::Open(fields, merge_rows(left, right)),
                 }
+            }
+            Row::Overlay(_, _) => {
+                return RowOutcome::Open(fields, cur)
             }
             Row::MapValues(label, inner) => {
                 // The label lives inside a constructor until the use site binds

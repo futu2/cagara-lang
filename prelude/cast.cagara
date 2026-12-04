@@ -8,8 +8,10 @@
 -- implicit conversion between ordinary expressions.
 
 --- Render a value as a string, overloading `int`, `float`, `date`, `timestamp`
---- and `bool`. The bool form is a `CASE` giving `'true'` / `'false'`, because
---- engines disagree about how they print a boolean.
+--- and `bool`. The bool form is the conditional it always was — `ifThenElse x
+--- "true" "false"`, which emits the same `CASE` — because engines disagree about
+--- how they print a boolean, and a template would have been a second spelling of
+--- `ifThenElse` for one type.
 toString : expr ?g ?r int -> expr ?g ?r string = sql "CAGARA_TO_STRING($1)"
 
 toString : expr ?g ?r float -> expr ?g ?r string = sql "CAGARA_TO_STRING($1)"
@@ -20,7 +22,7 @@ toString : expr ?g ?r date -> expr ?g ?r string = sql "CAGARA_TO_STRING($1)"
 
 toString : expr ?g ?r timestamp -> expr ?g ?r string = sql "CAGARA_TO_STRING($1)"
 
-toString : expr ?g ?r bool -> expr ?g ?r string = sql "CASE WHEN $1 THEN 'true' ELSE 'false' END"
+toString : expr ?g ?r bool -> expr ?g ?r string = x => ifThenElse x "true" "false"
 
 -- Casts are named for the type they produce. Overloading picks the one that
 -- fits, so `toInt` applied to a `float` is a narrowing and `toInt` applied to a
@@ -64,10 +66,12 @@ toBool : expr col ?r string -> expr col ?r bool = s =>
 --- `tryBool s`: `toBool` for a column that may hold something else — NULL where
 --- the text names neither.
 ---
---- Two templates, because a string literal cannot span a line and the whole
---- `CASE` is past the width: `tryBoolTrue` recognises the true spellings, and
---- this falls back to it. Composing two `maybe bool` values needs no `ifThenElse`
---- (whose type variable is non-null, so it cannot join a `just` with a `nothing`).
+--- Two halves — `tryBoolTrue` recognises the true spellings and `tryBoolFalse`
+--- the false ones — and `_??_` takes the first that is present. Both halves are
+--- conditionals in the language rather than `CASE` strings, so the spellings they
+--- accept are checked code. Composing two `maybe bool` values needs no
+--- `ifThenElse` (whose type variable is non-null, so it cannot join a `just` with
+--- a `nothing`).
 tryBool : expr col ?r string -> expr col ?r (maybe bool) = s => tryBoolOr (tryBoolTrue s) (
   tryBoolFalse s
 )
@@ -76,12 +80,12 @@ tryBool : expr col ?r string -> expr col ?r (maybe bool) = s => tryBoolOr (tryBo
 tryBoolOr : expr col ?r (maybe bool) -> expr col ?r (maybe bool) -> expr col ?r (maybe bool) = _??_
 
 --- The true half of `tryBool`: `just true`, or NULL.
-tryBoolTrue : expr col ?r string -> expr col ?r (maybe bool) =
-  sql "CASE WHEN LOWER($1) IN ('true','t','yes','y','1') THEN TRUE END"
+tryBoolTrue : expr col ?r string -> expr col ?r (maybe bool) = s =>
+  case { inList ["true", "t", "yes", "y", "1"] (lower s) => just true; true => nothing }
 
 --- The false half of `tryBool`: `just false`, or NULL.
-tryBoolFalse : expr col ?r string -> expr col ?r (maybe bool) =
-  sql "CASE WHEN LOWER($1) IN ('false','f','no','n','0') THEN FALSE END"
+tryBoolFalse : expr col ?r string -> expr col ?r (maybe bool) = s =>
+  case { inList ["false", "f", "no", "n", "0"] (lower s) => just false; true => nothing }
 
 --- `toDecimal precision scale x` gives a value an exact SQL type. Money is the
 --- reason: plain `FLOAT` is binary floating point, so sums of it drift, while

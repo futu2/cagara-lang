@@ -39,92 +39,87 @@ toTimestamp : expr ?g ?r string -> expr ?g ?r timestamp = sql "CAGARA_TO_TIMESTA
 ---
 --- The week, quarter and year shifts below are defined from this one: 7 days,
 --- 3 months, 1 year. So the library needs only `DAY` and `MONTH`.
-addDays : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
-  sql "CAGARA_ADD('DATE', 'DAY', $2, $1)"
+addDays : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_ADD_DATE_DAY($2, $1)"
 
 addDays : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
-  sql "CAGARA_ADD('TIMESTAMP', 'DAY', $2, $1)"
+  sql "CAGARA_ADD_TIMESTAMP_DAY($2, $1)"
 
---- `addWeeks 2 .d`: move by whole weeks, spelled as `addDays` of `n * 7`.
-addWeeks : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
-  sql "CAGARA_ADD('DATE', 'DAY', $2, $1 * 7)"
+--- `addWeeks 2 .d`: move by whole weeks, spelled as `addDays` of `n * 7` — and
+--- now *defined* that way, so the two cannot drift. The emitted SQL is identical
+--- on every target, because the arithmetic is inside the interval's count.
+addWeeks : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date = n => d => addDays (n * 7) d
 
-addWeeks : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
-  sql "CAGARA_ADD('TIMESTAMP', 'DAY', $2, $1 * 7)"
+addWeeks : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp = n => d =>
+  addDays (n * 7) d
 
 --- `addMonths 1 .d`: move by calendar months. The engine decides what the 31st
 --- of a month without a 31st becomes.
 addMonths : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
-  sql "CAGARA_ADD('DATE', 'MONTH', $2, $1)"
+  sql "CAGARA_ADD_DATE_MONTH($2, $1)"
 
 addMonths : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
-  sql "CAGARA_ADD('TIMESTAMP', 'MONTH', $2, $1)"
+  sql "CAGARA_ADD_TIMESTAMP_MONTH($2, $1)"
 
---- `addQuarters 1 .d`: move by quarters, spelled as `addMonths` of `n * 3`.
-addQuarters : expr col ?r int -> expr col ?r date -> expr col ?r date =
-  sql "CAGARA_ADD('DATE', 'MONTH', $2, $1 * 3)"
+--- `addQuarters 1 .d`: move by quarters, spelled as `addMonths` of `n * 3` — and
+--- defined that way, for the same reason as `addWeeks`.
+addQuarters : expr col ?r int -> expr col ?r date -> expr col ?r date = n => d =>
+  addMonths (n * 3) d
 
-addQuarters : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
-  sql "CAGARA_ADD('TIMESTAMP', 'MONTH', $2, $1 * 3)"
+addQuarters : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp = n => d =>
+  addMonths (n * 3) d
 
 --- `addYears 1 .d`: move by calendar years.
-addYears : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date =
-  sql "CAGARA_ADD('DATE', 'YEAR', $2, $1)"
+addYears : expr ?g ?r int -> expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_ADD_DATE_YEAR($2, $1)"
 
 addYears : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
-  sql "CAGARA_ADD('TIMESTAMP', 'YEAR', $2, $1)"
+  sql "CAGARA_ADD_TIMESTAMP_YEAR($2, $1)"
 
 --- `addHours 2 .t`: move a timestamp by whole hours. Timestamps only — a `date`
 --- has no hour to move.
 addHours : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
-  sql "CAGARA_ADD('TIMESTAMP', 'HOUR', $2, $1)"
+  sql "CAGARA_ADD_TIMESTAMP_HOUR($2, $1)"
 
 --- `addMinutes 30 .t`: move a timestamp by whole minutes.
 addMinutes : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
-  sql "CAGARA_ADD('TIMESTAMP', 'MINUTE', $2, $1)"
+  sql "CAGARA_ADD_TIMESTAMP_MINUTE($2, $1)"
 
 --- `addSeconds 30 .t`: move a timestamp by whole seconds.
 addSeconds : expr col ?r int -> expr col ?r timestamp -> expr col ?r timestamp =
-  sql "CAGARA_ADD('TIMESTAMP', 'SECOND', $2, $1)"
+  sql "CAGARA_ADD_TIMESTAMP_SECOND($2, $1)"
 
 -- date_trunc: the start of the period containing the value, same type.
 
 --- `truncYear .d`: the first instant of the containing year, in the input's own
 --- type.
-truncYear : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'YEAR', $1)"
+truncYear : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC_DATE_YEAR($1)"
 
-truncYear : expr ?g ?r timestamp -> expr ?g ?r timestamp =
-  sql "CAGARA_TRUNC('TIMESTAMP', 'YEAR', $1)"
+truncYear : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC_TIMESTAMP_YEAR($1)"
 
 --- `truncQuarter .d`: the first day of the containing quarter.
-truncQuarter : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'QUARTER', $1)"
+truncQuarter : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC_DATE_QUARTER($1)"
 
 truncQuarter : expr col ?r timestamp -> expr col ?r timestamp =
-  sql "CAGARA_TRUNC('TIMESTAMP', 'QUARTER', $1)"
+  sql "CAGARA_TRUNC_TIMESTAMP_QUARTER($1)"
 
 --- `truncMonth .d`: the first day of the containing month — the usual spelling
 --- of a monthly bucket.
-truncMonth : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'MONTH', $1)"
+truncMonth : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC_DATE_MONTH($1)"
 
-truncMonth : expr ?g ?r timestamp -> expr ?g ?r timestamp =
-  sql "CAGARA_TRUNC('TIMESTAMP', 'MONTH', $1)"
+truncMonth : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC_TIMESTAMP_MONTH($1)"
 
 --- `truncWeek .d`: the Monday of the containing week.
-truncWeek : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC('DATE', 'WEEK', $1)"
+truncWeek : expr ?g ?r date -> expr ?g ?r date = sql "CAGARA_TRUNC_DATE_WEEK($1)"
 
-truncWeek : expr ?g ?r timestamp -> expr ?g ?r timestamp =
-  sql "CAGARA_TRUNC('TIMESTAMP', 'WEEK', $1)"
+truncWeek : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC_TIMESTAMP_WEEK($1)"
 
 --- `truncDay .t`: midnight of the containing day, as a timestamp.
-truncDay : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC('TIMESTAMP', 'DAY', $1)"
+truncDay : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC_TIMESTAMP_DAY($1)"
 
 --- `truncHour .t`: the start of the containing hour.
-truncHour : expr ?g ?r timestamp -> expr ?g ?r timestamp =
-  sql "CAGARA_TRUNC('TIMESTAMP', 'HOUR', $1)"
+truncHour : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC_TIMESTAMP_HOUR($1)"
 
 --- `truncMinute .t`: the start of the containing minute.
-truncMinute : expr ?g ?r timestamp -> expr ?g ?r timestamp =
-  sql "CAGARA_TRUNC('TIMESTAMP', 'MINUTE', $1)"
+truncMinute : expr ?g ?r timestamp -> expr ?g ?r timestamp = sql "CAGARA_TRUNC_TIMESTAMP_MINUTE($1)"
 
 -- Fields as integers.
 
@@ -137,50 +132,50 @@ truncMinute : expr ?g ?r timestamp -> expr ?g ?r timestamp =
 --- not: `EXTRACT(MONTH …)` is 1–12, so every January in the table became one row.
 --- The extractors say *which field*, the `trunc*` functions give a bucket, and the
 --- names now say which is which.
-yearOfDate : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'YEAR', $1)"
+yearOfDate : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART_DATE_YEAR($1)"
 
-yearOfDate : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'YEAR', $1)"
+yearOfDate : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART_TIMESTAMP_YEAR($1)"
 
 --- The quarter, 1–4.
-quarter : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'QUARTER', $1)"
+quarter : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART_DATE_QUARTER($1)"
 
-quarter : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'QUARTER', $1)"
+quarter : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART_TIMESTAMP_QUARTER($1)"
 
 --- The month number, 1–12 — a *field*, not a bucket.
 ---
 --- `group (monthOfYear .d)` groups January 2024 with January 2025, because both
 --- are 1. That is what the name now says. For a month bucket use `truncMonth`,
 --- whose result is a date: `group (truncMonth .d)`.
-monthOfYear : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'MONTH', $1)"
+monthOfYear : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART_DATE_MONTH($1)"
 
-monthOfYear : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'MONTH', $1)"
+monthOfYear : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART_TIMESTAMP_MONTH($1)"
 
 --- The day of the month, 1–31 — a field, like `monthOfYear`. For a day bucket
 --- use `truncDay`, whose result is a timestamp.
-dayOfMonth : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'DAY', $1)"
+dayOfMonth : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART_DATE_DAY($1)"
 
-dayOfMonth : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'DAY', $1)"
+dayOfMonth : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART_TIMESTAMP_DAY($1)"
 
 --- The day of the week, 0 for Sunday — the numbering SQL engines use, not
 --- ISO's.
-dayOfWeek : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'DOW', $1)"
+dayOfWeek : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART_DATE_DOW($1)"
 
-dayOfWeek : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'DOW', $1)"
+dayOfWeek : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART_TIMESTAMP_DOW($1)"
 
 --- The day of the year, 1–366.
-dayOfYear : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART('DATE', 'DOY', $1)"
+dayOfYear : expr ?g ?r date -> expr ?g ?r int = sql "CAGARA_PART_DATE_DOY($1)"
 
-dayOfYear : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'DOY', $1)"
+dayOfYear : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART_TIMESTAMP_DOY($1)"
 
 --- The hour, 0–23, of a timestamp.
-hour : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'HOUR', $1)"
+hour : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART_TIMESTAMP_HOUR($1)"
 
 --- The minute, 0–59, of a timestamp.
-minute : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'MINUTE', $1)"
+minute : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART_TIMESTAMP_MINUTE($1)"
 
 --- The second, 0–59, of a timestamp. `CAGARA_PART` already had `SECOND`; the field
 --- was simply not exposed, which made `secondsBetween` unspellable.
-second : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART('TIMESTAMP', 'SECOND', $1)"
+second : expr ?g ?r timestamp -> expr ?g ?r int = sql "CAGARA_PART_TIMESTAMP_SECOND($1)"
 
 --- `daysBetween start end`: whole days from `start` to `end`, negative if `end`
 --- is earlier. Subject last, so `daysBetween .created_at` is a function of the

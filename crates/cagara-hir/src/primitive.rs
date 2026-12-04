@@ -50,9 +50,12 @@ pub enum Prim {
     Desc,
     /// `nullsFirst key`: the NULLs sort first in this key, overriding the
     /// language's default (last, in both directions).
+    ///
+    /// There is no `NullsLast`: the default *is* last in both directions, so
+    /// stating it is the identity on a sort key, and `nullsLast` is defined in
+    /// the prelude as `id` rather than as a second primitive that could drift
+    /// from the default it restates.
     NullsFirst,
-    /// `nullsLast key`: the default, stated.
-    NullsLast,
     /// `arrayAggBy keys e`: an ordered list aggregate, the one aggregate that
     /// carries sort keys inside its call.
     ArrayAggBy,
@@ -104,9 +107,7 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__leftJoin", Prim::Join(JoinKind::Left)),
     ("__rightJoin", Prim::Join(JoinKind::Right)),
     ("__fullJoin", Prim::Join(JoinKind::Full)),
-    ("__semiJoin", Prim::Join(JoinKind::Semi)),
     ("__markExists", Prim::MarkExists),
-    ("__antiJoin", Prim::Join(JoinKind::Anti)),
     ("__union", Prim::Set(SetKind::Union)),
     ("__unionAll", Prim::Set(SetKind::UnionAll)),
     ("__intersect", Prim::Set(SetKind::Intersect)),
@@ -116,7 +117,6 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__cube", Prim::Cube),
     ("__asc", Prim::Asc),
     ("__nullsFirst", Prim::NullsFirst),
-    ("__nullsLast", Prim::NullsLast),
     ("__arrayAggBy", Prim::ArrayAggBy),
     ("__rename", Prim::Rename),
     ("__desc", Prim::Desc),
@@ -162,7 +162,7 @@ impl Prim {
         use Prim::*;
         match self {
             UnboundedPreceding | UnboundedFollowing | CurrentRow => 0,
-            Group | Rollup | Cube | Asc | Desc | NullsFirst | NullsLast | Preceding | Following => {
+            Group | Rollup | Cube | Asc | Desc | NullsFirst | Preceding | Following => {
                 1
             }
             Where | Unnest | Select | Update | Omit | AggStage | Order | Limit | Offset | Table

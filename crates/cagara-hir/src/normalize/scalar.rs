@@ -91,13 +91,13 @@ pub(crate) fn primitive<'a>(
         // resolved to, not the word `asc` in some source file.
         crate::primitive::Prim::Asc => Ok(Value::Direction {
             ascending: true,
-            nulls: None,
+            nulls_first: false,
             args: Vec::new(),
             origin,
         }),
         crate::primitive::Prim::Desc => Ok(Value::Direction {
             ascending: false,
-            nulls: None,
+            nulls_first: false,
             args: Vec::new(),
             origin,
         }),
@@ -106,13 +106,9 @@ pub(crate) fn primitive<'a>(
             args: Vec::new(),
             origin,
         }),
-        crate::primitive::Prim::NullsFirst => Ok(Value::NullsOrder {
-            order: crate::ir::NullOrder::First,
-            args: Vec::new(),
-            origin,
-        }),
-        crate::primitive::Prim::NullsLast => Ok(Value::NullsOrder {
-            order: crate::ir::NullOrder::Last,
+        // `nullsFirst` is the only NULL-placement primitive: `nullsLast` is the
+        // default, stated, so it is the prelude's `id` on a sort key.
+        crate::primitive::Prim::NullsFirst => Ok(Value::NullsFirst {
             args: Vec::new(),
             origin,
         }),

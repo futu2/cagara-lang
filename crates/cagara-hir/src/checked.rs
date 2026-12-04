@@ -24,7 +24,6 @@ use cagara_syntax::ast::Side;
 /// builds.
 pub(crate) fn join_row(kind: JoinKind, left: &RowType, right: &RowType) -> RowType {
     match kind {
-        JoinKind::Semi | JoinKind::Anti => left.clone(),
         JoinKind::Inner => left.merge(right),
         JoinKind::Left => left.merge(&right.map_value_nullable()),
         JoinKind::Right => left.map_value_nullable().merge(right),

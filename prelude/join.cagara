@@ -25,18 +25,18 @@
 --- row, whose columns are `.x` for the left side and `.>x` for the right.
 ---
 --- The output has the left input's columns, then the right input's that the
---- left does not have. A name both sides have keeps the **left** value and drops
---- the right one — that is what `merge ?r ?s` says, and it is what makes a join
---- between two tables that both have an `id` writable without a projection. The
---- compiler warns, because the right column cannot be read afterwards
---- (`.<x`/`.>x` name the inputs only inside the predicate): rename it on the
---- operand (`orders & select { user_id, order_id = .id }`) if you need it.
+--- left does not have. A name both sides have keeps **both**: the left value
+--- under its own name, and the right one renamed `right_<name>`. That is what
+--- `joinOverlay ?r ?s` says — a different row former from `merge`, whose rule is
+--- right-wins and which is what `update` uses. Nothing is dropped, so nothing
+--- has to be renamed on the operand to reach it, and there is no warning to
+--- give.
 innerJoin : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (joinOverlay ?r ?s) =
   primitive "__innerJoin"
 
 --- `join` is `innerJoin` under the name SQL uses: `JOIN` and `INNER JOIN` are the
 --- same operator, so a query written from SQL should not have to spell it out.
-join : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (merge ?r ?s) = innerJoin
+join : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (joinOverlay ?r ?s) = innerJoin
 
 --- Every pair of rows, one from each side — a cross join.
 ---
@@ -45,7 +45,7 @@ join : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (merge ?r ?s)
 --- cartesian product (measured on PostgreSQL, DuckDB, MariaDB, SQLite and Trino,
 --- which agree row for row, and SQLite gives both forms the same query plan). The
 --- generated SQL therefore reads `INNER JOIN … ON TRUE`.
-crossJoin : query ?s -> query ?r -> query (merge ?r ?s) = s => innerJoin s true
+crossJoin : query ?s -> query ?r -> query (joinOverlay ?r ?s) = s => innerJoin s true
 
 --- Left outer join: every left row survives, and the right side's columns
 --- become `maybe` — they are NULL for the unmatched rows.
@@ -75,11 +75,33 @@ fullJoin : query ?s
 --- Semi join: the left rows that have a match on the right, with the left row
 --- unchanged. `EXISTS` rather than a join, so a right row can never duplicate a
 --- left one.
-semiJoin : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query ?r = primitive "__semiJoin"
+---
+--- It is **not** a primitive, and that is the point of its definition here: a
+--- semi-join is an existence test that keeps the left row, which is exactly
+--- `markExists` (the `EXISTS` as a value, below) followed by a filter on that
+--- value and a drop of the column. Three ordinary stages, one equation.
+---
+--- The result row is written `removeKey "exists" (merge ?r { exists = bool })`
+--- rather than `?r`, and that is not a formality: `markExists` *does* append an
+--- `exists` column, so a signature promising `?r` would be a promise the body
+--- cannot keep until the column is removed again. Naming the removal is what lets
+--- the checker prove the output — on a closed input it reduces to `query ?r`
+--- (`users & semiJoin orders on : query { id = int, name = string }`), and on an
+--- open one it stays the term it is.
+semiJoin : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (removeKey "exists" (merge ?r { exists = bool })) = s => p => q =>
+  q & markExists s p & where .exists & omit "exists"
 
 --- Anti join: the left rows that have *no* match on the right — `semiJoin`
---- negated, and the idiomatic "rows without children".
-antiJoin : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query ?r = primitive "__antiJoin"
+--- negated, and the idiomatic "rows without children". The only difference from
+--- `semiJoin` is which way the existence column is read.
+antiJoin : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (removeKey "exists" (merge ?r { exists = bool })) = s => p => q =>
+  q & markExists s p & where (not .exists) & omit "exists"
 
 --- `markExists q on` — the row plus an `exists` column: does this row have a
 --- match in `q`?
@@ -123,25 +145,25 @@ markExists : query ?s
 -- did not.
 
 --- `orders ? on` — `innerJoin orders on`, awaiting the piped query.
-_?_ : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (merge ?r ?s) = innerJoin
+_?_ : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (joinOverlay ?r ?s) = innerJoin
 
 --- `orders <? on` — `leftJoin orders on`: every left row survives.
 _<?_ : query ?s
     -> expr col (join ?r ?s) bool
     -> query ?r
-    -> query (merge ?r (mapValue (AsNullable) ?s)) = leftJoin
+    -> query (joinOverlay ?r (mapValue (AsNullable) ?s)) = leftJoin
 
 --- `orders ?> on` — `rightJoin orders on`: every right row survives.
 _?>_ : query ?s
     -> expr col (join ?r ?s) bool
     -> query ?r
-    -> query (merge (mapValue (AsNullable) ?r) ?s) = rightJoin
+    -> query (joinOverlay (mapValue (AsNullable) ?r) ?s) = rightJoin
 
 --- `orders <?> on` — `fullJoin orders on`: both sides survive.
 _<?>_ : query ?s
     -> expr col (join ?r ?s) bool
     -> query ?r
-    -> query (merge (mapValue (AsNullable) ?r) (mapValue (AsNullable) ?s)) = fullJoin
+    -> query (joinOverlay (mapValue (AsNullable) ?r) (mapValue (AsNullable) ?s)) = fullJoin
 
 -- Join operators, between `&` and every expression operator:
 -- `users & teachers ? .<user_name == .>teacher_name`. The `<` / `>` mark the
@@ -159,16 +181,24 @@ _<?>_ : query ?s
 --- Union, deduplicated: `users & union vips`, or `union vips users`. Both
 --- queries must have the same row; the columns and their order come from the
 --- subject — the last argument, which is the query the pipeline supplies.
-union : query ?r -> query ?r -> query ?r = primitive "__union"
+---
+--- The two rows are spelled `?b` and `?a` rather than one `?r` because the
+--- *answer* is the subject's row and nothing else. Written `?r -> ?r -> ?r` the
+--- signature says the two operands and the result are one type, which is true only
+--- after the checker's `Cons::Set` has required the operands to match — and a
+--- single variable would let the result bind to whichever operand unification
+--- reached first, which is exactly how `a & union b` once reported `b`'s column
+--- order while the SQL emitted `a`'s.
+union : query ?b -> query ?a -> query ?a = primitive "__union"
 
 --- Union keeping duplicates: `users &! vips`, SQL `UNION ALL`.
-unionAll : query ?r -> query ?r -> query ?r = primitive "__unionAll"
+unionAll : query ?b -> query ?a -> query ?a = primitive "__unionAll"
 
 --- Rows in both queries: `users &^ vips`, SQL `INTERSECT`.
-intersect : query ?r -> query ?r -> query ?r = primitive "__intersect"
+intersect : query ?b -> query ?a -> query ?a = primitive "__intersect"
 
 --- The rows of the subject that the argument does not have: `users & except
 --- vips` is `except vips users`, SQL `EXCEPT`, and it means `users EXCEPT vips`
 --- — the subject is the left operand, so the piped form reads in the order it
 --- runs. Not commutative.
-except : query ?r -> query ?r -> query ?r = primitive "__except"
+except : query ?b -> query ?a -> query ?a = primitive "__except"

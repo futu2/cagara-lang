@@ -722,15 +722,15 @@ are expression constructors used *inside* stages, not query stages themselves.
 | `omit "c"` | `symbol ?k -> query ?r -> query (removeKey ?k ?r)` | input without `c` | key is a literal |
 | `prefix "p"` | `symbol ?k -> query ?r -> query (keyMap ... r)` | every name prefixed | key is a literal |
 | `suffix "s"` | `symbol ?k -> query ?r -> query (keyMap ... r)` | every name suffixed | key is a literal |
-| `innerJoin q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (merge ?r ?s)` | left row, then the right's other columns | predicate uses `.<`/`.>`; a shared name on the right becomes `right_<name>` |
+| `innerJoin q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (joinOverlay ?r ?s)` | left row, then the right's columns the left does not have | predicate uses `.<`/`.>`; a shared name keeps both, the right one renamed `right_<name>` |
 | `leftJoin q p` | same, result right side nullable | same | right columns `maybe` |
 | `rightJoin q p` | same, result left side nullable | same | left columns `maybe` |
 | `fullJoin q p` | same, both sides nullable | same | both sides `maybe` |
-| `crossJoin q` | `query ?s -> query ?r -> query (merge ?r ?s)` | left row, then the right's | every pair, one from each side |
-| `semiJoin q p` | `query ?s -> expr (join r s) bool -> query ?r -> query ?r` | left only | rows with a match, no new columns |
+| `crossJoin q` | `query ?s -> query ?r -> query (joinOverlay ?r ?s)` | left row, then the right's | every pair, one from each side |
+| `semiJoin q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (removeKey "exists" (merge ?r { exists = bool }))` | left only | rows with a match, no new columns; a prelude equation (`markExists`, `where`, `omit`), not a primitive |
 | `antiJoin q p` | same | left only | rows without a match |
 | `markExists q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (upd ?r "exists" bool)` | the left row plus `exists = bool` | the column *replaces* one of that name |
-| `union q2` | `query ?r -> query ?r -> query ?r` | left row | deduplicates |
+| `union q2` | `query ?b -> query ?a -> query ?a` | the subject's row | deduplicates; the two rows are separate variables, and `Cons::Set` requires the operands to match |
 | `unionAll q2` | same | left row | keeps duplicates |
 | `intersect q2` | same | left row | deduplicates |
 | `except q2` | same | left row | deduplicates |
@@ -1712,9 +1712,15 @@ prelude, not in user code.
 ### 8.5 Internal forms, and `mapValue`
 
 `primitive "..."` is internal: it names a built-in operation, and it is how the prelude defines its
-own stages. Unknown primitive names are errors at the definition. `merge ?r ?s` is a row
-*type* former in `update`'s signature, not an operation on queries. To combine queries, use a
-join or a set operation. `-- no prelude` on the first line disables the prelude and requires
+own stages. Unknown primitive names are errors at the definition. `merge ?r ?s` and
+`joinOverlay ?r ?s` are row *type* formers — in `update`'s and the joins' signatures respectively —
+not operations on queries; their collision rules differ (`merge` keeps the right value,
+`joinOverlay` keeps both columns). To combine queries, use a join or a set operation, and note
+that `semiJoin`/`antiJoin` are ordinary definitions: `markExists` (the `EXISTS` as a value),
+`where`, `omit`. A stage with a *contract* — the ten whose result row is a rule the checker
+computes (`where`, `select`, `update`, `agg`, the joins, the set operations, `omit`, `prefix`,
+`suffix`, `mapValue`) — also has a compiler-side type; every other primitive's declared
+signature is the whole story. `-- no prelude` on the first line disables the prelude and requires
 redefining `table` with `primitive "__table"`; do not use it unless the task asks.
 
 `mapValue` is a real stage (`q & mapValue "nullable"`, `"list"`, `"id"`), but it is not the way to

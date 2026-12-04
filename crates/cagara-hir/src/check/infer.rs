@@ -499,6 +499,34 @@ impl<'w> Checker<'w> {
         ))
     }
 
+    /// The primitive a definition's body *is*, when the body is a bare
+    /// reference to one: `join = innerJoin` and the operator shorthands.
+    ///
+    /// Such a definition is the stage under another name, so it has to answer
+    /// with the stage's own type — the one whose row constraint (`Cons::JoinOut`)
+    /// computes the result from the inputs *at each use*. Giving it the
+    /// annotation instead would be giving it a closed row term, and a closed term
+    /// cannot bind the join's two sides; a later `.column` would then read a row
+    /// nothing had finished computing.
+    fn primitive_under_alias(&self, body: &ast::Expr) -> Option<crate::primitive::Prim> {
+        let ExprKind::Name(n) = &body.kind else {
+            return None;
+        };
+        let Binding::Def(m, d) = self.env.scope.get(n)? else {
+            return None;
+        };
+        // Only a definition in the module being checked: `defs` reads this
+        // module's tree, and a name from another module is answered by that
+        // module's own check.
+        if *m != self.module {
+            return None;
+        }
+        let ExprKind::Primitive(name) = &self.defs.get(*d).body.kind else {
+            return None;
+        };
+        crate::primitive::prim_of(name)
+    }
+
     pub(crate) fn check_def(&mut self, i: usize) -> R<Ty> {
         let def = self.defs.get(i);
         let ann = match &def.ty {
@@ -518,6 +546,50 @@ impl<'w> Checker<'w> {
                 ))),
             };
         }
+        // An alias of a join or a set operation is that stage: `join =
+        // innerJoin`, `_?_ = innerJoin`, `_<?_ = leftJoin`. Taking the declared
+        // row term here would close the join's row, and a closed term cannot bind
+        // the stage's two inputs — so the row would stay a variable at every use
+        // and `.right_id` would read `?a`. The contract's type is what the stage
+        // answers with; the declaration is still checked against it below.
+        if let Some(prim) = self.primitive_under_alias(&def.body) {
+            if prim.has_stage_contract() && matches!(prim, Prim::Join(_) | Prim::Set(_)) {
+                let t = ann.ok_or_else(|| {
+                    at(def.span)(format!(
+                        "`{}` needs a type signature: it is a stage, and its type is what \
+                         says which row it answers with",
+                        def.name
+                    ))
+                })?;
+                // The declaration is validated against a **throwaway** instance
+                // and rolled back, then the stage's own type is rebuilt. Unifying
+                // the declaration with the instance that survives would bind the
+                // output row to the declaration's term in the *signature's*
+                // variables; at a use site the `JoinOut` constraint would then be
+                // talking about a row nothing had closed, and `.column` read from
+                // it would answer `?a`.
+                let (trail, nvars) = (self.trail.len(), self.vars.len());
+                let saved = (self.pending.clone(), self.row_stages.clone());
+                let check = self.prim_type(prim, def.body.span);
+                self.span = def.body.span;
+                let verdict = self.coerce(&check, &t).map_err(|msg| {
+                    msg.prefixed(&format!("`{}` does not match its signature: ", def.name))
+                });
+                while self.trail.len() > trail {
+                    let (v, old) = self.trail.pop().expect("trail entry");
+                    if (v as usize) < nvars {
+                        self.vars[v as usize] = old;
+                    }
+                }
+                self.vars.truncate(nvars);
+                self.pending = saved.0;
+                self.row_stages = saved.1;
+                verdict.map_err(at(def.body.span))?;
+                let internal = self.prim_type(prim, def.body.span);
+                self.span = def.body.span;
+                return Ok(internal);
+            }
+        }
         if let ExprKind::Primitive(name) = &def.body.kind {
             let prim = crate::primitive::prim_of(name)
                 .ok_or_else(|| at(def.body.span)(format!("unknown primitive `{name}`")))?;
@@ -529,17 +601,58 @@ impl<'w> Checker<'w> {
                     // contracts. In particular, `update` must return the merge
                     // of its input and its field values, not a fresh row.
                     if prim.has_stage_contract() {
-                        let internal = self.prim_type(prim, def.body.span);
-                        // These primitives' *internal* type is their real signature,
-                        // and it says something the surface annotation cannot: a join
-                        // merges two rows, and a set operation answers with its left
-                        // operand's row. `query ?r -> query ?r -> query ?r` is true of a
-                        // set operation and loses which `r` the answer is — so the
-                        // internal rule wins here rather than being reconciled with the
-                        // declaration.
                         if matches!(prim, Prim::Join(_) | Prim::Set(_)) {
+                            // A join and a set operation are the two stages whose
+                            // result row is a rule the *constraints* compute: the
+                            // join's `Cons::JoinOut` also binds the predicate's two
+                            // sides, and the set's `Cons::Set` requires both operands
+                            // to expose one row while the answer is the left one.
+                            // Neither can be replaced by the declared term without
+                            // disconnecting those constraints, so the declaration is
+                            // **checked** against a throwaway instance and rolled
+                            // back, and the definition keeps the contract's type.
+                            //
+                            // Checking it is what makes the signature mean
+                            // something: `join`/`crossJoin` used to promise `merge ?r
+                            // ?s` while the SQL renamed colliding names, and nothing
+                            // compared the two.
+                            let (trail, nvars) = (self.trail.len(), self.vars.len());
+                            let saved = (self.pending.clone(), self.row_stages.clone());
+                            let check = self.prim_type(prim, def.body.span);
+                            self.span = def.body.span;
+                            let verdict = self.coerce(&check, &t).map_err(|msg| {
+                                msg.prefixed(&format!(
+                                    "`{}` does not match its signature: ",
+                                    def.name
+                                ))
+                            });
+                            while self.trail.len() > trail {
+                                let (v, old) = self.trail.pop().expect("trail entry");
+                                if (v as usize) < nvars {
+                                    self.vars[v as usize] = old;
+                                }
+                            }
+                            self.vars.truncate(nvars);
+                            self.pending = saved.0;
+                            self.row_stages = saved.1;
+                            verdict.map_err(at(def.body.span))?;
+                            // The contract's type, not the declaration: the two
+                            // agree (checked above), and the contract's carries the
+                            // `JoinOut` constraint that computes the output row
+                            // from the *inputs at each use*. A declaration is a
+                            // closed term in the signature's variables, so a use
+                            // that reads a column out of the result would see a row
+                            // the constraint never finished computing.
+                            let internal = self.prim_type(prim, def.body.span);
+                            self.span = def.body.span;
                             return Ok(internal);
                         }
+                        // Every other contract primitive's declared type *is* its
+                        // rule (`update` returns the merge of its input and its
+                        // fields, `omit` the input minus one label, and so on), so
+                        // the annotation is compared with the rule and is also what
+                        // the definition answers with.
+                        let internal = self.prim_type(prim, def.body.span);
                         self.span = def.body.span;
                         self.coerce(&internal, &t)
                             .map_err(|msg| {
@@ -2192,6 +2305,12 @@ impl<'w> Checker<'w> {
                     if let Some(msg) = self.negative_argument(arg) {
                         return Err(at(arg.span)(msg));
                     }
+                    // `just` lifts a *present* value, so its argument is the
+                    // value being made nullable — not an already-nullable one.
+                    // The generic non-null message suggests `x ?? default`, which
+                    // is the opposite direction (it removes nullability), so this
+                    // one is named where the callee and the argument are both
+                    // still in hand.
                     let checked = self.check(env, arg, &p)?;
                     // A `sortkey` result is what says this argument is a *key*:
                     // `asc` and `desc` are the only producers, and they take an
@@ -3341,41 +3460,15 @@ impl<'w> Checker<'w> {
 
     pub(crate) fn prim_type(&mut self, p: Prim, sp: Span) -> Ty {
         use Prim::*;
-        let (s, i) = (con("string"), con("int"));
         match p {
-            Table => fun(s.clone(), fun(s, query(self.fresh_row()))),
-            Unnest => {
-                // `expr ?g ?r (list a) -> query ?r -> query (merge ?r { value = a })`:
-                // the element joins the input row under `value`.
-                let (r, a) = (self.fresh_row(), self.fresh());
-                let xs = expr(con("col"), r.clone(), list(a.clone()));
-                let extra = row(vec![("value".to_string(), a)], Ty::Empty);
-                fun(xs, fun(query(r.clone()), query(merge_rows(r, extra))))
-            }
-            Lift => {
-                // `(expr g r a -> expr g r b) -> expr g r (maybe a) -> expr g r (maybe b)`
-                //
-                // The phase is a **variable**, not `col`: `lift` is how a
-                // nullable column is worked on, and in an `agg` stage the column
-                // is an aggregate's argument. Fixing `col` here made
-                // `lift toFloat (sum .x)` — which the reports use to read a sum
-                // as a float — an "aggregates cannot nest" error, while the
-                // signature written above it said `?g` and promised otherwise.
-                let (a, b, r) = (self.fresh(), self.fresh(), self.fresh_row());
-                // The phase variable must have kind `Phase`, not `Type`: it is
-                // unified against the phase of whatever is lifted, which in an
-                // `agg` stage is `agg`. A `Kind::Type` variable refuses that
-                // unification and the error surfaces as "aggregates cannot
-                // nest" at the wrong argument.
-                let g = Ty::Var(self.fresh_with(false, true, Kind::Phase));
-                let x = expr(g.clone(), r.clone(), maybe(a.clone()));
-                let f = fun(
-                    expr(g.clone(), r.clone(), a),
-                    expr(g.clone(), r.clone(), b.clone()),
-                );
-                let out = expr(g, r, maybe(b));
-                fun(f, fun(x, out))
-            }
+            // Only a stage with a *contract* reaches this function: `check_def`
+            // calls it for a `has_stage_contract` primitive, and for a definition
+            // that is an alias of one. Every other primitive's declared type is the
+            // whole story, so there is no second rule here that could drift from
+            // the prelude's signature — which is what the deleted arms were: a
+            // copy of the signature that nothing checked and nothing read.
+            // A new contract stage adds its arm here and its name to
+            // `has_stage_contract`.
             Where => {
                 let (pred, r) = (self.fresh(), self.fresh_row());
                 self.pending.push((
@@ -3443,90 +3536,12 @@ impl<'w> Checker<'w> {
                 ));
                 fun(Ty::Con("valueLabel", vec![w]), fun(query(r), query(out)))
             }
-            // `Prefix`/`Suffix` are not projections, so their signatures come
-            // from the prelude's annotations rather than from here: a
-            // `__prefix`/`__suffix` use without one is rejected before this
-            // point. They fall to the same catch-all as the other
-            // non-projection primitives.
-            Order => {
-                let (req, r) = (self.fresh(), self.fresh_row());
-                self.pending.push((
-                    Cons::Within {
-                        req: req.clone(),
-                        row: r.clone(),
-                    },
-                    sp,
-                ));
-                fun(list(sortkey(req)), fun(query(r.clone()), query(r)))
-            }
-            Limit | Offset => {
-                let r = self.fresh_row();
-                fun(i, fun(query(r.clone()), query(r)))
-            }
-            Distinct => {
-                let r = self.fresh_row();
-                fun(query(r.clone()), query(r))
-            }
-            In => {
-                let (r, a) = (self.fresh_row(), self.fresh());
-                fun(
-                    list(a.clone()),
-                    fun(
-                        expr(con("col"), r.clone(), a),
-                        expr(con("col"), r, con("bool")),
-                    ),
-                )
-            }
-            // `markExists q on`: the same predicate as `semiJoin`, but the answer
-            // is a *value* rather than a filter. The row it reads is the ambient
-            // one — that is what `Cons::JoinOn` says, exactly as for a join — so
-            // the result is a plain bool expression and composes with `&&`, `||`
-            // and a projection field.
-            MarkExists => {
-                let (l, r, pred, out) = (
-                    self.fresh_row(),
-                    self.fresh_row(),
-                    self.fresh(),
-                    self.fresh_row(),
-                );
-                self.pending.push((
-                    Cons::JoinOn {
-                        pred: pred.clone(),
-                        left: l.clone(),
-                        right: r.clone(),
-                    },
-                    sp,
-                ));
-                // The output row is `merge ?l { exists = bool }`; `Cons::JoinOut` is
-                // the rule that computes a merge, reused rather than re-derived so
-                // the two cannot disagree.
-                let exists = self.fresh_row();
-                let _ = self.unify(
-                    &exists,
-                    &Ty::Row(
-                        vec![("exists".to_string(), con("bool"))],
-                        Box::new(Ty::Empty),
-                    ),
-                );
-                self.pending.push((
-                    Cons::JoinOut {
-                        left: l.clone(),
-                        right: exists,
-                        out: out.clone(),
-                        nullable: (false, false),
-                        left_only: false,
-                    },
-                    sp,
-                ));
-                fun(query(r), fun(pred, fun(query(l), query(out))))
-            }
             Join(kind) => {
                 let nullable = match kind {
                     JoinKind::Inner => (false, false),
                     JoinKind::Left => (false, true),
                     JoinKind::Right => (true, false),
                     JoinKind::Full => (true, true),
-                    JoinKind::Semi | JoinKind::Anti => (false, false),
                 };
                 let (l, r, pred, out) = (
                     self.fresh_row(),
@@ -3547,142 +3562,33 @@ impl<'w> Checker<'w> {
                     right: r.clone(),
                     out: out.clone(),
                     nullable,
-                    left_only: matches!(kind, JoinKind::Semi | JoinKind::Anti),
                 };
                 self.pending.push((c, sp));
                 fun(query(r), fun(pred, fun(query(l), query(out))))
             }
-            Filtered | DistinctAgg | Over => {
-                // `filtered p a`, `distinctAgg a`, `over spec a`: the aggregate
-                // keeps its own result type, so the signature says what it
-                // says and the arena rewrites the SQL. `expr agg expr ?g ?r a` is the
-                // type of an aggregate whose argument is one row expression —
-                // every aggregate here is one.
-                let (r, a) = (self.fresh_row(), self.fresh());
-                // One representation for an aggregate expression: the phase is
-                // `expr`'s first slot, never an outer head. `conv` already builds
-                // it that way for a signature written `expr agg expr ?g ?r ?a`, so
-                // building `Ty::Con("agg", [..])` here made one thing two types
-                // depending on whether a user or this function wrote it, and
-                // every reader downstream had to handle both.
-                //
-                // `con("agg")` — zero arguments — is a different thing and stays:
-                // that is the *phase value* itself, the first slot of an `expr`,
-                // not an expression wrapped in an aggregate.
-                let agg = expr(con("agg"), r.clone(), a.clone());
-                match p {
-                    Filtered => fun(expr(con("col"), r, con("bool")), fun(agg.clone(), agg)),
-                    DistinctAgg => fun(agg.clone(), agg),
-                    Over => {
-                        let w = self.fresh();
-                        fun(
-                            Ty::Con("winspec", vec![w.clone()]),
-                            fun(agg, expr(con("win"), w, a)),
-                        )
-                    }
-                    _ => unreachable!("dispatched on the three aggregate modifiers"),
-                }
-            }
             Set(_) => {
-                // `left` and `right` are the operands in **source** order, which is
-                // what the arena and the emitted SQL also mean by left and right.
-                // `&` is reverse application, so the piped operand — the one written
-                // first — is the *last* parameter: `a & union b` is `union b a`.
-                //
-                // Naming these by parameter order is how a set operation's output row
-                // came to be bound to the wrong operand, so that `a & union b` had
-                // `b`'s column order in its type and `a`'s in its SQL. The lowering
-                // was right the whole time (`normalize::value` takes `args.get(1)` as
-                // the left operand, for the same reason); only the type rule
-                // disagreed, and a disagreement between the two is the shape that
-                // produces a plausible answer to the wrong question.
-                // The answer *is* the piped operand's row — the same variable, not one
-                // unified with it. Two fresh variables unified with each other bind in
-                // whichever direction `unify` happens to take, which is how the output
-                // row ended up following the argument instead.
-                let (piped, argument) = (self.fresh(), self.fresh());
+                // `union b a`: two rows that must agree, and the answer is the
+                // *subject's* row — the last argument, which the pipeline
+                // supplies. `Cons::Set` is where "must agree" is checked, so the
+                // result is one of the two variables rather than a third unified
+                // with both: unifying two fresh variables is ambiguous in
+                // direction, and the ambiguity is how `a & union b` reported `b`'s
+                // column order while the SQL emitted `a`'s.
+                let (arg, subject) = (self.fresh_row(), self.fresh_row());
                 self.pending.push((
                     Cons::Set {
-                        left: piped.clone(),
-                        right: argument.clone(),
+                        left: arg.clone(),
+                        right: subject.clone(),
                     },
                     sp,
                 ));
-                fun(query(argument), fun(query(piped.clone()), query(piped)))
+                fun(query(arg), fun(query(subject.clone()), query(subject)))
             }
-            Group => {
-                let (r, a) = (self.fresh(), self.fresh());
-                fun(
-                    expr(con("col"), r.clone(), a.clone()),
-                    expr(con("agg"), r, a),
-                )
-            }
-            // `rollup e` / `cube e`: a grouping key whose column can be NULL,
-            // because the subtotal rows it adds leave it out. The type says so —
-            // `maybe a` out of `a` — which is what keeps the row honest: a
-            // caller cannot read the key as `a` and silently get a NULL. The
-            // same two arms for both, because the shape of the grouping is not in
-            // the type: it is a property of the stage, and the lowerer reads it
-            // off these markers.
-            Rollup | Cube => {
-                let (r, a) = (self.fresh(), self.fresh());
-                fun(
-                    expr(con("col"), r.clone(), a.clone()),
-                    expr(con("agg"), r, maybe(a)),
-                )
-            }
-            Asc | Desc => {
-                // `asc .x`: a row-phase expression becomes a sort key. Taking
-                // an `expr` rather than a `sortkey` rejects `asc (desc .x)`.
-                let (r, a) = (self.fresh(), self.fresh());
-                fun(expr(con("col"), r.clone(), a), sortkey(r))
-            }
-            // `nullsFirst (asc .x)`: a sort key, with the NULLs moved. Taking a
-            // `sortkey` rather than an `expr` is what makes the direction
-            // mandatory — `nullsFirst .x` has no meaning, because where NULLs go
-            // depends on the direction the default already chose.
-            NullsFirst | NullsLast => {
-                let r = self.fresh();
-                fun(sortkey(r.clone()), sortkey(r))
-            }
-            // `arrayAggBy [asc .ts] .id`: a key list, then the value. The result
-            // is `list a` in `agg` phase, like `arrayAgg` — the difference is the
-            // order the keys give, which is the whole point.
-            // `rename "to" "from" q`:
-            //   `symbol ?to -> symbol ?from -> query ?r -> query (keyMap (renameSym ?to ?from) ?r)`
-            //
-            // The row rule is a `KeyMap`, so the output row is a type-level term
-            // the signature names — the same shape `prefix`/`suffix` use, and the
-            // reason `rename` is a stage the *checker* understands rather than a
-            // macro only the normalizer could expand.
-            Rename => {
-                let (to, from, r) = (self.fresh(), self.fresh(), self.fresh_row());
-                let mapper = Ty::Con("labelRename", vec![from.clone(), to.clone()]);
-                let out = Ty::MapKey(Box::new(mapper), Box::new(r.clone()));
-                fun(
-                    Ty::Con("keyLabel", vec![to]),
-                    fun(Ty::Con("keyLabel", vec![from]), fun(query(r), query(out))),
-                )
-            }
-            ArrayAggBy => {
-                let (r, a) = (self.fresh(), self.fresh());
-                fun(
-                    list(sortkey(r.clone())),
-                    fun(
-                        expr(con("col"), r.clone(), a.clone()),
-                        expr(con("agg"), r, list(a)),
-                    ),
-                )
-            }
-            Rows | Range | Groups => fun(con("bound"), fun(con("bound"), con("frame"))),
-            UnboundedPreceding | UnboundedFollowing | CurrentRow => con("bound"),
-            Preceding | Following => fun(i, con("bound")),
-            // `prefix "s"` / `suffix "s"` rename every column. The rule is
-            // carried by the *type*: the result row is the term
-            // `keyMap (prependSym k) r`, over the signature's own label and row,
-            // and the row reducer materializes it once the input row is known.
-            // There is no separate obligation because the operation is already
-            // stated exactly once, in the signature this definition owns.
+            // `Prefix`/`Suffix` are not projections, so their signatures come
+            // from the prelude's annotations rather than from here: a
+            // `__prefix`/`__suffix` use without one is rejected before this
+            // point. They fall to the same catch-all as the other
+            // non-projection primitives.
             Prefix | Suffix => {
                 let (k, r) = (self.fresh(), self.fresh_row());
                 let label = Ty::Con(
@@ -3701,6 +3607,15 @@ impl<'w> Checker<'w> {
                     ),
                 )
             }
+            // Only a stage with a *contract* reaches this function — the checker
+            // calls it from `check_def` for `has_stage_contract` primitives and for
+            // definitions that alias one. Every other primitive's declared type is
+            // the whole story, so there is no second rule here to keep in step
+            // with the prelude's signature. A new contract stage adds its arm
+            // above and its name to `has_stage_contract`.
+            other => unreachable!(
+                "`{other:?}` has no stage contract, so it has no compiler-side type"
+            ),
         }
     }
 
@@ -3781,7 +3696,6 @@ impl<'w> Checker<'w> {
             Cons::Set { .. } => self.step_set(c, sp),
             Cons::Lit { .. } => self.step_lit(c, sp),
             Cons::Ascribe { .. } => self.step_ascribe(c, sp),
-            Cons::Within { .. } => self.step_within(c, sp),
             Cons::Omit { .. } => self.step_omit(c, sp),
             Cons::MapValue { .. } => self.step_map_value(c, sp),
             Cons::JoinOut { .. } => self.step_join_out(c, sp),
@@ -4314,16 +4228,6 @@ impl<'w> Checker<'w> {
         self.unify(&subject, want).map(|_| true)
     }
 
-    fn step_within(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {
-        let Cons::Within { req, row } = c else {
-            unreachable!("dispatched on Cons::Within")
-        };
-        if self.row_open(row) {
-            return Ok(false);
-        }
-        self.unify(row, req).map(|_| true)
-    }
-
     /// `omit "k"` *is* this equation, and the equation is the stage's own:
     /// `output` is `removeKey ?k input`, so it reduces exactly when the column
     /// is there. The rule belongs to `omit`'s definition and is instantiated
@@ -4344,7 +4248,21 @@ impl<'w> Checker<'w> {
         match reduce_row(self, output) {
             RowOutcome::Failed { error, .. } => Err(error.message()),
             RowOutcome::Open(..) => Ok(false),
-            RowOutcome::Closed(_) => Ok(true),
+            RowOutcome::Closed(fs) => {
+                // A row with no columns is a relation SQL cannot write: there is
+                // no zero-column `SELECT`. `omit` is the one stage that can reach
+                // it (`select` refuses an empty record for the same reason), and
+                // the answer is a diagnostic here rather than invalid SQL later.
+                if fs.is_empty() {
+                    return Err(Fail::kinded(
+                        crate::workspace::DiagKind::TypeMismatch,
+                        "`omit` would leave the query with no columns, and SQL has no \
+                         zero-column `SELECT`; drop the last column by projecting a \
+                         different row instead of removing it",
+                    ));
+                }
+                Ok(true)
+            }
         }
     }
 
@@ -4378,7 +4296,6 @@ impl<'w> Checker<'w> {
             right,
             out,
             nullable,
-            left_only,
         } = c
         else {
             unreachable!("dispatched on Cons::JoinOut")
@@ -4403,10 +4320,6 @@ impl<'w> Checker<'w> {
         {
             return Ok(false);
         }
-        if *left_only {
-            self.unify(&row(lf, Ty::Empty), out)?;
-            return Ok(true);
-        }
         // A name both inputs have is renamed, not dropped: the merged row keeps
         // the left value under its own name and the right one under
         // `right_<name>` (`rules::join_columns`). Nothing is lost and nothing is
@@ -4421,23 +4334,29 @@ impl<'w> Checker<'w> {
         let lf: Vec<_> = lf.into_iter().map(|c| wrap(self, nullable.0, c)).collect();
         let rf: Vec<_> = rf.into_iter().map(|c| wrap(self, nullable.1, c)).collect();
         let actual = row(rules::join_columns(&lf, &rf), Ty::Empty);
-        // An annotated join wrapper exposes `merge ?r ?s` in its result
-        // type. Bind those row operands from the actual inputs before
-        // comparing the computed output, so fields discovered by the
-        // predicate (`.<id`) cannot leave the public merge open.
-        // The operands are read out of the neutral term: a merge the reducer
-        // has not applied is `Stuck(Merge, [l, r])`, and those are exactly the
-        // rows to bind back to the concrete inputs.
-        let merge_parts = |t: &Ty| -> Option<(Ty, Ty)> {
+        // An annotated join exposes a row former in its result type: the prelude
+        // writes `joinOverlay ?r ?s` (a join renames colliding names) and an
+        // alias of an older `merge` wrapper still says `merge ?r ?s`. Bind those
+        // row operands from the actual inputs before comparing the computed
+        // output, so fields discovered by the predicate (`.<id`) cannot leave the
+        // public term open. The operands are read out of the neutral term,
+        // because that is what an unreduced former is.
+        let merge_parts = |t: &Ty| -> Option<(crate::check::ty::RowOp, Ty, Ty)> {
             match t {
-                Ty::Stuck(crate::check::ty::RowOp::Merge, args) if args.len() == 2 => {
-                    Some((args[0].clone(), args[1].clone()))
+                Ty::Stuck(op @ (crate::check::ty::RowOp::Merge | crate::check::ty::RowOp::JoinOverlay), args)
+                    if args.len() == 2 =>
+                {
+                    Some((*op, args[0].clone(), args[1].clone()))
                 }
                 _ => None,
             }
         };
         let public_merge = merge_parts(&self.resolve(out)).is_some();
-        if let Some((al, ar)) = merge_parts(&self.resolve(out)) {
+        // The public row former's operands are the two inputs: bind them before
+        // the output is computed, so a predicate that discovered `.x` cannot
+        // leave the public term open. Which former it is decides the collision
+        // rule below; both `merge` and `joinOverlay` need their sides concrete.
+        if let Some((_, al, ar)) = merge_parts(&self.resolve(out)) {
             let bind_input = |this: &mut Self, input: &Ty, schema: &Ty| {
                 match this.resolve(schema) {
                     // Outer-join signatures wrap the missing side in
@@ -4453,19 +4372,25 @@ impl<'w> Checker<'w> {
             bind_input(self, right, &ar)?;
         }
         if public_merge {
-            // Reduce the public row former after its operands have
-            // been tied to the concrete inputs. This keeps later
-            // projections from seeing an open `merge` term. The
-            // public type is right-biased; the SQL join retains
-            // its established left-column collision behavior.
-            let Some((al, ar)) = merge_parts(&self.resolve(out)) else {
-                unreachable!("join output changed while resolving its merge");
+            // Reduce the public row former after its operands have been tied to
+            // the concrete inputs, so later projections do not see an open term.
+            // Which former it is decides the collision rule: `merge` keeps the
+            // right value, `joinOverlay` keeps both columns and renames the
+            // right one. Reading the operator is what makes the join's row and
+            // its SQL agree — the previous version always applied `merge`'s rule,
+            // which is how `join` could promise one row and emit another.
+            let Some((op, al, ar)) = merge_parts(&self.resolve(out)) else {
+                unreachable!("join output changed while resolving its row former");
             };
             let (alf, alt) = self.flatten(&al);
             let (arf, art) = self.flatten(&ar);
             let al = row_or_tail(alf, alt);
             let ar = row_or_tail(arf, art);
-            if let Some(public_row) = reduce_merge(&al, &ar) {
+            let public_row = match op {
+                crate::check::ty::RowOp::Merge => reduce_merge(&al, &ar),
+                _ => reduce_overlay(&al, &ar),
+            };
+            if let Some(public_row) = public_row {
                 self.unify(&public_row, out)?;
             }
         } else {

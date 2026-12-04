@@ -1139,44 +1139,6 @@ impl Lowerer {
         right: &Rel,
         on: &IrExpr,
     ) -> Result<Stage, String> {
-        if matches!(kind, JoinKind::Semi | JoinKind::Anti) {
-            // A semi/anti join is an existence predicate: it keeps
-            // the left relation's cardinality and columns while the
-            // right relation only decides whether a matching row
-            // exists.
-            let left_stage = self.rel(left)?;
-            let right_stage = self.rel_beside(right)?;
-            // Both sides are inlined where they can be. A semi/anti join keeps
-            // the left relation's cardinality and columns, so a filter on the
-            // left is a filter on the subject and belongs in the outer `WHERE`;
-            // the right side only decides whether a matching row exists, which
-            // is what a filter there already means. Neither side is ever
-            // null-extended, so there is nothing a derived table protects — and
-            // wrapping a plain table produced `FROM (SELECT id, name FROM users)
-            // AS t1` for a join that needs no subquery at all.
-            let left = self.join_input(left_stage, true, false);
-            let right = self.join_input(right_stage, true, false);
-            let predicate = lower_expr(on, &|side, n| match side {
-                Side::Left => item(&left.items, n),
-                Side::Right => item(&right.items, n),
-                Side::Single => Err(format!("join predicates need `.<{n}` or `.>{n}`")),
-            })?;
-            let mut subquery = Stage::new(right.from, right.items);
-            subquery.joins = right.joins;
-            // The right side's own filters, then the join predicate: both are
-            // `WHERE` conditions of the existence check.
-            subquery.wheres = right.wheres;
-            subquery.wheres.push(predicate);
-            let exists = Expr::Exists {
-                subquery: Box::new(sqlglot_rust::Statement::Select(subquery.into_statement())),
-                negated: matches!(kind, JoinKind::Anti),
-            };
-            let mut st = Stage::new(left.from, left.items);
-            st.joins = left.joins;
-            st.wheres = left.wheres;
-            st.wheres.push(exists);
-            return Ok(st);
-        }
         // `can_place` says a side's filters may leave its input and be
         // placed by the caller. Only an inner join may do that: a
         // filter there changes only which rows match, and both sides
@@ -1207,7 +1169,6 @@ impl Lowerer {
         let (left_ok, right_ok) = match kind {
             JoinKind::Inner => (true, true),
             JoinKind::Left | JoinKind::Right | JoinKind::Full => (false, false),
-            JoinKind::Semi | JoinKind::Anti => unreachable!(),
         };
         // Sides whose unmatched rows are kept with NULLs for the other.
         let (left_null, right_null) = match kind {
@@ -1215,7 +1176,6 @@ impl Lowerer {
             JoinKind::Left => (false, true),
             JoinKind::Right => (true, false),
             JoinKind::Full => (true, true),
-            JoinKind::Semi | JoinKind::Anti => unreachable!(),
         };
         let l = self.rel(left)?;
         // The right input is lowered beside the left spine, not as part of it:
@@ -1258,7 +1218,6 @@ impl Lowerer {
             JoinKind::Left => JoinType::Left,
             JoinKind::Right => JoinType::Right,
             JoinKind::Full => JoinType::Full,
-            JoinKind::Semi | JoinKind::Anti => unreachable!(),
         };
         st.joins.push(JoinClause {
             join_type,

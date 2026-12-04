@@ -13,17 +13,6 @@ pub struct Loc {
     pub span: Span,
 }
 
-/// Where NULLs sort in one key.
-///
-/// `None` on a key means the language's default, which is last in both
-/// directions: `asc` and `desc` agree about where the missing values are, so
-/// paging in either order is stable. `nullsFirst (asc .m)` overrides it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NullOrder {
-    First,
-    Last,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Lit {
     Int(i64),
@@ -357,14 +346,20 @@ fn row_only(e: &Expr, what: &str) -> Result<(), String> {
     rules::nested(what, e.phase()?)
 }
 
+/// The four joins SQL has.
+///
+/// There is no `Semi`/`Anti`: a semi-join is an existence test, so it is
+/// `markExists` (one `EXISTS` as a *value*) followed by `where` and `omit`, all
+/// three of which are ordinary definitions in the prelude. Keeping a join kind
+/// for it meant a fourth row rule (`left_only`), two `unreachable!()` arms in the
+/// lowerer and a shape the front end had to special-case — for a query that is
+/// the composition of three things the language already had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JoinKind {
     Inner,
     Left,
     Right,
     Full,
-    Semi,
-    Anti,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

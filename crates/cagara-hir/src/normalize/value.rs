@@ -392,13 +392,13 @@ impl<'a> Normalizer<'a, 'a> {
             Value::Table { args, origin, .. } => self.apply_table(&args, arg, origin),
             Value::Direction {
                 ascending,
-                nulls,
+                nulls_first,
                 mut args,
                 origin: _,
             } => {
                 let key = self.as_expr(arg, self.call_module(), self.call_expr()?)?;
                 args.clear();
-                Ok(Value::SortKey(key, ascending, nulls))
+                Ok(Value::SortKey(key, ascending, nulls_first))
             }
             // `nullsFirst key`: a sort key with its NULL placement moved. The
             // inner value must already be a `sortkey` — the checker enforces
@@ -451,20 +451,11 @@ impl<'a> Normalizer<'a, 'a> {
                 .map(Value::Scalar)
                 .map_err(Control::Program)
             }
-            Value::NullsOrder {
-                order,
-                args: _,
-                origin,
-            } => match arg {
-                Value::SortKey(key, ascending, _) => {
-                    Ok(Value::SortKey(key, ascending, Some(order)))
-                }
+            Value::NullsFirst { args: _, origin } => match arg {
+                Value::SortKey(key, ascending, _) => Ok(Value::SortKey(key, ascending, true)),
                 other => Err(Control::unsupported(
                     origin,
-                    format!(
-                        "`nullsFirst`/`nullsLast` modify a sort key, and this is {}",
-                        value_class(&other)
-                    ),
+                    format!("`nullsFirst` modifies a sort key, and this is {}", value_class(&other)),
                 )),
             },
             Value::Group { arg: None, origin } => {
@@ -881,13 +872,13 @@ impl<'a> Normalizer<'a, 'a> {
                 let mut keys = Vec::with_capacity(items.len());
                 for item in items {
                     match item {
-                        Value::SortKey(expr, ascending, nulls) => {
+                        Value::SortKey(expr, ascending, nulls_first) => {
                             // `nullsFirst (asc .m)` is two keys: `desc (isNull
                             // .m)` puts the NULLs first, then `asc .m` sorts what
                             // is left. That is the spelling a reader would have
                             // had to work out, and it is what this expands to —
                             // no new clause, so no new dialect support.
-                            if *nulls == Some(crate::ir::NullOrder::First) {
+                            if *nulls_first {
                                 let is_null = crate::checked::CheckedExpr::template(
                                     "$1 IS NULL",
                                     vec![expr.clone()],
@@ -1563,7 +1554,9 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
         Value::Query(id) => Value::Query(*id),
         Value::Scalar(expr) => Value::Scalar(expr.clone()),
         Value::Label(label) => Value::Label(label.clone()),
-        Value::SortKey(expr, ascending, nulls) => Value::SortKey(expr.clone(), *ascending, *nulls),
+        Value::SortKey(expr, ascending, nulls_first) => {
+            Value::SortKey(expr.clone(), *ascending, *nulls_first)
+        }
         Value::WinSpec(spec) => Value::WinSpec(spec.clone()),
         Value::Frame(frame) => Value::Frame(*frame),
         Value::Bound(bound) => Value::Bound(*bound),
@@ -1578,21 +1571,16 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
         },
         Value::Direction {
             ascending,
-            nulls,
+            nulls_first,
             args,
             origin,
         } => Value::Direction {
             ascending: *ascending,
-            nulls: *nulls,
+            nulls_first: *nulls_first,
             args: args.iter().map(own).collect(),
             origin: *origin,
         },
-        Value::NullsOrder {
-            order,
-            args,
-            origin,
-        } => Value::NullsOrder {
-            order: *order,
+        Value::NullsFirst { args, origin } => Value::NullsFirst {
             args: args.iter().map(own).collect(),
             origin: *origin,
         },
@@ -1654,7 +1642,7 @@ pub(crate) fn value_class(value: &Value<'_>) -> &'static str {
         Value::Label(_) => "a label",
         Value::Direction { .. } => "a sort direction",
         Value::SortKey(..) => "a sort key",
-        Value::NullsOrder { .. } => "a null-order modifier",
+        Value::NullsFirst { .. } => "a null-order modifier",
         Value::OrderedAgg { .. } => "an ordered aggregate awaiting its value",
         Value::Group { .. } => "a grouping key",
         Value::Grouping { .. } => "a grouping key with subtotals",

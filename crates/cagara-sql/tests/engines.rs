@@ -2130,9 +2130,9 @@ wrap = q => q & mapValue "list"
 lists = t & order [asc .id] & wrap & select { n = listLength .x, first = listAt 1 .id }
 means = t & agg { x = filtered (.id != 4) (distinctAgg (avg .x)), none = filtered (.id == 1) (avg .x) }
 empty = t & where false & agg { x = avg .x }
-windowed = t & select { id = .id, x = over { partition = [.id] } (avg (just .x)) } & order [asc .id]
+windowed = t & select { id = .id, x = over { partition = [.id] } (avg .x) } & order [asc .id]
 mean = avg
-nullableMean = x => mean (just x)
+nullableMean = x => mean x
 bad = t & where (.id == 3 || .id == 4) & agg { x = nullableMean .x }
 "#;
     let setup = "CREATE TABLE vals(id INTEGER, x DECIMAL(38,2));\n                 INSERT INTO vals VALUES (1,NULL), (2,-9007199254740993.01), (3,-9007199254740993.03), (4,-9007199254740993.04), (5,-9007199254740993.01);\n";

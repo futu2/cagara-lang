@@ -211,12 +211,7 @@ fn finish_schema(
             Ok(c)
         }
         Rel::Limit(r, _) | Rel::Offset(r, _) | Rel::Distinct(r) | Rel::At(_, r) => of(r),
-        Rel::Join {
-            kind,
-            left,
-            right,
-            on,
-        } => {
+        Rel::Join { left, right, on, .. } => {
             let (lc, rc) = (of(left)?, of(right)?);
             for (side, n) in on.columns() {
                 let (cols, what) = match side {
@@ -233,9 +228,6 @@ fn finish_schema(
                 }
             }
             rules::place(Place::JoinOn, on.phase().map_err(|m| (loc, m))?).map_err(|m| (loc, m))?;
-            if matches!(kind, crate::ir::JoinKind::Semi | crate::ir::JoinKind::Anti) {
-                return Ok(lc);
-            }
             let named = |cs: Vec<String>| cs.into_iter().map(|c| (c, ())).collect::<Vec<_>>();
             let out = rules::join_columns(&named(lc), &named(rc));
             Ok(out.into_iter().map(|(c, ())| c).collect())

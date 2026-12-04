@@ -4,13 +4,18 @@
 //! comes out invalid for Postgres, `DATE_TRUNC` / `EXTRACT` pass through
 //! unchanged to MySQL and SQLite, which lack them), so prelude templates
 //! call `CAGARA_*` functions and this module spells each one for the target.
-//! Units and kinds are string literals: `CAGARA_ADD('DATE', 'MONTH', x, n)`.
+//! A date function's target type and field are part of its **name**:
+//! `CAGARA_ADD_DATE_MONTH(x, n)`. Neither can be an argument — `date` versus
+//! `timestamp` is the operand's own type, and a field is not an expression — so
+//! they live in the name table, which is checked, rather than in a template
+//! string, where a misspelt kind would silently mean `date`. The prelude's date
+//! templates are one call each as a result, with no literal in sight.
 //!
 //! | intrinsic                           | meaning                                   |
 //! |-------------------------------------|-------------------------------------------|
-//! | `CAGARA_ADD(kind, unit, x, n)`      | `x` plus `n` units, same type as `x`      |
-//! | `CAGARA_TRUNC(kind, unit, x)`       | start of the unit containing `x` (ISO weeks start Monday) |
-//! | `CAGARA_PART(kind, unit, x)`        | integer field of `x` (`DOW`: 0 = Sunday)  |
+//! | `CAGARA_ADD_<KIND>_<UNIT>(x, n)`    | `x` plus `n` units, same type as `x`      |
+//! | `CAGARA_TRUNC_<KIND>_<UNIT>(x)`     | start of the unit containing `x` (ISO weeks start Monday) |
+//! | `CAGARA_PART_<KIND>_<UNIT>(x)`      | integer field of `x` (`DOW`: 0 = Sunday)  |
 //! | `CAGARA_DAYS_BETWEEN(a, b)`         | whole days from date `a` to date `b`      |
 //! | `CAGARA_NOW()`                      | current timestamp                         |
 //! | `CAGARA_TO_DATE(x)` / `CAGARA_TO_TIMESTAMP(x)` / `CAGARA_TO_STRING(x)` | casts |
@@ -738,12 +743,52 @@ fn glob(subject: Expr, pattern: Expr) -> Expr {
     func("GLOB", vec![pat, subject])
 }
 
-fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
-    let lit = |i: usize| match a.get(i) {
-        Some(Expr::StringLiteral(s)) => Some(s.to_ascii_uppercase()),
-        _ => None,
+/// Split a date intrinsic's name into its kind, its unit, and its arity.
+///
+/// `CAGARA_ADD_DATE_DAY` is `("DATE", "DAY", 2)`; an unrecognised prefix is not a
+/// date intrinsic at all.
+fn date_intrinsic(name: &str) -> Option<(&'static str, &'static str, usize)> {
+    let (op, rest) = name.strip_prefix("CAGARA_")?.split_once('_')?;
+    let arity = match op {
+        "ADD" => 2,
+        "TRUNC" | "PART" => 1,
+        _ => return None,
     };
-    let ts = |i: usize| lit(i).map(|k| k == "TIMESTAMP");
+    let (kind, unit) = rest.split_once('_')?;
+    let kind = match kind {
+        "DATE" => "DATE",
+        "TIMESTAMP" => "TIMESTAMP",
+        _ => return None,
+    };
+    let unit = match unit {
+        "YEAR" => "YEAR",
+        "QUARTER" => "QUARTER",
+        "MONTH" => "MONTH",
+        "WEEK" => "WEEK",
+        "DAY" => "DAY",
+        "HOUR" => "HOUR",
+        "MINUTE" => "MINUTE",
+        "SECOND" => "SECOND",
+        "DOW" => "DOW",
+        "DOY" => "DOY",
+        _ => return None,
+    };
+    Some((kind, unit, arity))
+}
+
+/// `ADD`, `TRUNC` or `PART`, from a name `date_intrinsic` accepted.
+fn unit_prefix(name: &str) -> &'static str {
+    let rest = name.strip_prefix("CAGARA_").unwrap_or(name);
+    if rest.starts_with("ADD_") {
+        "ADD"
+    } else if rest.starts_with("TRUNC_") {
+        "TRUNC"
+    } else {
+        "PART"
+    }
+}
+
+fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
     // A precision or scale has to be a literal: the type it builds is part of
     // the statement's syntax, so it cannot be an expression the backend is
     // still computing.
@@ -751,10 +796,33 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         Some(Expr::Number(v)) => v.parse::<u32>().ok(),
         _ => None,
     };
+    // `CAGARA_ADD_<KIND>_<UNIT>`, and the same shape for `TRUNC`/`PART`: the
+    // target type and the date field are part of the intrinsic's **name**, not
+    // arguments. Neither is expressible as a value — `date` versus `timestamp` is
+    // the operand's own type, and a field name is not an expression — so they
+    // belong in the checked name table rather than in a template string, where a
+    // typo silently meant `date` (`ts` below read any string other than
+    // `TIMESTAMP` that way) and where the template carried a literal the language
+    // could not see.
+    //
+    // The prelude's date functions are one call each as a result:
+    // `CAGARA_ADD_DATE_DAY($2, $1)`, and so on.
+    if let Some((kind, unit, arity)) = date_intrinsic(name) {
+        if a.len() != arity {
+            return None;
+        }
+        let ts = match kind {
+            "DATE" => false,
+            "TIMESTAMP" => true,
+            _ => return None,
+        };
+        return Some(match unit_prefix(name) {
+            "ADD" => add(ts, unit, date_arg(a[0].clone(), f), a[1].clone(), f)?,
+            "TRUNC" => trunc(ts, unit, date_arg(a[0].clone(), f), f)?,
+            _ => part(ts, unit, a[0].clone(), f)?,
+        });
+    }
     Some(match (name, a.len()) {
-        ("CAGARA_ADD", 4) => add(ts(0)?, &lit(1)?, date_arg(a[2].clone(), f), a[3].clone(), f)?,
-        ("CAGARA_TRUNC", 3) => trunc(ts(0)?, &lit(1)?, date_arg(a[2].clone(), f), f)?,
-        ("CAGARA_PART", 3) => part(ts(0)?, &lit(1)?, a[2].clone(), f)?,
         ("CAGARA_DAYS_BETWEEN", 2) => {
             days_between(date_arg(a[0].clone(), f), date_arg(a[1].clone(), f), f)
         }

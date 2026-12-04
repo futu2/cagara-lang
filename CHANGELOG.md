@@ -1,6 +1,164 @@
 # Changelog
 
 ## Unreleased
+- **`just` is a constructor again, not an overloaded coercion.** It had two
+  definitions:
+
+  ```cagara
+  just : expr ?g ?r ?a         -> expr ?g ?r (maybe ?a) = sql "$1"
+  just : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) = id
+  ```
+
+  The second one is wrong in the way that matters: `maybe` is idempotent, so
+  `just` of an already-nullable value is the identity — which means the overload
+  turned a *type error* ("this value is nullable, and `just` lifts present
+  values") into a silent no-op. `just x` on a `maybe` now says so, and `nothing`
+  has no `just` (there is no `just nothing`: SQL has one NULL, and the type says
+  `maybe (maybe a)` is `maybe a`).
+
+  Code that relied on it was lifting a value that was already nullable: `mean
+  (just x)` over a `maybe` column — which is just `mean x` — and `coalesce
+  (just .a) .b`, which is `coalesce .a .b`. Three tests and one engine test were
+  written that way and now spell what they mean. The prelude's own uses are
+  unaffected (`just true`, `just (a / b)`), and the language is one overlap
+  smaller: `just` is no longer an overload set, so it no longer contributes a
+  "hole" to the language server's overload numbering.
+- **Complex templates are gone: 48 to 6.** A template's body is a string the
+  type checker never sees, so anything whose meaning is a *composition* belongs in
+  the language, where it is checked. The sweep measured every `sql` body against a
+  small definition of complexity (contains `CASE`, contains `COALESCE`, repeats a
+  placeholder, or nests calls) and then removed the ones that had an equation:
+
+  * `greatest`/`least` are `ifThenElse (x >= y) x y` — the conditional that *is*
+    the operation, and `GREATEST` does not exist on SQLite anyway;
+  * `eqMaybe` is `(isNull x && isNull y) || isTrue (x == y)` — the three cases it
+    decides, instead of one `COALESCE(…, FALSE)` hiding them;
+  * `safeDiv`/`safeMod` are `ifThenElse (b == 0) nothing (just (a / b))`; the
+    `CASE` template evaluated the divisor the same two times;
+  * `tryBoolTrue`/`tryBoolFalse` are `case { inList [...] (lower s) => just true;
+    true => nothing }`, so the spellings they accept are checked code.
+
+  The 35 date templates carried their **type tag inside the string** —
+  `CAGARA_ADD('DATE', 'DAY', $2, $1)`. The tag cannot be an argument (a
+  `date`/`timestamp` choice is the operand's type, and a field is not an
+  expression), but it does not have to be *unchecked* data either: it is now part
+  of the intrinsic's name, `CAGARA_ADD_DATE_DAY($2, $1)`, parsed and validated in
+  the name table. Every date template is therefore one call with no literal, the
+  emitted SQL is byte-identical on all nine targets, and a misspelt kind — which
+  used to mean `date`, because the old reader accepted any string except
+  `TIMESTAMP` — is now an unknown intrinsic.
+
+  What is left is six templates, and none is a composition: `ifThenElse` and
+  `_??_` are the language's conditional and coalesce (two overloads each), `sign`
+  is one function plus the cast that keeps it an `int`, and `_<>_` on `maybe
+  string` is SQL's three-argument `COALESCE(a || b, a, b)`, which has no binary
+  composition — its nearest equation is a nested `CASE` that evaluates both sides
+  four times.
+- **Seven more prelude templates became equations.** A sweep of all 206 `sql`
+  definitions asked the same question the last change asked of `greatest`/`least`
+  — can the body be an equation with the SQL *unchanged* — and found seven:
+  `_<>_` on `string` is `_++_`; `just` on a `maybe` is `id`; `toString` on a
+  `bool` is `ifThenElse x "true" "false"`; `addWeeks` is `addDays (n * 7)`;
+  `addQuarters` is `addMonths (n * 3)`. Verified byte-identical across all nine
+  targets (the interval's count carries the arithmetic, so `2 * 7` lands where
+  `7` did), and `--types`, the corpus snapshots and `doc --prelude` are
+  unchanged; only the prelude's byte offsets moved.
+
+  The sweep also measured where the remaining bulk is, and it is not redundancy
+  of this kind. Of 330 prelude definitions over 237 names, 199 are `sql`
+  templates, 78 are expressions and 53 are `primitive` bindings; the 93
+  *extra* definitions are overloads, and they exist because the type language
+  cannot say one signature: 31 add a `maybe` (the nullable tax — `sum`,
+  `min`/`max`, `countOf`, `just`, `ifThenElse`, `group`/`rollup`/`cube`,
+  `filtered`/`distinctAgg`/`over`, `asc`/`desc`, …), 13 differ only in the
+  `'DATE'`/`'TIMESTAMP'` literal of `CAGARA_ADD`/`CAGARA_TRUNC`/`CAGARA_PART`,
+  and 31 are numeric or cast overloads (`_+_` on `int`/`float`/`decimal`,
+  `abs`, `round`, `toInt`, `toString`, …). Removing those needs nullable type
+  variables, a temporal kind, or a numeric tower — not a different body.
+
+  A further group *is* expressible but emits different SQL, and stays a template
+  deliberately: `!=` as `not (==)` gives `NOT (a = b)` for `a <> b`; `<=` as
+  `not (>)` gives `NOT (a > b)`; `negate` as `0 - x`; `nullIf` as a conditional;
+  `greatest`/`least` as `ifThenElse` (one extra pair of parentheses); `eqMaybe`
+  as `isNull`/`==`/`||` (a different, longer predicate); `safeDiv`/`safeMod`
+  (which would evaluate the divisor twice). The rule stays: an equation when the
+  SQL does not change, a template when the target's own spelling is better.
+- **The checker's primitive typing loses the copies nothing read.**
+  `Prim::prim_type` carried a type for all 39 variants, but `check_def` asks it
+  only for the ten stages that have a *contract* (`where`, `select`, `update`,
+  `agg`, the joins, the set operations, `omit`, `prefix`, `suffix`, `mapValue`).
+  The other 23 arms — `table`, `unnest`, `lift`, `asc`/`desc`, the frames, the
+  window spec, `group`/`rollup`/`cube`, `in`, `distinct`, `order`, `limit`,
+  `markExists`, `filtered`/`distinctAgg`/`over`, `rename`, `arrayAggBy`,
+  `nullsFirst`, `limit`/`offset` — were a second spelling of the prelude's own
+  signatures that no path read and no test could fail. Measured before deleting:
+  mutating the `group` and `order` arms left all 306 checks green, while mutating
+  the `where` arm failed many.
+
+  They are gone, along with `Cons::Within` (the row constraint `order` used to
+  push, which its signature `list (sortkey ?r) -> query ?r -> query ?r` already
+  states). A contract stage is now one arm plus one entry in
+  `has_stage_contract`; every other primitive's declaration is its type.
+
+  The same review found `has_stage_contract` and `Prim::arity` were the only
+  remaining hand-written tables — `arity` is still needed by normalization, which
+  reads a primitive's argument count off its declaration rather than off a table.
+- **`omit` of a query's last column was a compiler panic, and is now a
+  diagnostic.** `t : query { a = int } … q = t & omit "a"` aborted in the stage
+  check ("did not produce its output row from its input row"): the row reducer
+  built `Row([], Empty)` for the emptied row while every other spelling of "no
+  fields" is `Ty::Empty`, so the two were compared for equality. `SELECT  FROM
+  t` is what the one-line fix emitted, and no target accepts a zero-column
+  `SELECT` — so the answer is the same kind of refusal `select {}` already gets.
+
+- **The join family stops lying about its own row, and three primitives become
+  equations.** `join`, `crossJoin`, `_?_` and the outer-join operators declared
+  `merge ?r ?s` while the compiler computed `joinOverlay ?r ?s` — the *opposite*
+  collision rule. The declaration was also discarded for joins and set
+  operations, so nothing ever compared the two: `a & join b true & where (.id ==
+  "abc")` type-checked with `id : string` while the SQL emitted the left
+  `t1.id` (`int`) and renamed the right one to `right_id`. Every join signature
+  now says `joinOverlay`, the declarations are checked against the compiler's
+  rule, and the type, the row the checker computes and the emitted `AS` are one
+  rule again (`crates/cagara-hir/tests/corpus/snapshots/joins.snap`'s `inner_op`
+  gains the `right_id` column it always had in SQL).
+
+  Three things that were primitives are now ordinary prelude definitions:
+
+  * `semiJoin`/`antiJoin` are `markExists` + `where` + `omit`. The `EXISTS`
+    spelling is unchanged (byte-identical SQL; the anti join drops one
+    redundant parenthesis because `EXISTS (…)` is a primary expression).
+    `JoinKind::{Semi,Anti}`, `Cons::JoinOut`'s `left_only`, two `unreachable!()`
+    arms in the lowerer and the semi/anti branch in `fullJoin`'s emulation are
+    gone: the emulation now spells "right rows with no match" as `MarkExists`
+    and a filter, which is what it meant.
+  * `nullsLast` is `id`. NULLs sort last in both directions, so stating the
+    default is the identity on a sort key — emitting identical SQL on all eight
+    targets. `Prim::NullsLast` and `NullOrder::Last` are gone; `NullsFirst` is a
+    `bool` on the key rather than an `Option<NullOrder>`.
+  * `contains`, `startsWith`, `endsWith` and `isTrue` are the equations their
+    templates already spelled (`strpos sub s > 0`, `left (length p) s == p`,
+    `x ?? false`), byte-identical SQL on every target.
+  `greatest`/`least`/`isNotNull` stay templates on purpose: the equation would
+  emit `CASE WHEN (a >= b)` / `NOT (x IS NULL)` instead of the tighter
+  `CASE WHEN a >= b` / `x IS NOT NULL`, and the prelude's rule is that a
+  definition becomes an equation when its SQL does not change.
+
+  Fixing the declarations exposed three checker bugs, all fixed:
+
+  * the row algebra had no `joinOverlay` reduction at all, so an outer join
+    over a closed pair of tables answered with open row variables;
+  * `maybe` was not idempotent when *unifying* (`maybe (maybe string)` stayed
+    doubled through a left join over an already-nullable column), although the
+    two other spellings of the same rule — `ScalarType::maybe` and
+    `ValueMap::apply` — already were;
+  * a definition annotated with a join row former (`join = innerJoin`, and the
+    prelude's own aliases) answered `?a` for every column read out of it, because
+    the annotation is a closed term and a closed term cannot bind the join's two
+    inputs. Such an alias is now checked like the stage it names.
+
+  `docs/ROW-TYPES.md` gains `joinOverlay` as a row former and `CAGARA.md`'s
+  stage table names it, so the reference no longer teaches `merge` for joins.
 
 - **The standard prelude is split by topic; `prelude/std.cagara` is gone.**
   It had grown to 1638 lines and 88 KB, of which 833 were `---` documentation,

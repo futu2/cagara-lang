@@ -105,17 +105,22 @@ fn a_hole_number_follows_its_own_overload() {
     let coalesce_first = concat!(
         "t : query { s = maybe string, n = int } = table \"s\" \"t\"\n",
         "f = q => q & update { s = (.s ?? \"\") } \
-         & update { n = ifThenElse (.n > 0) (just 1) nothing }\n",
+         & update { n = ifThenElse (.n > 0) 1 0 }\n",
         "main = t & f\n",
     );
     let conditional_first = concat!(
         "t : query { s = maybe string, n = int } = table \"s\" \"t\"\n",
-        "f = q => q & update { n = ifThenElse (.n > 0) (just 1) nothing } \
+        "f = q => q & update { n = ifThenElse (.n > 0) 1 0 } \
          & update { s = (.s ?? \"\") }\n",
         "main = t & f\n",
     );
     let a = holes(coalesce_first, "f");
     let b = holes(conditional_first, "f");
+    // Two open overloads per program — `??` and `ifThenElse` — in the order the
+    // definitions are written. `just` used to be a third: it had a `maybe`
+    // overload, so writing `just 1` anywhere added a hole. It is a constructor
+    // with one definition now, which is why these programs spell their branches
+    // as plain literals.
     assert_eq!(a.len(), 2, "two open overloads: {a:?}");
     assert_eq!(b.len(), 2, "two open overloads: {b:?}");
 

@@ -17,11 +17,13 @@ concat : expr col ?r string -> expr col ?r string -> expr col ?r string = _++_
 --- express: `string` is concatenation, and `maybe string` is "whichever side is
 --- present, concatenated when both are", whose identity is `nothing`.
 ---
---- This is why `<>` is not a second spelling of `++`. `++` is string
---- concatenation and says so in its type; `<>` is the combining operator, so it
---- also has a `maybe` instance — and that instance *ignores* a `nothing` rather
---- than letting it swallow the other side, which is not what `||` does.
-_<>_ : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string = sql "$1 || $2"
+--- The two differ where it matters: `++` is string concatenation and says so in
+--- its type, while `<>` is the combining operator and also has a `maybe`
+--- instance — one that *ignores* a `nothing` rather than letting it swallow the
+--- other side, which is not what `||` does. On `string` the two are the same
+--- operation with the same SQL, so that instance is defined as `_++_` rather than
+--- as a template that would have had to be kept in step by hand.
+_<>_ : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r string = _++_
 
 _<>_ : expr col ?r (maybe string) -> expr col ?r (maybe string) -> expr col ?r (maybe string) =
   sql "COALESCE($1 || $2, $1, $2)"
@@ -111,16 +113,21 @@ strpos : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r int = sql "CAGARA_
 
 --- `contains "@" .email`: whether `s` contains `sub`. A plain substring test —
 --- `%` and `_` are not wildcards here, which is the difference from `like`.
-contains : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool =
-  sql "CAGARA_STRPOS($2, $1) > 0"
+---
+--- The template it used to be already said `CAGARA_STRPOS(...) > 0`, so the
+--- definition is the equation: a substring is present exactly when its position
+--- is past zero.
+contains : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool = sub => s => strpos sub s > 0
 
---- `startsWith "@" .domain`: whether `s` begins with `prefix`.
-startsWith : expr col ?r string -> expr col ?r string -> expr col ?r bool =
-  sql "CAGARA_LEFT($2, CAGARA_LENGTH($1)) = $1"
+--- `startsWith "@" .domain`: whether `s` begins with `prefix` — the first
+--- `length prefix` characters are the prefix.
+startsWith : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool = prefix => s =>
+  left (length prefix) s == prefix
 
---- `endsWith ".com" .domain`: whether `s` ends with `suffix`.
-endsWith : expr col ?r string -> expr col ?r string -> expr col ?r bool =
-  sql "CAGARA_RIGHT($2, CAGARA_LENGTH($1)) = $1"
+--- `endsWith ".com" .domain`: whether `s` ends with `suffix` — the last
+--- `length suffix` characters are the suffix.
+endsWith : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool = suffix => s =>
+  right (length suffix) s == suffix
 
 --- `position sub s`: the 1-based position of the first `sub` in `s`, or 0 when it is
 --- absent — the same answer `strpos` gives, under SQL's own name for it. `STRPOS` is

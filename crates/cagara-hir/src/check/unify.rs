@@ -185,7 +185,20 @@ impl<'w> Checker<'w> {
 
     pub(crate) fn zonk(&self, t: &Ty) -> Ty {
         match self.resolve(t) {
-            Ty::Con(n, args) => Ty::Con(n, args.iter().map(|a| self.zonk(a)).collect()),
+            Ty::Con(n, args) => {
+                let args: Vec<Ty> = args.iter().map(|a| self.zonk(a)).collect();
+                // `maybe (maybe t)` is `maybe t`: the same idempotence the
+                // unification rule states, applied to the printed form so a type
+                // cannot *read* as a double wrap even if it was built as one.
+                if n == "maybe" && args.len() == 1 {
+                    if let Ty::Con(inner, _) = &args[0] {
+                        if *inner == "maybe" {
+                            return args[0].clone();
+                        }
+                    }
+                }
+                Ty::Con(n, args)
+            }
             Ty::Fun(a, b) => fun(self.zonk(&a), self.zonk(&b)),
             r @ Ty::Row(..) => {
                 let (fs, tail) = self.flatten(&r);
@@ -681,6 +694,19 @@ impl<'w> Checker<'w> {
                 let (fields, tail) = self.flatten(other);
                 let mut raw = Vec::new();
                 for (name, field) in fields {
+                    // `maybe` is idempotent, so the equation `maybe v = field`
+                    // has a *closest* solution: when the field is already a
+                    // `maybe`, `v = field` itself. Inventing a fresh variable
+                    // and unifying it through the constructor picks the other
+                    // solution — `v = string` for `field = maybe string` — and
+                    // that narrows the row the signature describes. A left join
+                    // over an already-nullable column is exactly this case: the
+                    // prelude writes `mapValue (AsNullable)`, and the inverse of
+                    // that over `maybe string` has to be `maybe string`.
+                    if *head == "maybe" && matches!(field, Ty::Con("maybe", _)) {
+                        raw.push((name, field));
+                        continue;
+                    }
                     let value = self.fresh();
                     self.unify(&field, &apply_constructor(head, args, value.clone()))?;
                     raw.push((name, value));
@@ -706,6 +732,23 @@ impl<'w> Checker<'w> {
             | (Ty::Empty | Ty::Rigid(..) | Ty::Stuck(..), Ty::Row(..))
             | (Ty::Stuck(..), Ty::Empty | Ty::Rigid(..) | Ty::Stuck(..))
             | (Ty::Empty | Ty::Rigid(..), Ty::Stuck(..)) => self.unify_rows(&a, &e),
+            // `maybe` is idempotent at the *type* level, not just when a wrapper
+            // is applied: `maybe (maybe a)` and `maybe a` are the same type. Both
+            // sides here are `maybe`-headed, so each stands for `maybe` of what is
+            // inside its outermost `maybe`; peeling the nested ones and unifying
+            // what remains is the same equation.
+            //
+            // The nesting is not hypothetical: a join's null-extended side wraps
+            // a column in `maybe` before that column's type is known, and the
+            // column may then turn out to be `maybe` itself — so a left join over
+            // an already-nullable column produced `maybe (maybe string)`.
+            (Ty::Con(x, xs), Ty::Con(y, ys))
+                if *x == "maybe" && *y == "maybe" && xs.len() == 1 && ys.len() == 1 =>
+            {
+                let a = peel_maybe(&self.resolve(&xs[0]));
+                let b = peel_maybe(&self.resolve(&ys[0]));
+                self.unify(&a, &b)
+            }
             (Ty::Con(x, xs), Ty::Con(y, ys)) if x == y && xs.len() == ys.len() => {
                 for (p, q) in xs.clone().iter().zip(ys.clone().iter()) {
                     self.unify(p, q)?;
@@ -893,7 +936,34 @@ impl<'w> Checker<'w> {
                 self.unify(&ta, &row(only_e, tail.clone()))?;
                 self.unify(&te, &row(only_a, tail))
             }
-            _ => Ok(()),
+            // The row is known and the *term* is the side that is still waiting:
+            // `joinOverlay ?r { b = int }` against `{ a, b }`. The left operand is
+            // an unbound row variable and the right is closed, so the equation has
+            // exactly one solution — the leftover fields are the left's, because a
+            // collision would have had the right column renamed and it would not be
+            // present under its own name. Binding it here is what keeps a wrapper
+            // annotated with a join row former usable: without it the comparison
+            // stayed satisfied-and-pending forever and a later `.column` read `?a`.
+            _ => {
+                if only_e.is_empty() {
+                    if let Some((left, right)) = overlay_parts(&te) {
+                        let (rf, rt) = self.flatten(&right);
+                        let right_names: Vec<&String> = rf.iter().map(|(k, _)| k).collect();
+                        if matches!(rt, Ty::Empty)
+                            && only_a.iter().all(|(k, _)| !right_names.contains(&k))
+                        {
+                            let rest: Vec<(String, Ty)> = only_a
+                                .iter()
+                                .filter(|(k, _)| !right_names.contains(&k))
+                                .cloned()
+                                .collect();
+                            self.unify(&left, &row(rest, ta.clone()))?;
+                            return self.unify(&ta, &te);
+                        }
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -999,5 +1069,32 @@ impl<'w> Checker<'w> {
                 self.show(a)
             ),
         )
+    }
+}
+
+/// Strip nested `maybe` wrappers: `maybe (maybe t)` is `maybe t`, so the innermost
+/// non-`maybe` is what two `maybe`-headed types are really about.
+///
+/// The inverse direction is not needed: a `maybe` that is *unwrapped* on both
+/// sides is simply compared as itself, because `maybe a` and `maybe b` only ever
+/// meet in the `maybe`-headed arm.
+fn peel_maybe(t: &Ty) -> Ty {
+    let mut cur = t.clone();
+    while let Ty::Con(name, args) = &cur {
+        if *name != "maybe" || args.len() != 1 {
+            break;
+        }
+        cur = args[0].clone();
+    }
+    cur
+}
+
+/// The two operands of a `joinOverlay`, when `t` is one.
+fn overlay_parts(t: &Ty) -> Option<(Ty, Ty)> {
+    match t {
+        Ty::Stuck(RowOp::JoinOverlay, args) if args.len() == 2 => {
+            Some((args[0].clone(), args[1].clone()))
+        }
+        _ => None,
     }
 }

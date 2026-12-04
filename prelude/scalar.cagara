@@ -140,11 +140,12 @@ coalesce : expr ?g ?r (maybe ?a)
     -> expr ?g ?r (maybe ?a)
     -> expr ?g ?r (maybe ?a) = fallback => x => x ?? fallback
 
---- Lift a value into SQL nullability. Lifting an already nullable value
---- changes nothing: SQL has one NULL, not a separate `just nothing` value.
+--- Lift a value into SQL nullability: `just 1` is an `int` that is present.
+--- There is no `maybe` overload — `just` is a *constructor*, so its argument is
+--- the value being made nullable, and an already-nullable value is unchanged by
+--- being lifted again (`maybe (maybe a)` is `maybe a`, which is what the type
+--- does, not something the function has to do).
 just : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) = sql "$1"
-
-just : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) = sql "$1"
 
 --- A SQL NULL at any nullable type, in any phase. The only way to write NULL:
 --- every other expression is non-null by its signature.
@@ -155,6 +156,13 @@ nothing : expr ?g ?r (maybe ?a) = sql "NULL"
 isNull : expr ?g ?r (maybe ?a) -> expr ?g ?r bool = sql "$1 IS NULL"
 
 --- Whether a nullable value is not NULL; non-null `bool`.
+---
+--- A template rather than `not (isNull x)`, although the two mean the same
+--- thing: the emitted SQL is the difference. `IS NOT NULL` is what every target
+--- has, and the equation would reach the database as `NOT (x IS NULL)`, the same
+--- query spelled worse. The rule the prelude follows is that *logic* is an
+--- equation and a *name* is a template when SQL has a single-token spelling for
+--- it; a compound spelling of two operations is not one.
 isNotNull : expr ?g ?r (maybe ?a) -> expr ?g ?r bool = sql "$1 IS NOT NULL"
 
 --- A nullable `bool` as a plain one, with NULL read as false.
@@ -162,7 +170,11 @@ isNotNull : expr ?g ?r (maybe ?a) -> expr ?g ?r bool = sql "$1 IS NOT NULL"
 --- This is the choice `whereTrue` makes implicitly; here it is made on the value,
 --- so it composes — `where (isTrue p)` filters like `whereTrue p`, and
 --- `select { x = isTrue .flag }` reports the same reading as a column.
-isTrue : expr ?g ?r (maybe bool) -> expr ?g ?r bool = sql "COALESCE($1, FALSE)"
+---
+--- It is written as `x ?? false` — the fallback operator, whose whole meaning is
+--- "this value when present, that one otherwise" — so there is no second
+--- spelling of NULL-as-false for a template to drift away from.
+isTrue : expr ?g ?r (maybe bool) -> expr ?g ?r bool = x => x ?? false
 
 --- Filter on a nullable condition, keeping the rows where it is TRUE — SQL's
 --- three-valued filter, where a NULL condition drops the row.
@@ -214,15 +226,15 @@ in : list ?a -> expr col ?r ?a -> expr col ?r bool = inList
 not : expr ?g ?r bool -> expr ?g ?r bool = sql "NOT $1"
 
 --- `greatest a b`: the larger of two non-null values, of any ordered type.
---- SQLite has no `GREATEST`, so the `CASE` spelling is the portable one; with
---- non-null arguments no NULL has to be resolved.
-greatest : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a =
-  sql "CASE WHEN $1 >= $2 THEN $1 ELSE $2 END"
+---
+--- Written as the conditional that *is* the operation, so it needs no
+--- `GREATEST` — SQLite has none, and every other target would have had to spell
+--- the `CASE` anyway. With non-null arguments no NULL has to be resolved.
+greatest : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a = x => y => ifThenElse (x >= y) x y
 
---- `least a b`: the smaller of two non-null values. Portable for the same
---- reason as `greatest`.
-least : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a =
-  sql "CASE WHEN $1 <= $2 THEN $1 ELSE $2 END"
+--- `least a b`: the smaller of two non-null values, written as the mirror of
+--- `greatest` for the same reason.
+least : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a = x => y => ifThenElse (x <= y) x y
 
 --- `nullIf a b`: NULL when `a` equals `b`, `a` otherwise — how a sentinel value
 --- is turned into a real NULL.
@@ -231,8 +243,13 @@ nullIf : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r (maybe ?a) = sql "NULLIF($
 --- Equality that treats two NULL values as equal, and never returns NULL — so
 --- it can be used directly in `where` and in join predicates, where a plain
 --- `==` between two nullables would filter everything out.
-eqMaybe : expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) -> expr col ?r bool =
-  sql "COALESCE(($1 = $2) OR ($1 IS NULL AND $2 IS NULL), FALSE)"
+---
+--- The definition is the three cases it decides, so the rule is visible and
+--- checked: both NULL, or equal. (A template used to spell it as one
+--- `COALESCE(…, FALSE)`, which is the same predicate with the logic hidden in a
+--- string.)
+eqMaybe : expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) -> expr col ?r bool = x => y =>
+  (isNull x && isNull y) || isTrue (x == y)
 
 --- `between lo hi x`: whether `x` is within `[lo, hi]`, both ends included —
 --- `where (between 1 10 .age)`.

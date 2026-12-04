@@ -580,7 +580,7 @@ fn math_helpers_are_available() {
         "FLOOR(CAST(age AS DOUBLE PRECISION))",
         "CEIL(CAST(age AS DOUBLE PRECISION))",
         "SQRT(CAST(age AS DOUBLE PRECISION))",
-        "CASE WHEN age >= 18 THEN age ELSE 18 END",
+        "CASE WHEN (age >= 18) THEN age ELSE 18 END",
         "CASE WHEN active THEN 'true' ELSE 'false' END",
     ] {
         assert!(s.contains(expected), "missing `{expected}` in {s}");
@@ -1052,8 +1052,8 @@ fn a_semi_join_inlines_its_inputs() {
     assert_eq!(
         sql("q = users & semiJoin orders (.<id == .>user_id)\n", "q"),
         "SELECT t1.id, t1.name, t1.age, t1.active FROM public.users AS t1 \
-         WHERE (EXISTS (SELECT t2.id, t2.user_id, t2.amount, t2.status, t2.created_at \
-         FROM public.orders AS t2 WHERE (t1.id = t2.user_id)))"
+         WHERE EXISTS (SELECT t2.id, t2.user_id, t2.amount, t2.status, t2.created_at \
+         FROM public.orders AS t2 WHERE (t1.id = t2.user_id))"
     );
     // A filter on either side stays a filter; on the left it is the subject's.
     let s = sql(
@@ -1245,8 +1245,9 @@ presentMean = x => mean (just x)
 doubledMean = x => filtered true (mean (x + x))
 signed : expr col ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) = x => avg (just x)
 colMean = avg .d
-wrapped = t & agg { a = presentMean .i, b = presentMean .d, c = presentMean .e, d = doubledMean .d, e = signed .d, f = colMean }
-direct = t & agg { a = avg (just .i), b = avg (just .d), c = avg (just .e), d = filtered true (avg (.d + .d)), e = avg .d, f = avg .d }
+presentMeanOf = x => mean x
+wrapped = t & agg { a = presentMean .i, b = presentMean .d, c = presentMeanOf .e, d = doubledMean .d, e = signed .d, f = colMean }
+direct = t & agg { a = avg (just .i), b = avg (just .d), c = avg .e, d = filtered true (avg (.d + .d)), e = avg .d, f = avg .d }
 "#;
     let q = dialect(src, "wrapped", "duckdb").unwrap();
     assert_eq!(q, dialect(src, "direct", "duckdb").unwrap());

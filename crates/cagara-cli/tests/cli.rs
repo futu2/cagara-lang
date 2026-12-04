@@ -1517,3 +1517,44 @@ fn a_decimal_average_takes_its_scale_from_the_type_hole() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stdout(&out).contains("DECIMAL(38, 2)"), "{}", stdout(&out));
 }
+
+/// `nothing` is a **literal of the language**, not a prelude name.
+///
+/// The normalizer used to recognise NULL by matching a prelude template's text
+/// (`sql "NULL"`). A literal is spelled by the grammar, so the value exists with
+/// no prelude at all, and the compiler never has to read a library's body to
+/// know that a term is NULL.
+#[test]
+fn nothing_is_a_literal_that_needs_no_prelude() {
+    let dir = TempDir::new("nothing-literal");
+    let path = dir.write(
+        "q.cagara",
+        "-- no prelude\nn : expr ?g ?r (maybe int) = nothing\n",
+    );
+    let out = run(&path);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty(), "{}", stdout(&out));
+
+    // And the prelude no longer defines it, so `doc --prelude` does not list it.
+    let doc = cagara([OsStr::new("doc"), OsStr::new("--prelude")]);
+    assert_eq!(doc.status.code(), Some(0), "{}", stderr(&doc));
+    assert!(
+        !stdout(&doc).contains("## `nothing`"),
+        "`nothing` is a literal, not a prelude definition"
+    );
+}
+
+/// A definition cannot shadow a literal: `nothing` in a body is the NULL
+/// literal, whether or not a definition of that name exists.
+#[test]
+fn a_literal_name_cannot_be_shadowed_by_a_definition() {
+    let dir = TempDir::new("nothing-shadow");
+    let path = dir.write(
+        "q.cagara",
+        "users : query { id = int } = table \"s\" \"users\"\nnothing = 1\nmain = users & select { .id, n = nothing }\n",
+    );
+    let out = run(&path);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // The projection is SQL NULL, not the definition's `1`.
+    assert!(stdout(&out).contains("NULL AS n"), "{}", stdout(&out));
+}

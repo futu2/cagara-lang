@@ -102,6 +102,12 @@ pub enum Lit {
     Float(String),
     Str(String),
     Bool(bool),
+    /// The absent value: SQL `NULL`, and the unique inhabitant of
+    /// `maybe a`'s bottom. A **literal**, not a prelude name: `nothing` is
+    /// spelled by the language, so a program cannot redefine what it means and
+    /// the compiler never has to recognise a library's template text to know a
+    /// value is NULL.
+    Null,
 }
 
 /// The parameter a lambda binds: its name, and the type it was annotated with.
@@ -457,6 +463,7 @@ impl Lower<'_> {
             K::NameRef => match token(n, K::Ident).map(|t| t.text().to_string()) {
                 Some(s) if s == "true" => ExprKind::Lit(Lit::Bool(true)),
                 Some(s) if s == "false" => ExprKind::Lit(Lit::Bool(false)),
+                Some(s) if s == "nothing" => ExprKind::Lit(Lit::Null),
                 Some(s) => ExprKind::Name(s),
                 None => ExprKind::Error,
             },

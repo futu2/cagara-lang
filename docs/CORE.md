@@ -279,11 +279,11 @@ dialect-specific lowering.
 library behaviour. SQL has no value equality with NULL, so `x = NULL` is NULL for
 every row and a predicate on it would keep nothing — the opposite of what `where
 (.m != nothing)` reads as. The normalizer rewrites the comparison to `IS NULL` /
-`IS NOT NULL` (`normalize/scalar.rs::rewrite_null_comparison`). It recognises the
-sentinel **structurally** — a scalar template whose whole body is `NULL` with no
-arguments — not by the name `nothing`, so an alias (`n = nothing`) is the same
-value, and the signature's `maybe bool` result stays sound because the rewritten
-value is a `bool` that is never NULL.
+`IS NOT NULL` (`normalize/scalar.rs::rewrite_null_comparison`). The sentinel is
+the language's `nothing` **literal** (`ast::Lit::Null`, then `ir::Lit::Null`), so
+the rule is a test on a core term rather than on a template body: an alias
+(`n = nothing`) is the same value, and the signature's `maybe bool` result stays
+sound because the rewritten value is a `bool` that is never NULL.
 
 Nullable values are not silently coerced. The prelude provides the operators:
 `coalesce d x` (`sql "COALESCE($2, $1)"`) and infix `x ?? d`, `just`,

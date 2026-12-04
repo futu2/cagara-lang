@@ -970,7 +970,7 @@ Handling nulls explicitly:
 |---|---|
 | `x ?? default` / `coalesce default x` | use `default` if `x` is `NULL` |
 | `x ?? default` | the same, infix (and it binds tighter than arithmetic) |
-| `nothing` | SQL `NULL` at any nullable type |
+| `nothing` | SQL `NULL` at any nullable type — a **literal**, not a function |
 | `just x` | mark a non-null value as nullable |
 | `nullIf x y` | return `NULL` when `x` equals `y` |
 | `isNull x` / `isNotNull x` | test for `NULL`, returning non-null `bool` |
@@ -1459,7 +1459,7 @@ what to look up.
 | dates | `currentDate` `now` `yesterday` `toDate` `toTimestamp` `parseDate` `formatDate`; `add*` and `trunc*` by unit; the field readers `yearOfDate` `monthOfYear` `dayOfMonth` `dayOfWeek` `dayOfYear` `weekOfYear` `hour` `minute`; the name forms `monthName` `dayName`; elapsed counts `daysBetween` `monthsBetween` `secondsBetween` and friends |
 | math | `abs` `round` `roundTo` `floor` `ceil` `sqrt` `cbrt` `exp` `ln` `log2` `log10` `logBase` `power` `sign` `greatest` `least` |
 | aggregates | `count` `countOf` `countDistinct` `sum` `avg` `min` `max` `arrayAgg` `arrayAggBy`, modified by `filtered` `distinctAgg` `over` |
-| nulls | `nothing` `just` `coalesce` `??` `nullIf` `isNull` `isNotNull` `isTrue` `eqMaybe` |
+| nulls | `nothing` (literal) `just` `coalesce` `??` `nullIf` `isNull` `isNotNull` `isTrue` `eqMaybe` |
 | casts | `toInt` `toFloat` `toBool` `toString` `toDecimal` and the `try*` forms that answer `maybe` |
 | windows | `rowNumber` `rank` `denseRank` `lag` `lead` `firstValue` `lastValue` `ntile` `percentRank` `cumeDist`, and any aggregate under `over` |
 | conditionals | `ifThenElse` (alias `caseWhen`), and `case { … }` |

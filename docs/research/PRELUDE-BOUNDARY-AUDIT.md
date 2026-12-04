@@ -18,7 +18,7 @@ the compiler's own tables):
 
 | | count |
 |---|---|
-| definition sites | 237 |
+| definition sites | 238 |
 | `primitive "…"` definitions | 33 |
 | distinct primitives (`primitive.rs` `PRIMS`) | 31 |
 | primitives with a stage contract | 10 |
@@ -30,6 +30,11 @@ interpreter at the window boundary. Two more names followed the same rule: the
 grouping-set shape and the sort direction are labels now (`grouping`,
 `sortKey`), so `rollup`/`cube` and `asc`/`desc` are prelude equations and the
 primitive table lost two variants.
+
+`nothing` moved the other way: it was a prelude definition (`sql "NULL"`) and is
+a **core literal** now (`ast::Lit::Null`), so the NULL value no longer depends on
+a template body. The comparison it is rewritten against still names the `_==_`
+template, which is the operator's own spelling — see §4.5's note on templates.
 
 The shape is the point: the SQL vocabulary is already a library. Every definition
 is either a term of the core language or a typed SQL spelling; there is no third

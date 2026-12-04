@@ -1,7 +1,7 @@
 -- Scalar operators and values.
 --
 -- Comparison, boolean logic and arithmetic; the null helpers (`??`, `just`,
--- `nothing`, `isNull`, `isTrue`, `whereTrue`); the typed conditional; the
+-- `isNull`, `isTrue`, `whereTrue`; `nothing` is a language literal); the typed conditional; the
 -- predicates built from them (`inList`, `between`, `eqMaybe`, `nullIf`); and
 -- the list accessors with `lift`.
 
@@ -147,9 +147,9 @@ coalesce : expr ?g ?r (maybe ?a)
 --- does, not something the function has to do).
 just : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) = sql "$1"
 
---- A SQL NULL at any nullable type, in any phase. The only way to write NULL:
---- every other expression is non-null by its signature.
-nothing : expr ?g ?r (maybe ?a) = sql "NULL"
+-- `nothing` is a **literal** of the language, not a definition here: it is one
+-- of the core's atoms (`true`, `false`, a number, a string, `nothing`), typed
+-- `maybe a` at any phase. It is spelled out in `CAGARA.md` §2 and `CORE.md` §4.
 
 --- Whether a nullable value is NULL. The result is non-null `bool`, which is
 --- what makes it usable in `where`.

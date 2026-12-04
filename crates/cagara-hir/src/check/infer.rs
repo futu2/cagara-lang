@@ -748,7 +748,7 @@ impl<'w> Checker<'w> {
                 };
                 self.uses.retain(|(id, ..)| *id != def.body.id);
                 self.uses
-                    .push((def.body.id, def.body.span, lifted, Some(lit_name(l))));
+                    .push((def.body.id, def.body.span, lifted, lit_name(l)));
             }
         }
         self.solve()?;
@@ -1849,7 +1849,7 @@ impl<'w> Checker<'w> {
                         Ty::Con("expr", a) if a.len() == 3 => a[2].clone(),
                         other => other,
                     };
-                    self.uses.push((e.id, e.span, lifted, Some(lit_name(l))));
+                    self.uses.push((e.id, e.span, lifted, lit_name(l)));
                 }
                 Ok(self.resolve(expected))
             }
@@ -2029,8 +2029,22 @@ impl<'w> Checker<'w> {
         let ExprKind::Lit(l) = &e.kind else {
             unreachable!("dispatched on ExprKind::Lit")
         };
-        let t = con(lit_name(l));
-        self.uses.push((e.id, sp, t.clone(), None));
+        // `nothing` is the one literal whose type is not a scalar name: it is
+        // the bottom of `maybe`, so its type is `maybe ?a` for a fresh `a`.
+        // Every other literal starts as its plain value type and is lifted into
+        // an expression at the position that wants one.
+        let t = match lit_name(l) {
+            Some(name) => con(name),
+            // `nothing` is already an expression, unlike the other literals:
+            // its value type is `maybe ?a`, and the phase and row are variables
+            // because NULL reads no row and belongs to every phase. That is the
+            // scheme the prelude used to declare for it.
+            None => {
+                let phase = Ty::Var(self.fresh_with(false, false, Kind::Phase));
+                expr(phase, self.fresh_row(), maybe(self.fresh()))
+            }
+        };
+        self.uses.push((e.id, sp, t.clone(), lit_name(l)));
         Ok(t)
     }
 

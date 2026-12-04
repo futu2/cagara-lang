@@ -1,6 +1,23 @@
 # Changelog
 
 ## Unreleased
+- **`nothing` is a literal, not a prelude definition.** It was
+  `nothing : expr ?g ?r (maybe ?a) = sql "NULL"` in the prelude, and the
+  normalizer recognised the NULL *value* by matching that template's text
+  (`sql.trim() == "NULL"`) to rewrite `x == nothing` as `x IS NULL`. `nothing`
+  is now one of the language's literals, beside `true` and `false`:
+
+  ```cagara
+  -- no prelude
+  n : expr ?g ?r (maybe int) = nothing
+  ```
+
+  Its type is `expr ?g ?r (maybe ?a)` — the scheme the prelude used to declare —
+  and the rewrite tests the checked term (`Lit::Null`), so an alias is the same
+  value and no library body is read. A prelude-free file can now write `nothing`,
+  which is what a value of the language should allow. The emitted SQL is
+  unchanged, and a definition that happens to be named `nothing` cannot shadow
+  the literal (the same way `true`/`false` cannot).
 - **The four set operations are one primitive with a checked tag.** `union`,
   `unionAll`, `intersect` and `except` share one type rule and one arity; only
   the SQL word differs. The word is now a tag on the definition:

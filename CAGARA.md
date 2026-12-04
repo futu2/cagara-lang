@@ -273,7 +273,8 @@ Names are case-sensitive. A column name must match `[A-Za-z_][A-Za-z0-9_]*`; quo
 not representable. `import`, `as`, `sql`, `primitive`, `case`, and `let` are keywords only where a
 keyword is expected; they are legal field names (`.case`, `{ case = int }`). `in` is a contextual
 identifier: it ends a `let` binding's value, but remains the prelude's `inList` alias elsewhere.
-`true` and `false` are boolean literals, not names.
+`true` and `false` are boolean literals, and `nothing` is the `NULL` literal; none of them is a
+name.
 
 ### 2.2 Literals
 
@@ -284,9 +285,11 @@ identifier: it ends a `let` binding's value, but remains the prelude's `inList` 
 | `1.0e3`, `1.5e-2` | `float` | exponent allowed only with a decimal point |
 | `"text"` | `string` | must close on the same line |
 | `true`, `false` | `bool` | lowercase |
+| `nothing` | `maybe a` | SQL `NULL`; `x == nothing` is `x IS NULL` (§7.5) — a literal, not a name |
 
-Strings understand `\n`, `\t`, `\\`, `\"`. Any other `\x` is kept literally. There is no SQL
-`NULL` literal; use `nothing` (§7.5). There are no multiline strings and no interpolation.
+Strings understand `\n`, `\t`, `\\`, `\"`. Any other `\x` is kept literally. The SQL `NULL`
+literal is `nothing`, whose type is `maybe a` at any phase. There are no multiline strings and no
+interpolation.
 
 Negative numbers use unary `-`, which is part of the expression grammar. When a negative number is a
 function argument, parenthesize it:
@@ -1505,7 +1508,6 @@ coalesce   : expr ?g ?r ?a -> expr ?g ?r (maybe ?a) -> expr ?g ?r ?a
 coalesce   : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a)
 ??         : expr ?g ?r (maybe ?a) -> expr ?g ?r ?a -> expr ?g ?r ?a
 ??         : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a)
-nothing    : expr ?g ?r (maybe ?a)
 just       : expr ?g ?r ?a -> expr ?g ?r (maybe ?a)
 just       : expr ?g ?r (maybe ?a) -> expr ?g ?r (maybe ?a)
 nullIf     : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r (maybe ?a)
@@ -1515,6 +1517,9 @@ isTrue     : expr ?g ?r (maybe bool) -> expr ?g ?r bool
 eqMaybe    : expr col ?r (maybe ?a) -> expr col ?r (maybe ?a) -> expr col ?r bool
 whereTrue  : expr col ?r (maybe bool) -> query ?r -> query ?r     (the nullable filter)
 ```
+
+`nothing` itself is a **literal**, not a prelude name: it is listed in §2.2, typed `maybe a` at
+any phase.
 
 `coalesce fallback value` takes the nullable value **last**: `coalesce 0 .score`,
 `.score & coalesce 0`, and `.score ?? 0` all return `.score` when present and `0` otherwise.

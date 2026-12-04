@@ -1660,6 +1660,7 @@ fn lit_of(lit: &Lit) -> crate::ir::Lit {
         Lit::Float(value) => crate::ir::Lit::Float(value.clone()),
         Lit::Str(value) => crate::ir::Lit::Str(value.clone()),
         Lit::Bool(value) => crate::ir::Lit::Bool(*value),
+        Lit::Null => crate::ir::Lit::Null,
     }
 }
 

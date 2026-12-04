@@ -553,17 +553,16 @@ fn saturated<'a>(ev: &Normalizer<'a, 'a>, template: TemplateFn) -> Result<Value<
     )
 }
 
-/// Is this expression the `nothing` sentinel — a scalar template whose whole
-/// body is `NULL`, with no arguments?
+/// Is this expression the `nothing` literal?
 ///
-/// `nothing : expr ?g ?r (maybe ?a) = sql "NULL"` is the only way the language
-/// writes NULL, so a template of exactly `NULL` reached through a definition is
-/// that definition. It is recognised structurally rather than by name because
-/// `nothing` may be aliased (`n = nothing`).
+/// `nothing` is **core syntax**, a literal of type `maybe a`, so the node is a
+/// checked literal and this is a structural test on the language's own term —
+/// not a match on a template body. An alias (`n = nothing`) is the same
+/// literal, and a program cannot redefine the value by defining a name.
 fn is_null_sentinel(e: &CheckedExpr) -> bool {
     matches!(
         e.node(),
-        crate::checked::CheckedExprNode::Template { sql, args } if args.is_empty() && sql.trim() == "NULL"
+        crate::checked::CheckedExprNode::Lit(crate::ir::Lit::Null)
     )
 }
 

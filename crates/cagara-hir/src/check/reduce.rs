@@ -432,12 +432,18 @@ pub(crate) fn row_or_tail(fs: Vec<(String, Ty)>, tail: Ty) -> Ty {
     }
 }
 
-pub(crate) fn lit_name(l: &ast::Lit) -> &'static str {
+/// The default type a literal's value has, when it has one.
+///
+/// `nothing` is `None`: its type is `maybe ?a`, which is not a scalar name, and
+/// it is the one literal that is not *lifted* from a plain value — see
+/// `infer_lit`.
+pub(crate) fn lit_name(l: &ast::Lit) -> Option<&'static str> {
     match l {
-        ast::Lit::Int(_) => "int",
-        ast::Lit::Float(_) => "float",
-        ast::Lit::Str(_) => "string",
-        ast::Lit::Bool(_) => "bool",
+        ast::Lit::Int(_) => Some("int"),
+        ast::Lit::Float(_) => Some("float"),
+        ast::Lit::Str(_) => Some("string"),
+        ast::Lit::Bool(_) => Some("bool"),
+        ast::Lit::Null => None,
     }
 }
 

@@ -143,6 +143,10 @@ impl CheckedExpr {
             Lit::Float(_) => ScalarType::Float,
             Lit::Str(_) => ScalarType::String,
             Lit::Bool(_) => ScalarType::Bool,
+            // `nothing` is `maybe ?a`: the checked layer keeps the shape
+            // `maybe` and the value type unknown, which is what the checker
+            // recorded for the literal's `?a`.
+            Lit::Null => ScalarType::Maybe(Box::new(ScalarType::Unknown)),
         };
         CheckedExpr {
             phase: Phase::Const,

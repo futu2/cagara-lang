@@ -19,6 +19,10 @@ pub enum Lit {
     Float(String),
     Str(String),
     Bool(bool),
+    /// `nothing`: SQL `NULL`. A literal of the language, not a template body,
+    /// so `Is NULL` and the SQL text are decided by the emitter rather than
+    /// recovered from a prelude string.
+    Null,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

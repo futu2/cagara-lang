@@ -869,6 +869,7 @@ fn lit(l: &ir::Lit) -> Expr {
         ir::Lit::Float(f) => Expr::Number(f.clone()),
         ir::Lit::Str(s) => Expr::StringLiteral(s.clone()),
         ir::Lit::Bool(b) => Expr::Boolean(*b),
+        ir::Lit::Null => Expr::Null,
     }
 }
 

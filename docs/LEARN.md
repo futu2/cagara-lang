@@ -1955,6 +1955,25 @@ Placeholders are validated at the definition: they must be exactly `$1` through
 `$n`, each standing alone. `$0`, a gap such as `$1` and `$3`, a bare `$`, and a
 `$n` glued to a name are all reported there rather than reaching the backend.
 
+A template can also name one of its signature's variables as a **type hole**:
+`$name`, where the signature writes `?name`. The hole is replaced with the SQL
+spelling of the type that variable got **at that use** (`BIGINT`,
+`DOUBLE PRECISION`, `VARCHAR`, `BOOLEAN`, `DATE`, `TIMESTAMP`, `DECIMAL(p, s)`,
+or a digit for a `decimal` parameter), so one definition can mean different SQL
+at different types:
+
+```cagara-fragment
+castAs : expr col ?r ?a -> expr col ?r ?b = sql "CAST($1 AS $b)"
+
+users = ...   -- a query
+report = users & select { as_int = castAs .id, as_date = castAs .id }
+```
+
+`$name` is a *read* of the checker's own instantiation, not a second inference:
+the type was chosen when the definition was used, and the hole is written out at
+that point. A row, phase, or mapper variable has no spelling, and neither does
+`maybe` or `list`; naming one is reported at the template.
+
 Templates are parsed and rewritten for the target dialect, so dialect-specific
 spellings do not survive intact. For that reason the prelude's date and string
 operations call `CAGARA_*` intrinsics that the backend spells per dialect; an

@@ -120,17 +120,27 @@ fn check_placeholders(sql: &str, expression_args: usize) -> Result<()> {
         }
         let start = index;
         let mut end = index + 1;
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
+        // A digit run is an expression argument; an identifier is a type hole,
+        // naming a variable of the declared signature. The two kinds are told
+        // apart by the character after the `$`, which is why a template can use
+        // both without a second sigil.
+        let is_type_hole = bytes
+            .get(end)
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_');
+        if is_type_hole {
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+        } else {
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
         }
         if end == index + 1 {
             return Err(Error::new(format!(
                 "SQL template `{sql}`: a `$` at byte {start} is not a placeholder"
             )));
         }
-        let number = sql[index + 1..end]
-            .parse::<usize>()
-            .map_err(|_| Error::new("SQL template placeholder is too large"))?;
         let glued = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric() || byte == b'$';
         if in_string
             || bytes.get(end).copied().is_some_and(glued)
@@ -141,6 +151,20 @@ fn check_placeholders(sql: &str, expression_args: usize) -> Result<()> {
                 &sql[index..end]
             )));
         }
+        if is_type_hole {
+            // A type hole names a variable of the declared signature. Whether
+            // it *does* is the checker's answer (the signature's generalized
+            // variables are a scheme fact, not a spelling fact), so the name is
+            // resolved where the template is lowered — see
+            // `normalize::scalar::resolve_type_holes`, which has the scheme and
+            // the use's instantiation. This validator only settles syntax:
+            // the `$`, the identifier, and that neither sits in a string.
+            index = end;
+            continue;
+        }
+        let number = sql[index + 1..end]
+            .parse::<usize>()
+            .map_err(|_| Error::new("SQL template placeholder is too large"))?;
         if number == 0 {
             return Err(Error::new(format!(
                 "SQL template `{sql}`: placeholders are 1-based, so `${number}` is not an argument"
@@ -161,9 +185,13 @@ fn check_placeholders(sql: &str, expression_args: usize) -> Result<()> {
         )));
     }
     if highest < expression_args {
-        return Err(Error::new(
-            format!("template uses placeholders up to ${highest} but its signature has {expression_args} expression argument(s)"),
-        ));
+        return Err(Error::new(if highest == 0 {
+            format!(
+                "template has {expression_args} expression argument(s) but uses none; write `$1`, `$2`, … for each"
+            )
+        } else {
+            format!("template uses placeholders up to ${highest} but its signature has {expression_args} expression argument(s)")
+        }));
     }
     Ok(())
 }

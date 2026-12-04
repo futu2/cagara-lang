@@ -1711,7 +1711,25 @@ main = report
 Placeholders are `$1` ... `$n`, 1-based, standing alone in **expression position** (not inside a
 name, a string literal, or a type position such as `CAST(x AS $1)`), with no gaps. A template the SQL
 parser would silently shorten — one ending in an operator or a comma, like `$1 +` — is rejected
-rather than shipped. The body itself is not type checked. Avoid dialect-specific spellings: templates are
+rather than shipped. The body itself is not type checked.
+
+A template may also use a **type hole** `$name`, where `name` is a variable of its signature. It is
+replaced by the instantiated type's ANSI SQL spelling — `BIGINT`, `DOUBLE PRECISION`, `VARCHAR`,
+`BOOLEAN`, `DATE`, `TIMESTAMP`, `DECIMAL(p, s)`, or a number for a `decimal` parameter — so one
+definition can emit different SQL at each type:
+
+```cagara
+castAs : expr col ?r ?a -> expr col ?r ?b = sql "CAST($1 AS $b)"
+
+t : query { id = int } = table "public" "t"
+
+main : query { id = int, n = int, d = date } =
+  t & select { id = .id, n = castAs .id, d = castAs .id }
+```
+
+`castAs .id` is `CAST(id AS BIGINT)` where the result is `int` and `CAST(id AS DATE)` where it is
+`date`. A row, phase, or mapper variable has no spelling and is an error, as is a type outside the
+list above (`maybe`, `list`). Avoid dialect-specific spellings: templates are
 parsed and rewritten for the target dialect. Prefer naming a `CAGARA_*` intrinsic only in the
 prelude, not in user code.
 

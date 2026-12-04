@@ -1,6 +1,29 @@
 # Changelog
 
 ## Unreleased
+- **A template can name its type parameters.** A `sql` body may write a *type
+  hole* `$name` beside its value holes `$1`…: `name` is a variable of the
+  definition's declared signature, and the template is lowered with the type
+  that variable got **at that use**, spelled as ANSI SQL (`BIGINT`,
+  `DOUBLE PRECISION`, `VARCHAR`, `BOOLEAN`, `DATE`, `TIMESTAMP`,
+  `DECIMAL(p, s)`, or a decimal parameter's digits):
+
+  ```cagara
+  castAs : expr col ?r ?a -> expr col ?r ?b = sql "CAST($1 AS $b)"
+  ```
+
+  Two uses at two result types emit two different casts, which is what makes the
+  hole a piece of typing rather than a name for one fixed spelling. The
+  substitution reads the checker's recorded instantiation; it is not a second
+  inference. A row, phase, or mapper variable has no spelling and is a program
+  error at the template, as is `maybe`/`list`.
+
+  This removes the last place the kernel recognised a prelude template's text.
+  `avg` over `decimal` used to write `CAGARA_EXACT_AVG($1)` and the normalizer
+  injected the scale by matching that exact string; the definition is now
+  `sql "CAGARA_EXACT_AVG($1, $s)"`, the rule is stated in the signature, and the
+  emitted SQL is unchanged.
+
 - **Frames are data: eight primitives and two types leave the kernel.** A window
   frame was built by `rows`/`range`/`groups` and five bound primitives, with a
   `frame` and a `bound` type of its own. It is now an ordinary record that the

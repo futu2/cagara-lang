@@ -72,6 +72,16 @@ impl Instance {
         }
     }
 
+    /// The type a scheme variable was instantiated with, by generalized index.
+    ///
+    /// This is what a template's type hole reads: the index is the position in
+    /// the definition's `gens`, which is the order its signature's variables
+    /// were generalized in. `None` when this use did not record one — a
+    /// variable that no argument or expected type determined.
+    pub(crate) fn arg(&self, gen: u32) -> Option<&Ty> {
+        self.args.get(&gen)
+    }
+
     pub(crate) fn result(&self) -> Option<ScalarType> {
         self.result
             .as_ref()

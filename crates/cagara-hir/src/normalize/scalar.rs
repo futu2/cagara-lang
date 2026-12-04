@@ -144,7 +144,7 @@ pub(crate) fn template_value<'a>(
     expr: &'a Expr,
     sql: &str,
     def: usize,
-    instance_result: Option<ScalarType>,
+    instance: &crate::check::Instance,
 ) -> Result<Value<'a>, Control> {
     let origin = Origin::new(module, expr.span);
     let kind = ev.declared_template_kind(module, def);
@@ -153,23 +153,27 @@ pub(crate) fn template_value<'a>(
     // declared type includes it as the first arrow, while `TemplateFn::arity`
     // counts only the values that become `$n` placeholders.
     let arity = ev.declared_arity(module, def) - usize::from(kind == TemplateKind::Win);
-    let ty = instance_result
+    let ty = instance
+        .result()
         .or_else(|| ev.result_scalar(module, def))
         .or_else(|| ev.ty(module, expr))
         .unwrap_or(ScalarType::Unknown);
+    let resolved = resolve_type_holes(ev, sql, Some((module, def)), instance, origin)?;
     if arity == 0 && kind != TemplateKind::Win {
         // A template with no arguments is already saturated: applying it is not
         // a step, so the value *is* the checked expression.
-        return build(sql, kind, None, Vec::new(), origin, ty);
+        return build(&resolved, kind, None, Vec::new(), origin, ty);
     }
     Ok(Value::Template(TemplateFn {
-        sql: sql.to_string(),
+        sql: resolved,
         kind,
         arity,
         spec: None,
         args: Vec::new(),
         origin,
         ty,
+        site: Some((module, def)),
+        instance: instance.clone(),
     }))
 }
 
@@ -192,6 +196,8 @@ pub(crate) fn template<'a>(
         args: Vec::new(),
         origin: Origin::new(module, expr.span),
         ty: ScalarType::Unknown,
+        site: None,
+        instance: crate::check::Instance::default(),
     }))
 }
 
@@ -436,6 +442,87 @@ fn distinct_template(sql: &str) -> String {
     }
 }
 
+/// Substitute a template's type holes with the spelling the checker recorded.
+///
+/// A hole is `$` followed by an identifier — a variable of the definition's
+/// **declared signature** — and the text it becomes is the instantiated type's
+/// SQL spelling (`check::ty::sql_type_spelling`). The substitution is therefore
+/// a *read* of the checker's own instantiation, not a second inference: at the
+/// use site the checker already chose a type for every variable of the scheme.
+///
+/// Value holes (`$1`, `$2`, …) are left in place: they belong to the backend's
+/// template parser, which turns each into the argument's SQL.
+fn resolve_type_holes(
+    ev: &Normalizer<'_, '_>,
+    sql: &str,
+    site: Option<(usize, usize)>,
+    instance: &crate::check::Instance,
+    origin: Origin,
+) -> Result<String, Control> {
+    let bytes = sql.as_bytes();
+    if !bytes.contains(&b'$') {
+        return Ok(sql.to_string());
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut index = 0;
+    // A tag inside a SQL string is text, not a hole; the same rule the value
+    // placeholders follow, and the validator (`elaborate.rs`) enforces it for
+    // definition bodies.
+    let mut in_string = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\'' {
+            if in_string && bytes.get(index + 1) == Some(&b'\'') {
+                out.push_str("''");
+                index += 2;
+                continue;
+            }
+            in_string = !in_string;
+            out.push('\'');
+            index += 1;
+            continue;
+        }
+        if byte != b'$' || in_string {
+            let ch = sql[index..].chars().next().unwrap();
+            out.push(ch);
+            index += ch.len_utf8();
+            continue;
+        }
+        let start = index + 1;
+        let ident = bytes
+            .get(start)
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_');
+        if !ident {
+            // A value hole: copy and let the backend replace it.
+            out.push('$');
+            index = start;
+            continue;
+        }
+        let mut end = start;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            end += 1;
+        }
+        let name = &sql[start..end];
+        let Some((module, def)) = site else {
+            return Err(Control::Program(
+                crate::core::Error::new(format!(
+                    "`${name}` is a type hole, and a type hole needs a definition body: its \
+                     signature is what names the variable"
+                ))
+                .at(origin),
+            ));
+        };
+        let text = ev
+            .input
+            .type_check()
+            .template_hole(module, def, name, instance)
+            .map_err(|message| Control::Program(crate::core::Error::new(message).at(origin)))?;
+        out.push_str(&text);
+        index = end;
+    }
+    Ok(out)
+}
+
 /// Build the checked expression a saturated template denotes.
 fn saturated<'a>(ev: &Normalizer<'a, 'a>, template: TemplateFn) -> Result<Value<'a>, Control> {
     // A polymorphic template can also be partially known (`maybe Unknown`).
@@ -447,8 +534,15 @@ fn saturated<'a>(ev: &Normalizer<'a, 'a>, template: TemplateFn) -> Result<Value<
             .filter(ScalarType::is_concrete)
             .unwrap_or(template.ty)
     };
-    build(
+    let sql = resolve_type_holes(
+        ev,
         &template.sql,
+        template.site,
+        &template.instance,
+        template.origin,
+    )?;
+    build(
+        &sql,
         template.kind,
         template.spec,
         template.args,
@@ -522,30 +616,6 @@ fn build<'a>(
             return Ok(Value::Scalar(rewritten));
         }
     }
-    // Carry the declared decimal scale through erasure. It is a SQL literal,
-    // not a second value argument to filtered/distinct/window combinators.
-    let scaled;
-    let sql = if sql == "CAGARA_EXACT_AVG($1)" {
-        fn scale(ty: &ScalarType) -> Option<u32> {
-            match ty {
-                ScalarType::Decimal { scale, .. } => Some(*scale),
-                ScalarType::Maybe(inner) => scale(inner),
-                _ => None,
-            }
-        }
-        let s = scale(&ty)
-            .or_else(|| args.first().and_then(|x| scale(x.ty())))
-            .ok_or_else(|| {
-                Control::Program(
-                    crate::core::Error::new("decimal avg requires a concrete input scale")
-                        .at(origin),
-                )
-            })?;
-        scaled = format!("CAGARA_EXACT_AVG($1, {s})");
-        &scaled
-    } else {
-        sql
-    };
     let built = match kind {
         TemplateKind::Scalar => CheckedExpr::template(sql, args, ty, origin),
         TemplateKind::Agg => CheckedExpr::agg_template(sql, args, ty, origin),

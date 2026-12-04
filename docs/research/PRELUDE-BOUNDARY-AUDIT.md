@@ -1,31 +1,36 @@
 # The Rust/prelude boundary, second audit
 
 > Dated record, 2026-12-04, measured on `608aa1e` ("Make the prelude carry its
-> logic"). It asks the question the previous round asked, of what is left: what is
-> in Rust because the language cannot say it, and what is in Rust because writing
-> it there was easier? The first audit moved `semiJoin`/`antiJoin`, `nullsLast`,
-> the join rows, 23 dead type rules, and about forty template bodies into the
-> prelude or out of the compiler. This one records what remains, what can still
-> move, and what cannot.
+> logic") and updated after the round that acted on it: window frames are now
+> data in the prelude (see `CHANGELOG.md`), so the section that proposed that
+> move is gone and the counts below are the tree as it stands. It asks the
+> question the previous round asked, of what is left: what is in Rust because the
+> language cannot say it, and what is in Rust because writing it there was
+> easier? The first audit moved `semiJoin`/`antiJoin`, `nullsLast`, the join
+> rows, 23 dead type rules, and about forty template bodies into the prelude or
+> out of the compiler. This one records what remains, what can still move, and
+> what cannot.
 
 ## 1. Measurement
 
-Current tree (`prelude/*.cagara`, top-level definition sites):
+Current tree (`prelude/*.cagara`, as `cagara doc --prelude` counts them, plus
+the compiler's own tables):
 
 | | count |
 |---|---|
-| definition sites | 329 |
-| distinct names | 237 |
-| whole-body `sql "…"` templates | 192 |
-| equations (`= expr`, lambdas, records) | 84 |
-| `primitive "…"` definitions | 53 |
-| distinct primitives | 44 |
+| definition sites | 237 |
+| `primitive "…"` definitions | 37 |
+| distinct primitives (`primitive.rs` `PRIMS`) | 36 |
 | primitives with a stage contract | 10 |
 | `CAGARA_*` intrinsics in Rust | 45 |
 
+The frame primitives are gone: eight definitions, two type constructors, a
+normalizer module and three value variants became ten record definitions and one
+interpreter at the window boundary.
+
 The shape is the point: the SQL vocabulary is already a library. Every definition
 is either a term of the core language or a typed SQL spelling; there is no third
-kind. The remaining Rust is the 44 primitives, the type-level row algebra the
+kind. The remaining Rust is the 36 primitives, the type-level row algebra the
 prelude's signatures use, and the dialect intrinsics.
 
 ## 2. The criterion
@@ -42,9 +47,9 @@ It **must** stay in the core iff one of these holds:
 | **C5** | it is a target- or type-determined SQL spelling | the `CAGARA_*` intrinsics |
 
 Anything outside C1–C5 is a prelude equation waiting to be written. The rest of
-this note applies the criterion to every one of the 44.
+this note applies the criterion to every one of the 36.
 
-## 3. The 44, classified
+## 3. The 36, classified
 
 Notation: **core** = no term of the core denotes it; **move** = a prelude equation
 (or ordinary data) denotes it today; **move?** = expressible but at a stated cost.
@@ -93,118 +98,9 @@ Three notes:
 | `nullsFirst` | C4 | consumes the existential package and flips one bit. |
 | `sortkey`'s `?r` | C4 | the existential itself. |
 
-### 3.3 Window frame data (move): 8
+## 4. What is not movable
 
-`rows`, `range`, `groups`, `unboundedPreceding`, `unboundedFollowing`,
-`currentRow`, `preceding`, `following`.
-
-These are the only primitives that are **data**, not operations: they build a
-`Frame`/`Bound` value that `over` validates and the backend reads. There is no
-reason for the core to own the constructors. This is §4.
-
-## 4. Frames are data — the one real move
-
-### 4.1 What they cost today
-
-Eight primitives, two opaque base types (`frame`, `bound`), one normalizer module,
-and three `Value` variants exist only to build frame data:
-
-| location | what |
-|---|---|
-| `cagara-hir/src/primitive.rs:64–73,123–130,161–172` | the eight variants, names, arities |
-| `cagara-hir/src/normalize/frame.rs` (129 lines) | `Frame`/`Bound` constructors and the `Fold` accumulator |
-| `cagara-hir/src/normalize/mod.rs:247–256` | `Value::Frame`, `Value::Bound`, `Value::Fold` |
-| `cagara-hir/src/check/reduce.rs:327–328` | `frame`, `bound` type constructors |
-| `prelude/aggregate.cagara` | eight `primitive` definitions |
-
-`frame` and `bound` are also the only compile-time-only base *types* in the
-language that denote data. `sortkey` is compile-time-only too, but it packages an
-expression (C4). A frame has no expression inside it: its parts are a unit name
-and integer offsets. That is a record.
-
-### 4.2 Proposed representation
-
-```cagara
--- A bound is which edge it is and, for the two offset forms, how far.
-unboundedPreceding : { at = string, offset = int } =
-  { at = "unboundedPreceding", offset = 0 }
-
-currentRow : { at = string, offset = int } = { at = "currentRow", offset = 0 }
-
-preceding : int -> { at = string, offset = int } = n => { at = "preceding", offset = n }
-
-following : int -> { at = string, offset = int } = n => { at = "following", offset = n }
-
-rows : { at = string, offset = int }
-    -> { at = string, offset = int }
-    -> { unit = string, start = { at = string, offset = int },
-         end   = { at = string, offset = int } } = start => end =>
-  { unit = "rows", start = start, end = end }
-```
-
-`range` and `groups` are the same equation with a different `unit` word.
-`unboundedFollowing` is `{ at = "unboundedFollowing", offset = 0 }`.
-
-The signature is verbose because the language has no type abbreviations. That is
-the honest price; the alternative is keeping two opaque types so that eight
-signatures are short. Verbosity in a library is cheaper than a constructor in the
-kernel.
-
-### 4.3 What the core keeps
-
-The core keeps exactly the **validation** and the **interpretation**:
-
-```text
-Frame  ::= ROWS | RANGE | GROUPS  ×  Bound × Bound
-Bound  ::= unboundedPreceding | unboundedFollowing | currentRow
-         | preceding n | following n
-wf     : Frame → Prop          -- start ≠ unboundedFollowing,
-                               -- end ≠ unboundedPreceding
-```
-
-`wf` is `checked::frame`; it runs when `over` reads the record. A malformed frame
-is a `Control::Program` error at the window spec, not a compiler fault. The IR
-`Frame`/`Bound` types remain — the backend needs them — but they are now an
-*interpretation* of a prelude value, not a surface constructor.
-
-### 4.4 Theorem worth stating
-
-> **Frames are data.** There is no frame former in the core. A window frame is a
-> closed value of an ordinary record type; `over` accepts it iff `wf` holds; every
-> frame operation (`rows`, `range`, `groups`, the five bounds) is a prelude
-> equation. The only frame rule in the core is the interpretation at the window
-> boundary.
-
-This is the shape a minimal core should have: constructors for *semantic* things
-(phases, relations, existentials) and data for *shapes*.
-
-### 4.5 Consequences
-
-* Primitive count: 44 → 36 (−18%).
-* Type constructors: `frame` and `bound` leave `CONS`.
-* `normalize/frame.rs` and the `Fold` accumulator are deleted.
-* Frame offsets become value-typed `int`s instead of `expr ?g ?r int`, so
-  "a frame offset takes an int literal" (`normalize/frame.rs:110`) becomes a type
-  error rather than a normalizer refusal — an earlier and better diagnostic.
-* SQL is unchanged if the interpreter builds the same `Frame` value.
-* The checker gains one function that types the frame record in `winspec`, and the
-  normalizer gains one that reads it. Both are the boundary rules, not
-  constructors.
-
-### 4.6 Test surface
-
-* `check/tests.rs`: a frame with a non-literal offset, a frame with a wrong field,
-  `rows 1 2` (an `int` where a bound is expected), an impossible frame.
-* `cagara-sql/src/tests.rs`: all three units and the five bounds still lower to
-  the same SQL (`3300`-range tests, `running_total_frame`).
-* `cagara-cli/tests/docs_are_true.rs:300` lists `frame`/`bound` among type names;
-  that list shrinks.
-* `docs/LEARN.md` §“Frames” is unchanged in *surface* syntax — the names and
-  argument order stay exactly as written today.
-
-## 5. What is not movable
-
-### 5.1 `lift`
+### 4.1 `lift`
 
 The implementation (`normalize/value.rs::saturated_lift`) re-types the inner
 expression from `maybe a` to `a`, applies the function, and wraps the result with
@@ -216,7 +112,7 @@ any expression claim non-nullability, which is the one property the type system
 exists to keep. `lift` is not a function over values; it is a functor map at the
 SQL boundary. Core.
 
-### 5.2 `in`
+### 4.2 `in`
 
 `in [1, 2, 3] .x` consumes a **list value** and turns its elements into the
 syntactic argument list of `IN`. The prelude can build a list, but it cannot
@@ -224,7 +120,7 @@ splice one into an operator's arity. This is list elimination at the SQL
 boundary, and the same limitation that keeps `listMap`/`listFilter` out of the
 language (`docs/PLAN.md`). Core.
 
-### 5.3 `filtered`, `distinctAgg`, `over`, `arrayAggBy`
+### 4.3 `filtered`, `distinctAgg`, `over`, `arrayAggBy`
 
 Each takes an **aggregate term** and changes how that term is emitted:
 `SUM(x)` becomes `SUM(CASE WHEN p THEN x END)`, `SUM(DISTINCT x)`, a window call,
@@ -233,13 +129,13 @@ definition's SQL template and rewrites it — a template's body is opaque text t
 the checker (`CORE.md` §5), and a Cagara function receives its argument as a
 value, not as SQL. These are the aggregate-layer binders; the core must own them.
 
-### 5.4 `group`, `rollup`, `cube`
+### 4.4 `group`, `rollup`, `cube`
 
 A phase coercion and, for the latter two, a nullability rule (`maybe a` because a
 subtotal row has no key). A prelude function cannot change a phase or a type
 constructor; that is what the checker is for. Core.
 
-### 5.5 The `KeyMap`/`ValueMap` type-level algebra
+### 4.5 The `KeyMap`/`ValueMap` type-level algebra
 
 `prefix`, `suffix`, `omit`, `rename` and `mapValue` are assigned types by row
 functions written in Rust: `keyMap (prependSym ?k) ?r`, `removeKey ?k ?r`,
@@ -262,7 +158,7 @@ The honest claim is: **the label algebra is the price of precise column typing
 through renaming stages.** It is a core feature because the library's signatures
 use it, and the library cannot express it.
 
-### 5.6 The intrinsics
+### 4.6 The intrinsics
 
 Forty-five `CAGARA_*` names in `cagara-sql/src/intrinsics.rs`. They are not
 language logic; they are the FFI to the target. The test for "could this be a
@@ -283,7 +179,7 @@ change a result, a type, or the set of targets that accept the query?
 * The rest are spelling differences (`LENGTH`/`CHAR_LENGTH`, `INSTR`/`POSITION`,
   `LEFT` with negative lengths, `TRY_CAST` vs `CAST`, array functions). Not logic.
 
-## 6. Secondary candidates (measured, not recommended yet)
+## 5. Secondary candidates (measured, not recommended yet)
 
 * **`whereTrue`.** It is `__where` with a `maybe bool` signature; the emitted SQL
   is the predicate itself. A prelude definition would be `p => where (isTrue p)`,
@@ -302,7 +198,7 @@ change a result, a type, or the set of targets that accept the query?
   SQL name for the field; this is the "spelling vs composition" line, and the
   prelude's rule is to keep the spelling.
 
-## 7. The paper framing
+## 6. The paper framing
 
 The boundary is not "what is convenient to write in Rust". It is:
 
@@ -328,6 +224,7 @@ relations table, filter, project (select/update/agg), join (4), set (4),
 phases    const ≤ col ≤ win, const ≤ agg, partial join
 ```
 
-`frame` and `bound` leave this list. That is the concrete result this audit can
-offer: one opaque family fewer, eight primitives fewer, and a theorem that says
-why.
+The frames round acted on exactly this list: `frame` and `bound` left the type
+system, and eight constructors became data. That is the concrete result this
+audit can offer: one opaque family fewer, eight primitives fewer, and a theorem
+that says why.

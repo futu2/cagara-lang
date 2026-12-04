@@ -363,7 +363,7 @@ impl<'a> Normalizer<'a, 'a> {
         let result = match &body.kind {
             ExprKind::Primitive(name) => scalar::primitive(self, module, body, name),
             ExprKind::Sql(sql) => {
-                scalar::template_value(self, module, body, sql, def, env.instance.result())
+                scalar::template_value(self, module, body, sql, def, &env.instance)
             }
             // Any other body is an ordinary expression: an alias follows, a
             // lambda is a function value, an application is reduced.

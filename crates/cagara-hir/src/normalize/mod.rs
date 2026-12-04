@@ -366,6 +366,15 @@ pub(crate) struct TemplateFn {
     ty: crate::core::ScalarType,
     args: Vec<crate::checked::CheckedExpr>,
     origin: Origin,
+    /// The definition whose body this template is, and the instantiation of
+    /// its signature at this use.
+    ///
+    /// A type hole reads both: the body names a variable of the signature and
+    /// this is the type that variable got here. `None` for a `sql` written as
+    /// an expression rather than as a definition body — there is no signature
+    /// then, so a type hole has nothing to name.
+    site: Option<(usize, usize)>,
+    instance: crate::check::Instance,
 }
 
 /// An aggregate modifier awaiting its arguments.

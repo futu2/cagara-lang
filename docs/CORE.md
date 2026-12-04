@@ -319,10 +319,19 @@ three and the backend refuses rather than emitting SQL they reject — see
 
 A definition whose body is `sql "…"` is the only way to write SQL that the
 compiler does not construct. What is checked
-(`elaborate.rs::validate_template_definition` → `check_placeholders`):
+(`elaborate.rs::validate_template_definition` → `check_placeholders`, and
+`normalize::scalar::resolve_type_holes` at saturation):
 
-- placeholders are 1-based and stand alone (not inside a name or a string
-  literal), are neither missing nor past the declared arity;
+- **value placeholders** `$1`…`$n` are 1-based and stand alone (not inside a
+  name or a string literal), are neither missing nor past the declared arity;
+- **type holes** `$name` name a variable of the declared signature — `$s` is the
+  variable written `?s` — and are substituted with the type that variable got at
+  the use, spelled as ANSI SQL: `BIGINT`, `DOUBLE PRECISION`, `VARCHAR`,
+  `BOOLEAN`, `DATE`, `TIMESTAMP`, `DECIMAL(p, s)`, and, for a `decimal`'s
+  parameter, its digits. A row, phase, or mapper variable has no spelling and is
+  a program error at the template, as is a type outside that vocabulary
+  (`maybe`, `list`). The substitution is a *read* of the checker's recorded
+  instantiation (`check::Instance`), not a second inference;
 - the declared signature fixes the arity and the result kind
   (`check::core_facts::declared_template_kind`, re-exported as
   `check::declared_template_kind`), which decides whether the template becomes a

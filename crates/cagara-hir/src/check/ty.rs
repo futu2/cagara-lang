@@ -1523,6 +1523,46 @@ pub(crate) fn decode(origin: u32) -> (u32, usize) {
     }
 }
 
+/// The text a template's type hole substitutes.
+///
+/// A type hole is **text**, not a value: the template author writes the SQL the
+/// spelling belongs in, and the backend parses and re-renders it like any other
+/// template text. The vocabulary is ANSI (`BIGINT`, `DOUBLE PRECISION`,
+/// `VARCHAR`, `BOOLEAN`, `DATE`, `TIMESTAMP`, `DECIMAL(p, s)`), which is the
+/// same one the backend's cast constructors build, so the spelling names a
+/// *portable* type and the dialect renderer rewrites the parsed type per
+/// target.
+///
+/// A `Nat` prints as its digits: that is what a decimal's precision or scale
+/// is, and a template such as `CAGARA_EXACT_AVG($1, $s)` needs the number.
+/// Everything else that has no portable spelling — `maybe`, `list`, a row, an
+/// unresolved variable — is refused rather than printed as text the target
+/// cannot read.
+pub(crate) fn sql_type_spelling(t: &Ty) -> Result<String, String> {
+    match t {
+        Ty::Nat(n) => Ok(n.to_string()),
+        Ty::Con(name, args) if args.is_empty() => match *name {
+            "int" => Ok("BIGINT".into()),
+            "float" => Ok("DOUBLE PRECISION".into()),
+            "string" => Ok("VARCHAR".into()),
+            "bool" => Ok("BOOLEAN".into()),
+            "date" => Ok("DATE".into()),
+            "timestamp" => Ok("TIMESTAMP".into()),
+            other => Err(format!("`{other}` has no SQL type spelling")),
+        },
+        Ty::Con("decimal", args) if args.len() == 2 => match (&args[0], &args[1]) {
+            (Ty::Nat(precision), Ty::Nat(scale)) => Ok(format!("DECIMAL({precision}, {scale})")),
+            _ => Err("the precision and scale of this `decimal` are not known at this use".into()),
+        },
+        Ty::Con("maybe", _) => {
+            Err("`maybe` has no SQL type spelling: nullability is not part of a SQL type".into())
+        }
+        Ty::Con("list", _) => Err("`list` has no portable SQL type spelling".into()),
+        Ty::Con(name, _) => Err(format!("`{name}` has no SQL type spelling")),
+        _ => Err("the type is not known at this use".into()),
+    }
+}
+
 #[cfg(test)]
 mod strip_expr_tests {
     use super::*;

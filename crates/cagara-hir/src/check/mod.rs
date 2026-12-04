@@ -444,6 +444,83 @@ impl TypeCheck {
         scheme_result_scalar(&s.ty)
     }
 
+    /// The text one type hole of a template denotes at one use.
+    ///
+    /// The hole names a variable of the definition's **declared signature**;
+    /// the type that variable got at this use is what the checker recorded in
+    /// `instance`. Resolving therefore needs no inference of its own — the
+    /// substitution has already happened, and this reads it.
+    ///
+    /// The variable must be a *value* type: `?r`, `?g` and the mapper variables
+    /// name things that have no SQL spelling, so naming one in a hole is a
+    /// program error rather than an empty substitution.
+    pub(crate) fn template_hole(
+        &self,
+        module: usize,
+        def: usize,
+        name: &str,
+        instance: &Instance,
+    ) -> Result<String, String> {
+        let Some(scheme) = self
+            .modules
+            .get(module)
+            .and_then(|m| m.schemes.get(&(module, def)))
+        else {
+            return Err(format!(
+                "`${name}` is a type hole, and this template's definition has no checked signature"
+            ));
+        };
+        let Some((index, info)) = scheme
+            .gens
+            .iter()
+            .enumerate()
+            .find(|(_, gen)| gen.name.as_deref() == Some(name))
+        else {
+            let variables: Vec<&str> = scheme
+                .gens
+                .iter()
+                .filter_map(|gen| gen.name.as_deref())
+                .collect();
+            return Err(format!(
+                "`${name}` is not a type variable of this signature{}",
+                if variables.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (its variables are {})", variables.join(", "))
+                }
+            ));
+        };
+        match info.kind {
+            Kind::Type => {}
+            Kind::Row => {
+                return Err(format!(
+                    "`${name}` is a row variable; a type hole must be a value type"
+                ))
+            }
+            Kind::Phase => {
+                return Err(format!(
+                    "`${name}` is a phase variable; a type hole must be a value type"
+                ))
+            }
+            Kind::KeyMap => {
+                return Err(format!(
+                    "`${name}` is a key-mapper variable; a type hole must be a value type"
+                ))
+            }
+            Kind::ValueMap => {
+                return Err(format!(
+                    "`${name}` is a value-mapper variable; a type hole must be a value type"
+                ))
+            }
+        }
+        let Some(ty) = instance.arg(index as u32) else {
+            return Err(format!(
+                "the type of `${name}` is not known at this use, so it cannot fill a type hole"
+            ));
+        };
+        sql_type_spelling(ty).map_err(|message| format!("`${name}`: {message}"))
+    }
+
     /// What shape a definition's scheme has, structurally.
     ///
     /// This is the accessor to branch on: it distinguishes "a function taking a

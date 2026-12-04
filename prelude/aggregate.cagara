@@ -63,10 +63,10 @@ avg : expr col ?r (maybe int) -> expr agg ?r (maybe float) = sql "AVG($1)"
 avg : expr col ?r (maybe float) -> expr agg ?r (maybe float) = sql "AVG($1)"
 
 avg : expr col ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s)) =
-  sql "CAGARA_EXACT_AVG($1)"
+  sql "CAGARA_EXACT_AVG($1, $s)"
 
 avg : expr col ?r (maybe (decimal ?p ?s)) -> expr agg ?r (maybe (decimal 38 ?s)) =
-  sql "CAGARA_EXACT_AVG($1)"
+  sql "CAGARA_EXACT_AVG($1, $s)"
 
 --- Smallest value in the group; NULL for an empty group.
 min : expr col ?r ?a -> expr agg ?r (maybe ?a) = sql "MIN($1)"

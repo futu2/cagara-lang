@@ -1440,3 +1440,80 @@ fn a_shared_join_column_is_renamed_and_usable() {
     assert!(sql.contains("t2.id AS right_id"), "{sql}");
     assert!(sql.contains("t1.id"), "{sql}");
 }
+
+/// A template's type hole is filled with the type **each use** chose.
+///
+/// `castAs` writes `$b`, naming the result variable `?b`. Only the use site's
+/// expected type decides that variable, and the hole is substituted with the
+/// instantiated type's SQL spelling — so two uses at two types emit two
+/// different casts. That is what makes a hole a piece of *typing* rather than a
+/// name for one fixed spelling.
+#[test]
+fn a_type_hole_follows_the_type_each_use_chose() {
+    let dir = TempDir::new("type-hole");
+    let path = dir.write(
+        "q.cagara",
+        "castAs : expr col ?r ?a -> expr col ?r ?b = sql \"CAST($1 AS $b)\"\n\
+         t : query { id = int } = table \"s\" \"t\"\n\
+         main : query { id = int, n = int, d = date } = t & select { id = .id, n = castAs .id, d = castAs .id }\n",
+    );
+    let out = run(&path);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let sql = stdout(&out);
+    assert!(sql.contains("CAST(id AS BIGINT)"), "{sql}");
+    assert!(sql.contains("CAST(id AS DATE)"), "{sql}");
+}
+
+/// A type hole names a *value* variable; a row variable has no SQL spelling.
+#[test]
+fn a_type_hole_must_name_a_value_variable() {
+    let dir = TempDir::new("type-hole-row");
+    let path = dir.write(
+        "q.cagara",
+        "f : expr col ?r int -> expr col ?r int = sql \"CAGARA_X($1, $r)\"\n\
+         t : query { id = int } = table \"s\" \"t\"\n\
+         main : query { id = int, x = int } = t & select { id = .id, x = f .id }\n",
+    );
+    let out = run(&path);
+    assert_ne!(out.status.code(), Some(0));
+    let err = stderr(&out);
+    assert!(err.contains("is a row variable"), "{err}");
+    assert!(err.contains("must be a value type"), "{err}");
+}
+
+/// A type hole that names no variable of the signature is a definition error,
+/// and the message lists the variables the signature does have.
+#[test]
+fn an_unknown_type_hole_names_the_signature_variables() {
+    let dir = TempDir::new("type-hole-unknown");
+    let path = dir.write(
+        "q.cagara",
+        "f : expr col ?r int -> expr col ?r int = sql \"CAGARA_X($1, $nope)\"\n\
+         t : query { id = int } = table \"s\" \"t\"\n\
+         main : query { id = int, x = int } = t & select { id = .id, x = f .id }\n",
+    );
+    let out = run(&path);
+    assert_ne!(out.status.code(), Some(0));
+    let err = stderr(&out);
+    assert!(err.contains("`$nope` is not a type variable"), "{err}");
+    assert!(err.contains("its variables are r"), "{err}");
+}
+
+/// A decimal average needs its input scale in the SQL, and gets it from the
+/// type through a hole — not from a string the normalizer recognises.
+#[test]
+fn a_decimal_average_takes_its_scale_from_the_type_hole() {
+    let dir = TempDir::new("type-hole-decimal-avg");
+    let path = dir.write(
+        "q.cagara",
+        "t : query { id = int, amount = decimal 12 2 } = table \"s\" \"t\"\n\
+         main : query { id = int, a = maybe (decimal 38 2) } = t & agg { id = group .id, a = avg .amount }\n",
+    );
+    let out = cagara([
+        path.into_os_string(),
+        OsStr::new("--dialect").into(),
+        OsStr::new("postgres").into(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("DECIMAL(38, 2)"), "{}", stdout(&out));
+}

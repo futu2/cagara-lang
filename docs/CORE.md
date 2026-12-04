@@ -364,6 +364,32 @@ text with typed holes. That is a deliberate trade: the prelude is written this
 way so that adding a function needs no Rust, and a template that names a
 nonexistent SQL function fails at the database, not in the checker.
 
+### The Rust/prelude boundary
+
+A definition belongs in the prelude exactly when it denotes a term of the core
+calculus. It **must** stay in the core when one of the following holds:
+
+- **C1** — it constructs a relational node, or consumes a query as a value
+  (`table`, the stages, the joins, the set operation, `unnest`, `markExists`);
+- **C2** — it changes a phase or eliminates a type former (`group`, `grouping`,
+  `in`, `lift`);
+- **C3** — it is a higher-order form whose argument must reach SQL as SQL
+  (`filtered`, `distinctAgg`, `over`, `arrayAggBy`);
+- **C4** — it packages a value type existentially (`sortKey`, `sortkey ?r`,
+  `nullsFirst`);
+- **C5** — it is a target- or type-determined SQL spelling (the `CAGARA_*`
+  intrinsics).
+
+Two corollaries the language uses. First, a primitive **variant** that only
+selects a SQL word and shares the type rule is data, so it belongs in a label or
+a tag — `grouping "rollup"`, `sortKey "asc"`, `primitive "__set:union"`. Second,
+*shapes* are data while *operations* are constructors: a window frame is an
+ordinary record, not a primitive. The one large piece of Rust that cannot move is
+the label algebra — the type-level row functions (`keyMap`, `merge`,
+`joinOverlay`, `mapValue`, `removeKey`) that `prefix`, `suffix`, `omit`,
+`rename` and `mapValue` are typed with; the library cannot express a type-level
+function, so it is a core feature rather than library logic.
+
 ## 6. Failure modes
 
 `normalize/mod.rs::Control` is the normalizer's only refusal, and its fault class is

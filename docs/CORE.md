@@ -275,15 +275,18 @@ is what preserves SQL `FILTER`'s empty-group behaviour (`NULL` for the value
 aggregates, `0` for the counts), and the `CASE` spelling needs no
 dialect-specific lowering.
 
-**Comparing against the literal `nothing` is a core normalization law**, not a
-library behaviour. SQL has no value equality with NULL, so `x = NULL` is NULL for
-every row and a predicate on it would keep nothing — the opposite of what `where
-(.m != nothing)` reads as. The normalizer rewrites the comparison to `IS NULL` /
-`IS NOT NULL` (`normalize/scalar.rs::rewrite_null_comparison`). The sentinel is
-the language's `nothing` **literal** (`ast::Lit::Null`, then `ir::Lit::Null`), so
-the rule is a test on a core term rather than on a template body: an alias
-(`n = nothing`) is the same value, and the signature's `maybe bool` result stays
-sound because the rewritten value is a `bool` that is never NULL.
+**Comparing against the literal `nothing` is emitted as `IS NULL`**, because SQL
+has no value equality with NULL: `x = NULL` is NULL for every row, so a
+predicate on it would keep nothing — the opposite of what `where (.m != nothing)`
+reads as. This is the one rule about the *emitted* SQL, and it lives in the SQL
+backend (`cagara-sql/src/stage.rs::rewrite_null_comparison`), where the `=`
+spelling is read and three-valued logic is the target's business: the kernel
+normalizes `x == nothing` to the `_==_` template with the `nothing` literal as
+its argument, exactly as written. The sentinel is the language's **literal**
+(`ast::Lit::Null`, then `ir::Lit::Null`), so an alias (`n = nothing`) is the same
+value, and the signature's `maybe bool` result stays sound because the rewritten
+value is a `bool` that is never NULL. `nothing == nothing` is left as
+`NULL = NULL` (unknown), which is honest.
 
 Nullable values are not silently coerced. The prelude provides the operators:
 `coalesce d x` (`sql "COALESCE($2, $1)"`) and infix `x ?? d`, `just`,

@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- **The `IS NULL` rewrite moved into the SQL backend.** `x == nothing` used to be
+  rewritten to `x IS NULL` by the normalizer, which matched the `_==_`
+  template's text (`$1 = $2`) — the one place the kernel still read a library's
+  spelling to decide a meaning. The kernel now normalizes the comparison to the
+  template as written, with the `nothing` literal as its argument, and the
+  backend rewrites the *parsed* template: an equality with a NULL literal becomes
+  `IS [NOT] NULL`, whatever spelling the template used (`$1=$2`, `$1 != $2`).
+  That is where the rule belongs: it is a fact about SQL's `=`, not about the
+  language. The emitted SQL is unchanged, the checked type stays `maybe bool`,
+  and `nothing == nothing` is still left as `NULL = NULL` (unknown).
 - **`nothing` is a literal, not a prelude definition.** It was
   `nothing : expr ?g ?r (maybe ?a) = sql "NULL"` in the prelude, and the
   normalizer recognised the NULL *value* by matching that template's text

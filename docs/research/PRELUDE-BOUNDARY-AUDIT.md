@@ -33,8 +33,9 @@ primitive table lost two variants.
 
 `nothing` moved the other way: it was a prelude definition (`sql "NULL"`) and is
 a **core literal** now (`ast::Lit::Null`), so the NULL value no longer depends on
-a template body. The comparison it is rewritten against still names the `_==_`
-template, which is the operator's own spelling — see §4.5's note on templates.
+a template body. Comparing against it is emitted as `IS NULL` by the SQL backend
+(`cagara-sql/src/stage.rs`), where the `=` spelling lives; the kernel emits the
+template as written, so no phase above the backend reads a library's text.
 
 The shape is the point: the SQL vocabulary is already a library. Every definition
 is either a term of the core language or a typed SQL spelling; there is no third

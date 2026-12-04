@@ -553,53 +553,6 @@ fn saturated<'a>(ev: &Normalizer<'a, 'a>, template: TemplateFn) -> Result<Value<
     )
 }
 
-/// Is this expression the `nothing` literal?
-///
-/// `nothing` is **core syntax**, a literal of type `maybe a`, so the node is a
-/// checked literal and this is a structural test on the language's own term —
-/// not a match on a template body. An alias (`n = nothing`) is the same
-/// literal, and a program cannot redefine the value by defining a name.
-fn is_null_sentinel(e: &CheckedExpr) -> bool {
-    matches!(
-        e.node(),
-        crate::checked::CheckedExprNode::Lit(crate::ir::Lit::Null)
-    )
-}
-
-/// `x == nothing` is `x IS NULL`, and `x != nothing` is `x IS NOT NULL`.
-///
-/// SQL has no way to compare against NULL: `x = NULL` and `x <> NULL` are both
-/// NULL for every row, so a `where` on either keeps **nothing**. That is the
-/// opposite of what the spelling reads as — `where (.m != nothing)` says "keep
-/// the rows where `m` is present" and kept zero rows — so the comparison is
-/// rewritten to the predicate SQL actually has. The type stays `maybe bool`
-/// (the signature's), which is sound: the value is a `bool` that is never NULL,
-/// and `where` accepts a `maybe bool`.
-fn rewrite_null_comparison(
-    sql: &str,
-    args: &[CheckedExpr],
-    origin: Origin,
-    ty: ScalarType,
-) -> Option<CheckedExpr> {
-    let (negated, template) = match sql.trim() {
-        "$1 = $2" => (false, "$1 IS NULL"),
-        "$1 <> $2" => (true, "$1 IS NOT NULL"),
-        _ => return None,
-    };
-    let _ = negated;
-    let [a, b] = args else { return None };
-    // Exactly one side must be the sentinel: `nothing == nothing` is a constant
-    // TRUE, which no engine needs a column for, but it is also not a case worth
-    // a rewrite of its own — it stays `NULL = NULL`, i.e. NULL, and the type is
-    // `maybe bool`, so it behaves as "unknown", which is honest.
-    let other = match (is_null_sentinel(a), is_null_sentinel(b)) {
-        (false, true) => a,
-        (true, false) => b,
-        _ => return None,
-    };
-    CheckedExpr::template(template, vec![other.clone()], ty, origin).ok()
-}
-
 fn build<'a>(
     sql: &str,
     kind: TemplateKind,
@@ -608,12 +561,9 @@ fn build<'a>(
     origin: Origin,
     ty: ScalarType,
 ) -> Result<Value<'a>, Control> {
-    // A comparison against the `nothing` sentinel is `IS NULL` / `IS NOT NULL`.
-    if kind == TemplateKind::Scalar {
-        if let Some(rewritten) = rewrite_null_comparison(sql, &args, origin, ty.clone()) {
-            return Ok(Value::Scalar(rewritten));
-        }
-    }
+    // A comparison against the `nothing` literal (`x == nothing`) is emitted as
+    // `IS NULL` rather than `= NULL`; that rewrite belongs to the SQL backend,
+    // where the `=` spelling lives, and the template is built as written here.
     let built = match kind {
         TemplateKind::Scalar => CheckedExpr::template(sql, args, ty, origin),
         TemplateKind::Agg => CheckedExpr::agg_template(sql, args, ty, origin),

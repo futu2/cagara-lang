@@ -2238,3 +2238,36 @@ fn an_open_predicate_type_is_checked_at_its_uses() {
         "`where` over an int column must still fail"
     );
 }
+
+/// The NULL comparison is a **SQL** rule, not a normalization rule.
+///
+/// `x == nothing` normalizes to the `_==_` template with the `nothing` literal
+/// as its argument. The `IS NULL` rewrite happens in the backend, where the `=`
+/// spelling is read and where three-valued logic is the target's business. This
+/// test pins the boundary: moving the rewrite back into the kernel fails here.
+#[test]
+fn a_comparison_with_nothing_stays_a_template_until_sql() {
+    let ws = Workspace::from_source(
+        "t : query { id = int, m = maybe int } = table \"s\" \"t\"\n\
+         q = t & select { id = .id, is_null = .m == nothing }\n",
+    );
+    let tc = crate::check::check(&ws);
+    assert!(tc.errors().is_empty(), "{:?}", tc.errors());
+    let compiled = compile_checked(&ws, &tc);
+    let rel = compiled
+        .queries
+        .iter()
+        .find(|q| q.name == "q")
+        .and_then(|q| q.result.as_ref().ok())
+        .expect("the compiled query");
+    let debug = format!("{rel:?}");
+    assert!(
+        debug.contains("$1 = $2"),
+        "the template is emitted as written: {debug}"
+    );
+    assert!(debug.contains("Lit(Null)"), "{debug}");
+    assert!(
+        !debug.contains("IS NULL"),
+        "the rewrite belongs to the SQL backend: {debug}"
+    );
+}

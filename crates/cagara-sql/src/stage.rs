@@ -909,6 +909,42 @@ fn bound(b: Bound) -> String {
     }
 }
 
+/// `x = NULL` is `x IS NULL`, and `x <> NULL` is `x IS NOT NULL`.
+///
+/// SQL has no value equality with NULL: `x = NULL` and `x <> NULL` are both
+/// NULL for every row, so a predicate on either keeps **nothing** — the
+/// opposite of what `where (.m != nothing)` reads as. The rewrite is done on
+/// the parsed template, not on its text, so a template that spells the
+/// comparison differently (`$1=$2`, `$1 != $2`) is rewritten too, and one that
+/// does not spell an equality at all is left alone.
+///
+/// Exactly one side must be the `nothing` literal. `nothing == nothing` stays
+/// `NULL = NULL` (i.e. unknown), which is honest: the type is `maybe bool`.
+fn rewrite_null_comparison(expr: Expr) -> Expr {
+    let Expr::BinaryOp { left, op, right } = &expr else {
+        return expr;
+    };
+    let negated = match op {
+        BinaryOperator::Eq => false,
+        BinaryOperator::Neq => true,
+        _ => return expr,
+    };
+    let other = match (is_null(left), is_null(right)) {
+        (false, true) => (**left).clone(),
+        (true, false) => (**right).clone(),
+        // Both sides NULL, or neither: no rewrite. `NULL = NULL` stays unknown.
+        _ => return expr,
+    };
+    Expr::IsNull {
+        expr: Box::new(other),
+        negated,
+    }
+}
+
+fn is_null(e: &Expr) -> bool {
+    matches!(e, Expr::Null)
+}
+
 pub fn lower_expr(e: &ir::Expr, r: &Resolver) -> Result<Expr, String> {
     let all = |xs: &[ir::Expr]| {
         xs.iter()
@@ -937,7 +973,16 @@ pub fn lower_expr(e: &ir::Expr, r: &Resolver) -> Result<Expr, String> {
                 negated: *negated,
             })
         }
-        ir::Expr::Tpl(sql, args) => template(sql, all(args)?),
+        // `x = NULL` would be NULL for every row, so a template that spells an
+        // equality against the `nothing` literal becomes `IS NULL` — and `<>`
+        // becomes `IS NOT NULL`. The rule lives here, in the backend, because
+        // it is a fact about SQL's `=` rather than about the language: the
+        // kernel has a `nothing` literal and an `==` template and emits both as
+        // written.
+        ir::Expr::Tpl(sql, args) => {
+            let expr = template(sql, all(args)?)?;
+            Ok(rewrite_null_comparison(expr))
+        }
         ir::Expr::Agg(sql, args, filter, order) => {
             let args = all(args)?;
             let ordered = if order.is_empty() {

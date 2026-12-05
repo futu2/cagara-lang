@@ -5,10 +5,10 @@
 # (`needless_range_loop` grew a case). Bumping this is a commit that the whole
 # workspace is checked against, not something that arrives overnight.
 #
-# The two workflows name the same version (`grep -n 1\.100\.0 .github/workflows`)
+# The two workflows name the same version (`grep -n 1\.100\.1 .github/workflows`)
 # because a workflow step that installs a *toolchain* cannot read this file, and
 # the release builds must install their cross-compilation targets for the same
 # version this file names.
-channel = "1.100.0"
+channel = "1.100.1"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

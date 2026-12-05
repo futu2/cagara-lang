@@ -26,7 +26,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           # Keep in sync with `rust-toolchain.toml`; the step below checks it.
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
           components: rustfmt, clippy
       # The pin in `rust-toolchain.toml` and the version the workflows install
       # must agree, or the local build and CI check different compilers again.
@@ -102,7 +102,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           # Keep in sync with `rust-toolchain.toml`; the `rust` job checks it.
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -163,7 +163,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
@@ -179,7 +179,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
       # Execution tests need the SQLite and DuckDB shells, which this job does
       # not install; `cargo test` skips absent engines, but compiling every

@@ -474,8 +474,7 @@ pub(crate) fn reduce_removekey(label: &Ty, row: &Ty) -> Option<Ty> {
             if !fields.iter().any(|(n, _)| n == k) {
                 return None;
             }
-            let kept: Vec<(String, Ty)> =
-                fields.iter().filter(|(n, _)| n != k).cloned().collect();
+            let kept: Vec<(String, Ty)> = fields.iter().filter(|(n, _)| n != k).cloned().collect();
             // A row with no fields *is* the empty row, and the empty row has one
             // spelling: `Ty::Empty`. Building `Row([], Empty)` instead was a
             // second spelling of it, and the stage check compared the two for

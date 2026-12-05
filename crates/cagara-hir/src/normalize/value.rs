@@ -465,7 +465,10 @@ impl<'a> Normalizer<'a, 'a> {
                 Value::SortKey(key, ascending, _) => Ok(Value::SortKey(key, ascending, true)),
                 other => Err(Control::unsupported(
                     origin,
-                    format!("`nullsFirst` modifies a sort key, and this is {}", value_class(&other)),
+                    format!(
+                        "`nullsFirst` modifies a sort key, and this is {}",
+                        value_class(&other)
+                    ),
                 )),
             },
             Value::Group { arg: None, origin } => {

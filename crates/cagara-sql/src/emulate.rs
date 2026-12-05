@@ -139,7 +139,10 @@ fn full_join(left: &Rel, right: &Rel, on: &Expr) -> Rel {
             on: swap_sides(on),
         }),
         // `not .exists`, the spelling `antiJoin` itself is defined with.
-        Expr::Tpl("NOT $1".into(), vec![Expr::Col(Side::Single, "exists".into())]),
+        Expr::Tpl(
+            "NOT $1".into(),
+            vec![Expr::Col(Side::Single, "exists".into())],
+        ),
     );
     // A name in `lc` comes from the left input, which is absent in this branch;
     // a name that is only in `rc` is the right row's own column. A name in both

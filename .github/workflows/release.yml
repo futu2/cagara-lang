@@ -74,7 +74,7 @@ jobs:
         with:
           # Keep in sync with `rust-toolchain.toml`: the targets below are
           # installed for *this* version, which is the one the build uses.
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:

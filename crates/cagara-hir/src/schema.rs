@@ -211,7 +211,9 @@ fn finish_schema(
             Ok(c)
         }
         Rel::Limit(r, _) | Rel::Offset(r, _) | Rel::Distinct(r) | Rel::At(_, r) => of(r),
-        Rel::Join { left, right, on, .. } => {
+        Rel::Join {
+            left, right, on, ..
+        } => {
             let (lc, rc) = (of(left)?, of(right)?);
             for (side, n) in on.columns() {
                 let (cols, what) = match side {

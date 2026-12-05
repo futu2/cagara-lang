@@ -89,10 +89,12 @@ impl Row {
             Ty::Stuck(crate::check::ty::RowOp::Remove, args) if args.len() == 2 => {
                 Row::Remove(args[0].clone(), Box::new(Row::of_ty(&args[1])))
             }
-            Ty::Stuck(crate::check::ty::RowOp::JoinOverlay, args) if args.len() == 2 => Row::Overlay(
-                Box::new(Row::of_ty(&args[0])),
-                Box::new(Row::of_ty(&args[1])),
-            ),
+            Ty::Stuck(crate::check::ty::RowOp::JoinOverlay, args) if args.len() == 2 => {
+                Row::Overlay(
+                    Box::new(Row::of_ty(&args[0])),
+                    Box::new(Row::of_ty(&args[1])),
+                )
+            }
             other => Row::Tail(other.clone()),
         }
     }
@@ -290,9 +292,7 @@ fn reduce(env: &impl RowEnv, t: Ty) -> RowOutcome {
                     None => return RowOutcome::Open(fields, merge_rows(left, right)),
                 }
             }
-            Row::Overlay(_, _) => {
-                return RowOutcome::Open(fields, cur)
-            }
+            Row::Overlay(_, _) => return RowOutcome::Open(fields, cur),
             Row::MapValues(label, inner) => {
                 // The label lives inside a constructor until the use site binds
                 // it, so it is zonked rather than merely resolved.

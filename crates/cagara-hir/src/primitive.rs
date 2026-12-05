@@ -38,7 +38,7 @@ pub enum Prim {
     /// Which one is a **tag** on the definition that names it —
     /// `primitive "__set:union"` — rather than a variant. The four differ only
     /// in the SQL word and share one type rule, so the word is data, kept
-    /// where the primitive's name is (and validated against [`TAGS`]). The
+    /// where the primitive's name is (and validated against [`tags`]). The
     /// checker still records the stage from the definition, because the
     /// definition's body is the primitive form either way.
     Set,

@@ -30,9 +30,13 @@ countOf : expr col ?r (maybe ?a) -> expr agg ?r int = sql "COUNT($1)"
 
 --- `countDistinct .x` counts the distinct non-NULL values of `x`, nullable column
 --- or not: `COUNT(DISTINCT x)` skips NULLs by definition.
-countDistinct : expr col ?r ?a -> expr agg ?r int = sql "COUNT(DISTINCT $1)"
+---
+--- It is `distinctAgg (countOf e)` — the combinator spelling of the same query —
+--- rather than a second `COUNT(DISTINCT $1)` template. One lowering path means
+--- the two spellings cannot drift, and the prelude carries the meaning.
+countDistinct : expr col ?r ?a -> expr agg ?r int = e => distinctAgg (countOf e)
 
-countDistinct : expr col ?r (maybe ?a) -> expr agg ?r int = sql "COUNT(DISTINCT $1)"
+countDistinct : expr col ?r (maybe ?a) -> expr agg ?r int = e => distinctAgg (countOf e)
 
 --- Sum of a column, overloading `int` and `float`. NULL for an all-NULL or
 --- empty group, so the result is `maybe`: `sum .amount ?? 0`.

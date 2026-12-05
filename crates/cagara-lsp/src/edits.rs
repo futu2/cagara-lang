@@ -9,16 +9,15 @@
 //! therefore cost the editor a whole-file change, which is the one thing
 //! formatting a single definition should never cost.
 //!
-//! The edits here cover only the lines that differ. They are found with a
-//! line-level patience diff: a line that occurs exactly once in both texts is
-//! one the formatter neither duplicated nor dropped, so it anchors the two and
-//! the gaps between anchors are compared again. A re-laid-out definition
-//! becomes one small edit, and the definitions around it are not touched at
-//! all.
-
-use std::collections::HashMap;
+//! The edits here cover only the lines that differ. They are found with
+//! `similar`'s line-level patience diff: a line that occurs exactly once in
+//! both texts is one the formatter neither duplicated nor dropped, so it
+//! anchors the two and the gaps between anchors are compared again. A
+//! re-laid-out definition becomes one small edit, and the definitions around it
+//! are not touched at all.
 
 use lsp_types::{Position, Range, TextEdit};
+use similar::{Algorithm, TextDiff};
 
 /// Edits that turn `old` into `new`, one per run of changed lines.
 ///
@@ -29,52 +28,44 @@ use lsp_types::{Position, Range, TextEdit};
 pub fn between(old: &str, new: &str) -> Vec<TextEdit> {
     let old_lines = split(old);
     let new_lines = split(new);
-    let mut hunks = Vec::new();
-    compare(
-        &old_lines,
-        &new_lines,
-        0,
-        old_lines.len(),
-        0,
-        new_lines.len(),
-        &mut hunks,
-    );
     let end_of_old = end_position(&old_lines);
-    hunks
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::Patience)
+        .diff_lines(old, new);
+    diff.grouped_ops(0)
         .into_iter()
-        .map(|h| TextEdit {
-            range: Range {
-                start: Position {
-                    line: h.old_start as u32,
-                    character: 0,
-                },
-                // A hunk that runs to the end of the old text ends where the
-                // text ends, which is a column past the last character when
-                // the file does not end with a newline.
-                end: if h.old_end == old_lines.len() {
-                    Position {
-                        line: end_of_old.0,
-                        character: end_of_old.1,
-                    }
-                } else {
-                    Position {
-                        line: h.old_end as u32,
+        .filter_map(|group| {
+            let first = group.first()?;
+            let last = group.last()?;
+            let old_start = first.old_range().start;
+            let old_end = last.old_range().end;
+            let new_start = first.new_range().start;
+            let new_end = last.new_range().end;
+            (old_start != old_end || new_start != new_end).then(|| TextEdit {
+                range: Range {
+                    start: Position {
+                        line: old_start as u32,
                         character: 0,
-                    }
+                    },
+                    // A hunk that runs to the end of the old text ends where the
+                    // text ends, which is a column past the last character when
+                    // the file does not end with a newline.
+                    end: if old_end == old_lines.len() {
+                        Position {
+                            line: end_of_old.0,
+                            character: end_of_old.1,
+                        }
+                    } else {
+                        Position {
+                            line: old_end as u32,
+                            character: 0,
+                        }
+                    },
                 },
-            },
-            new_text: new_lines[h.new_start..h.new_end].concat(),
+                new_text: new_lines[new_start..new_end].concat(),
+            })
         })
         .collect()
-}
-
-/// One run of lines replaced: old lines `old_start..old_end` become new lines
-/// `new_start..new_end`. Line indices, counted from 0.
-struct Hunk {
-    old_start: usize,
-    old_end: usize,
-    new_start: usize,
-    new_end: usize,
 }
 
 /// The lines of `text`, each keeping its newline, so concatenating a run of
@@ -94,115 +85,6 @@ fn end_position(lines: &[&str]) -> (u32, u32) {
         // character is not a position any client will accept.
         Some(last) => ((lines.len() - 1) as u32, last.chars().count() as u32),
     }
-}
-
-/// Compare `old[a0..a1]` with `new[b0..b1]`, recording the runs that differ.
-///
-/// The common prefix and suffix are dropped first, which is what keeps an edit
-/// at one end of a file from being reported as a change to the whole file.
-/// What remains is split at anchor lines and each gap is compared again.
-fn compare(
-    old: &[&str],
-    new: &[&str],
-    mut a0: usize,
-    mut a1: usize,
-    mut b0: usize,
-    mut b1: usize,
-    out: &mut Vec<Hunk>,
-) {
-    while a0 < a1 && b0 < b1 && old[a0] == new[b0] {
-        a0 += 1;
-        b0 += 1;
-    }
-    while a1 > a0 && b1 > b0 && old[a1 - 1] == new[b1 - 1] {
-        a1 -= 1;
-        b1 -= 1;
-    }
-    if a0 == a1 && b0 == b1 {
-        return;
-    }
-    // Lines only on one side: the whole rest is one replacement.
-    if a0 == a1 || b0 == b1 {
-        out.push(Hunk {
-            old_start: a0,
-            old_end: a1,
-            new_start: b0,
-            new_end: b1,
-        });
-        return;
-    }
-    let anchors = anchors(&old[a0..a1], &new[b0..b1]);
-    if anchors.is_empty() {
-        out.push(Hunk {
-            old_start: a0,
-            old_end: a1,
-            new_start: b0,
-            new_end: b1,
-        });
-        return;
-    }
-    let (mut next_a, mut next_b) = (a0, b0);
-    for (a, b) in anchors {
-        compare(old, new, next_a, a0 + a, next_b, b0 + b, out);
-        next_a = a0 + a + 1;
-        next_b = b0 + b + 1;
-    }
-    compare(old, new, next_a, a1, next_b, b1, out);
-}
-
-/// Pairs of equal lines that occur exactly once in each range, in the order
-/// they appear in `old`, keeping the longest run that is also in order in
-/// `new`.
-///
-/// Uniqueness is the whole point: a line that appears once on each side is one
-/// the formatter kept, so the text between two such lines can be compared on
-/// its own and a repeated line (`end`, `}`, a blank) cannot be paired up wrong
-/// and make two distant edits look like one.
-fn anchors(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
-    let mut counts: HashMap<&str, (usize, Option<usize>, Option<usize>)> = HashMap::new();
-    for (i, line) in old.iter().enumerate() {
-        let entry = counts.entry(line).or_insert((0, None, None));
-        entry.0 += 1;
-        entry.1.get_or_insert(i);
-    }
-    for (i, line) in new.iter().enumerate() {
-        let entry = counts.entry(line).or_insert((0, None, None));
-        entry.0 += 1;
-        entry.2.get_or_insert(i);
-    }
-    let mut pairs: Vec<(usize, usize)> = counts
-        .values()
-        .filter(|(count, ..)| *count == 2)
-        .filter_map(|(_, a, b)| Some(((*a)?, (*b)?)))
-        .collect();
-    pairs.sort_unstable();
-    increasing(&pairs)
-}
-
-/// The longest prefix-order-preserving subsequence of `pairs` that is also
-/// ordered by its second element: patience sorting, so O(n log n).
-fn increasing(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let mut tails: Vec<usize> = Vec::new();
-    let mut previous: Vec<Option<usize>> = vec![None; pairs.len()];
-    for (i, pair) in pairs.iter().enumerate() {
-        let at = tails.partition_point(|&t| pairs[t].1 < pair.1);
-        if at > 0 {
-            previous[i] = Some(tails[at - 1]);
-        }
-        if at == tails.len() {
-            tails.push(i);
-        } else {
-            tails[at] = i;
-        }
-    }
-    let mut out = Vec::with_capacity(tails.len());
-    let mut current = tails.last().copied();
-    while let Some(i) = current {
-        out.push(pairs[i]);
-        current = previous[i];
-    }
-    out.reverse();
-    out
 }
 
 /// Splicing edits back into the text, the way a client does.

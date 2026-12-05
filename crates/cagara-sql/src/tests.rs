@@ -1634,6 +1634,20 @@ fn date_arithmetic_per_dialect() {
     }
 }
 
+/// `daysBetween` refuses where the typed `DATEDIFF` has no exact translation.
+///
+/// Before 0.12.0 the prelude's own table wrote a date subtraction for these
+/// three, which was never measured against the engine. A refusal is the honest
+/// answer; the targets that can say `DATEDIFF` still compile.
+#[test]
+fn days_between_refuses_where_datediff_has_no_translation() {
+    let q = format!("{EVENTS}q = ev & select {{ x = daysBetween .d .d }}\n");
+    for d in ["oracle", "clickhouse", "teradata"] {
+        let err = dialect(&q, "q", d).expect_err("no exact DATEDIFF translation");
+        assert!(err.contains("DATEDIFF"), "{d}: {err}");
+    }
+}
+
 #[test]
 fn date_trunc_and_parts_per_dialect() {
     let cases: &[(&str, &[(&str, &str)])] = &[

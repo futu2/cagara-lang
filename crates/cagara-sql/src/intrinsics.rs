@@ -1,9 +1,12 @@
 //! Cagara date and string intrinsics, lowered per dialect.
 //!
-//! sqlglot's typed date functions do not transpile reliably (a `DATEADD`
-//! comes out invalid for Postgres, `DATE_TRUNC` / `EXTRACT` pass through
-//! unchanged to MySQL and SQLite, which lack them), so prelude templates
-//! call `CAGARA_*` functions and this module spells each one for the target.
+//! sqlglot's typed date functions do not all transpile reliably: `DATE_TRUNC`
+//! and `EXTRACT` pass through unchanged to MySQL and SQLite, which lack them,
+//! and date arithmetic still has gaps on PostgreSQL/Redshift (a cast) and
+//! Spark/Hive (a timestamp), so prelude templates call `CAGARA_*` functions and
+//! this module spells each one for the target. `daysBetween` is the exception:
+//! its spelling is the typed `DATEDIFF`, which upstream now generates, so the
+//! intrinsic only casts a string-literal operand to a date.
 //! A date function's target type and field are part of its **name**:
 //! `CAGARA_ADD_DATE_MONTH(x, n)`. Neither can be an argument — `date` versus
 //! `timestamp` is the operand's own type, and a field is not an expression — so
@@ -16,7 +19,7 @@
 //! | `CAGARA_ADD_<KIND>_<UNIT>(x, n)`    | `x` plus `n` units, same type as `x`      |
 //! | `CAGARA_TRUNC_<KIND>_<UNIT>(x)`     | start of the unit containing `x` (ISO weeks start Monday) |
 //! | `CAGARA_PART_<KIND>_<UNIT>(x)`      | integer field of `x` (`DOW`: 0 = Sunday)  |
-//! | `CAGARA_DAYS_BETWEEN(a, b)`         | whole days from date `a` to date `b`      |
+//! | `CAGARA_DAYS_BETWEEN(a, b)`         | whole days from date `a` to date `b` (typed `DateDiff`) |
 //! | `CAGARA_NOW()`                      | current timestamp                         |
 //! | `CAGARA_TO_DATE(x)` / `CAGARA_TO_TIMESTAMP(x)` / `CAGARA_TO_STRING(x)` | casts |
 //! | `CAGARA_TO_INT(x)` / `CAGARA_TO_FLOAT(x)` | width-correct casts (64-bit) |
@@ -824,7 +827,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
     }
     Some(match (name, a.len()) {
         ("CAGARA_DAYS_BETWEEN", 2) => {
-            days_between(date_arg(a[0].clone(), f), date_arg(a[1].clone(), f), f)
+            days_between(diff_arg(a[0].clone(), f), diff_arg(a[1].clone(), f))
         }
         ("CAGARA_NOW", 0) => match f {
             Fam::Ansi => kw("CURRENT_TIMESTAMP"),
@@ -1527,19 +1530,31 @@ fn date_arg(e: Expr, f: Fam) -> Expr {
     }
 }
 
-fn days_between(a: Expr, b: Expr, f: Fam) -> Expr {
-    match f {
-        // date - date is an integer number of days.
-        Fam::Ansi => bin(atomic(b), BinaryOperator::Minus, atomic(a)),
-        Fam::Mysql => func("DATEDIFF", vec![b, a]),
-        Fam::Sqlite => {
-            let jd = |e: Expr| func("JULIANDAY", vec![e]);
-            cast(bin(jd(b), BinaryOperator::Minus, jd(a)), DataType::Int)
-        }
-        Fam::Duck | Fam::Trino => func("DATE_DIFF", vec![s("day"), a, b]),
-        Fam::Spark => func("DATEDIFF", vec![b, a]),
-        Fam::Tsql | Fam::Snowflake => func("DATEDIFF", vec![kw("DAY"), a, b]),
-        Fam::BigQuery => func("DATE_DIFF", vec![b, a, kw("DAY")]),
+/// `date_arg` for the typed `DateDiff`: BigQuery's generator casts both
+/// operands itself, so casting one here would only nest another `CAST`.
+fn diff_arg(e: Expr, f: Fam) -> Expr {
+    if matches!(f, Fam::Trino | Fam::Spark) && matches!(e, Expr::StringLiteral(_)) {
+        cast(e, DataType::Date)
+    } else {
+        e
+    }
+}
+
+/// `CAGARA_DAYS_BETWEEN`: whole days from `a` to `b` as the typed `DATEDIFF`.
+///
+/// The spelling for each target is upstream's `DateDiff`, not a table here.
+/// What stays Cagara's is the `date_arg` cast on each operand: a `date`
+/// parameter accepts a string literal, and Trino, BigQuery and Spark do not
+/// coerce a bare string in this position.
+fn days_between(a: Expr, b: Expr) -> Expr {
+    Expr::TypedFunction {
+        func: TypedFunction::DateDiff {
+            start: Box::new(a),
+            end: Box::new(b),
+            unit: Some(DateTimeField::Day),
+        },
+        filter: None,
+        over: None,
     }
 }
 

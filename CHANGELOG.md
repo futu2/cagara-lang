@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- **`sqlglot-rust` 0.12.0, and `daysBetween` uses its `DATEDIFF`.** The 0.12.0
+  release fixes date arithmetic keeping its value and unit, and gives `DATEDIFF`
+  the argument order and form of each dialect. The per-dialect table in
+  `CAGARA_DAYS_BETWEEN` is gone; the intrinsic now builds the typed `DateDiff`
+  and keeps only the cast from a string literal to a date, which a template
+  cannot apply selectively. The emitted SQL follows upstream on each target
+  (PostgreSQL date subtraction, SQLite `UNIXEPOCH`, Trino `DATE_DIFF` over
+  day-truncated operands), and the targets with no exact translation — Oracle,
+  ClickHouse, Teradata — now refuse instead of writing an unverified date
+  subtraction. `CAGARA_ADD_*` stays until the two remaining date-arithmetic gaps
+  in `docs/SQLGLOT-UPSTREAM.md` (0.8 and 0.9) close.
 - **`countDistinct` is an equation, not a second template.** It is now
   `distinctAgg (countOf e)` in the prelude, the combinator spelling of the same
   query, instead of two `sql "COUNT(DISTINCT $1)"` bodies. The emitted SQL is

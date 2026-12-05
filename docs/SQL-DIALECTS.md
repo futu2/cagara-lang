@@ -204,27 +204,28 @@ different intrinsic spelling or semantic adjustment.
 ## Why the date and string intrinsics are spelled in Rust
 
 It is tempting to write the prelude's date and string operations as ANSI SQL
-and let `sqlglot-rust` transpile them. The pinned version (**0.11.4**) cannot do
-that, and feeding it dialect-specific SQL text is actively unsafe:
+and let `sqlglot-rust` transpile them. The pinned version (**0.12.0**) still
+cannot do all of it, and feeding it dialect-specific SQL text is unsafe where it
+cannot:
 
 - **The translations are missing.** `DATE_TRUNC('DAY', x)`, `EXTRACT(YEAR FROM
-  x)`, `x + 3 * INTERVAL '1' DAY`, `LEFT` / `RIGHT`, and `STRPOS(s, 'a')` all
-  pass through unchanged to MySQL and SQLite, which have no `DATE_TRUNC`,
-  `INTERVAL` arithmetic, or `STRPOS` (measured on 0.11.4; MySQL does have
-  `EXTRACT`, SQLite does not).
-- **The typed date functions are only partly covered.** sqlglot parses
-  `DATE_TRUNC` and `DATE_ADD` into typed nodes and regenerates them; the
-  generator special-cases T-SQL, Snowflake, BigQuery, Oracle and the Hive family,
-  so MySQL and SQLite still receive `DATE_TRUNC('DAY', x)`.
-- **Re-parsing corrupts correct SQL.** A `sql` template is parsed by sqlglot
+  x)`, `LEFT` / `RIGHT`, and `STRPOS(s, 'a')` all pass through unchanged to
+  MySQL and SQLite, which have no `DATE_TRUNC`, or `STRPOS` (measured on
+  0.12.0; MySQL does have `EXTRACT`, SQLite does not).
+- **The typed date functions are only partly covered.** Date arithmetic and
+  `DATEDIFF` grew per-dialect forms in 0.12.0 — which is why `daysBetween` now
+  builds the typed `DateDiff` instead of a family table — but `DATE_TRUNC` is
+  still regenerated for the targets that do not have it, and
+  date arithmetic has two remaining gaps (a cast on PostgreSQL/Redshift and the
+  timestamp form on Spark/Hive), so the `CAGARA_ADD_*` names stay.
+- **Re-parsing can corrupt correct SQL.** A `sql` template is parsed by sqlglot
   and then rewritten for the target dialect, so dialect-specific text does not
-  survive: `DATE_ADD(x, INTERVAL 3 DAY)` becomes
-  `DATEADD(DAY, INTERVAL 3 DAY, x)` for T-SQL and
-  `DATE_ADD(x, INTERVAL INTERVAL 3 DAY DAY)` for BigQuery, and
-  `TIMESTAMPADD(DAY, 3, x)` becomes `DATE_ADD(DAY, 3)` on PostgreSQL, MySQL,
-  SQLite, DuckDB and Trino and `DATEADD(DAY, 3, DAY)` on T-SQL and Snowflake —
-  the value argument is dropped. SQLGlot has no raw expression node that would
-  let such text through untouched.
+  survive. This is what `DATE_ADD`/`TIMESTAMPADD` did until 0.12.0: it rewrote
+  `DATE_ADD(x, INTERVAL 3 DAY)` to `DATEADD(DAY, INTERVAL 3 DAY, x)` for T-SQL
+  and to `DATE_ADD(x, INTERVAL INTERVAL 3 DAY DAY)` for BigQuery, and dropped
+  the value argument of `TIMESTAMPADD`. The forms that are still unverified are
+  listed in [`SQLGLOT-UPSTREAM.md`](SQLGLOT-UPSTREAM.md); SQLGlot has no raw
+  expression node that would let arbitrary text through untouched.
 - **A template can only spell one piece of text.** The prelude's `try*`
   functions call a `CAGARA_*` intrinsic rather than writing
   `sql "TRY_CAST($1 AS BIGINT)"`, because the two targets without `TRY_CAST`
@@ -262,7 +263,7 @@ forms for most of the list above — `STR_TO_DATE`/`DATE_FORMAT`, `POSITION` →
 lowering, `DATE_ADD` interval forms — and the port's README states parity with
 Python sqlglot as its goal. The `CAGARA_*` table is therefore partly a **backlog
 of upstream fixes**: [`SQLGLOT-UPSTREAM.md`](SQLGLOT-UPSTREAM.md) lists each
-family, what 0.11.4 does, what Python does, and which intrinsic it retires. When
+family, what 0.12.0 does, what Python does, and which intrinsic it retires. When
 a fix lands here, the intrinsic is deleted and the prelude writes the ANSI
 construct.
 

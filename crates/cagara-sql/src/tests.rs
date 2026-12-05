@@ -1585,17 +1585,28 @@ fn date_arithmetic_per_dialect() {
             &[("bigquery", "TIMESTAMP_ADD(at, INTERVAL 3 HOUR)")],
         ),
         (
+            "daysBetween \"2024-01-01\" \"2024-02-01\"",
+            &[
+                ("trino", "DATE '2024-01-01'"),
+                (
+                    "bigquery",
+                    "DATE_DIFF(CAST('2024-02-01' AS DATE), CAST('2024-01-01' AS DATE), DAY)",
+                ),
+                ("spark", "DATEDIFF(DATE '2024-02-01', DATE '2024-01-01')"),
+            ],
+        ),
+        (
             "daysBetween .d currentDate",
             &[
-                ("postgres", "(CURRENT_DATE - d)"),
+                ("postgres", "(CAST(CURRENT_DATE AS DATE) - CAST(d AS DATE))"),
                 ("mysql", "DATEDIFF(CURRENT_DATE(), d)"),
-                (
-                    "sqlite",
-                    "CAST((JULIANDAY(CURRENT_DATE) - JULIANDAY(d)) AS INT)",
-                ),
-                ("duckdb", "DATE_DIFF('day', d, CURRENT_DATE)"),
+                ("sqlite", "UNIXEPOCH(STRFTIME('%Y-%m-%d', CURRENT_DATE))"),
+                ("duckdb", "DATE_DIFF('DAY', d, CURRENT_DATE)"),
                 ("tsql", "DATEDIFF(DAY, d, CAST(GETDATE() AS DATE))"),
-                ("bigquery", "DATE_DIFF(CURRENT_DATE, d, DAY)"),
+                (
+                    "bigquery",
+                    "DATE_DIFF(CAST(CURRENT_DATE AS DATE), CAST(d AS DATE), DAY)",
+                ),
             ],
         ),
         (
@@ -2549,7 +2560,10 @@ fn trino_and_spark_spellings() {
         (
             "daysBetween .d .d",
             &[
-                ("trino", "DATE_DIFF('day', d, d)"),
+                (
+                    "trino",
+                    "DATE_DIFF('DAY', DATE_TRUNC('DAY', d), DATE_TRUNC('DAY', d))",
+                ),
                 ("spark", "DATEDIFF(d, d)"),
             ],
         ),

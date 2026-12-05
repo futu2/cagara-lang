@@ -1,8 +1,9 @@
 # Upstreaming the `CAGARA_*` translations to sqlglot-rust
 
-**A dated work list, not a specification.** Measured 2026-12-04 on cagara `HEAD`
-(`sqlglot-rust = "=0.11.4"`), comparing against Python **sqlglot 30.37.0** as the
-parity oracle. Tick items off as they land; when the list is empty, delete it.
+**A dated work list, not a specification.** Re-measured 2026-12-05 on cagara
+`HEAD` (`sqlglot-rust = "=0.12.0"`), comparing against Python **sqlglot 30.37.0**
+as the parity oracle. Tick items off as they land; when the list is empty, delete
+it.
 
 ## The rule
 
@@ -30,19 +31,37 @@ generates X here"** is the strongest possible justification.
 - Do not mention Cagara or `CAGARA_*` in the PR text. Say what the ANSI construct
   means and why the old output is wrong on the named engine.
 
-## Where the code is (0.11.4)
+## Where the code is (0.12.0)
 
 | what | where |
 |---|---|
-| typed date/string/aggregate nodes → SQL | `src/generator/sql_generator.rs`, `write_typed_function` (DateAdd ~2926, DateDiff ~2969, DateTrunc ~3009) |
-| data types inside `CAST` | `src/generator/sql_generator.rs`, `gen_data_type` (~1689) |
+| typed date/string/aggregate nodes → SQL | `src/generator/sql_generator.rs`, `gen_typed_function` and `gen_date_arithmetic`; date diffs in `src/generator/date_diff.rs` |
+| data types inside `CAST` | `src/generator/sql_generator.rs`, `gen_data_type` |
 | generic function-name mapping | `src/dialects/mod.rs` (~1825 `SUBSTR`, ~1903 `POSITION`/`CHARINDEX`) |
 | time helpers | `src/dialects/time.rs` |
 | tests | `tests/test_transpile.rs`, `tests/test_dialects.rs` |
 
+## Landed in 0.12.0
+
+- **0.1 and 0.2**, PR [#46](https://github.com/protegrity/sql-glot-rust/pull/46):
+  date arithmetic keeps the value and the unit, and `DATE_ADD` is normalised to
+  `(value, unit)` before the target is written.
+- **0.3**, PR [#47](https://github.com/protegrity/sql-glot-rust/pull/47):
+  `DATEDIFF` takes the argument order and the form of each dialect.
+- The per-dialect table in **`CAGARA_DAYS_BETWEEN`** is gone: it now builds the
+  typed `DateDiff` and lets the generator spell it. The name survives as a
+  one-line adapter because it still casts a *string literal* operand to a date
+  (a `date` parameter accepts one, and Trino/BigQuery/Spark do not coerce it);
+  a template cannot cast selectively. The seconds/minutes/hours counts were
+  never intrinsics — they are prelude arithmetic over `daysBetween`.
+- `CAGARA_ADD_*` **stays** until the two gaps below close: the generated date
+  arithmetic is right for most targets, but PostgreSQL/Redshift need a cast the
+  generator writes without parentheses (0.8), and Spark/Hive need a timestamp
+  form it does not choose (0.9).
+
 ## P0 — silently wrong SQL (fix first; these are correctness bugs)
 
-### 0.1 `TIMESTAMPADD` loses its value argument
+### 0.1 `TIMESTAMPADD` loses its value argument — fixed in 0.12.0
 
 - Input (MySQL): `SELECT TIMESTAMPADD(DAY, 3, d)`
 - 0.11.4: PG/MySQL/SQLite/DuckDB/Trino → `DATE_ADD(DAY, 3)`; T-SQL/Snowflake →
@@ -50,9 +69,10 @@ generates X here"** is the strongest possible justification.
 - Python: PG `d + INTERVAL '3 DAY'`, MySQL `DATE_ADD(d, INTERVAL 3 DAY)`,
   SQLite `TIMESTAMP_ADD(d, 3, DAY)` (Python's own SQLite row is also wrong),
   T-SQL `DATEADD(DAY, 3, d)`.
-- Retires: `CAGARA_ADD_*` (with 0.2).
+- Retires: `CAGARA_ADD_*` (with 0.2) — the argument bug is gone, but the name
+  stays until 0.8 and 0.9 are fixed.
 
-### 0.2 MySQL `DATE_ADD` keeps `INTERVAL` text in the wrong slots
+### 0.2 MySQL `DATE_ADD` keeps `INTERVAL` text in the wrong slots — fixed in 0.12.0
 
 - Input (MySQL): `SELECT DATE_ADD(d, INTERVAL 3 DAY)`
 - 0.11.4: PG `DATE_ADD(d, INTERVAL 3 DAY)` (needs `d + INTERVAL '3 DAY'`),
@@ -63,7 +83,7 @@ generates X here"** is the strongest possible justification.
 - Same generator arm as 0.1: the interval must be normalised to
   `(value, unit)` before it is written.
 
-### 0.3 `DATEDIFF` argument order is mangled
+### 0.3 `DATEDIFF` argument order is mangled — fixed in 0.12.0
 
 - Input (T-SQL): `SELECT DATEDIFF(day, a, b)`
 - 0.11.4: PG/MySQL/SQLite/DuckDB/Trino → `DATEDIFF(a, b, DAY)` (invalid
@@ -71,8 +91,9 @@ generates X here"** is the strongest possible justification.
 - Python: PG `CAST(EXTRACT(epoch FROM b - a) / 86400 AS BIGINT)`,
   MySQL `DATEDIFF(b, a)`, SQLite `CAST(JULIANDAY(b) - JULIANDAY(a) AS INTEGER)`,
   DuckDB/Trino `DATE_DIFF('DAY', a, b)`.
-- Retires: `CAGARA_DAYS_BETWEEN` and the seconds/minutes/hours variants once the
-  templates can say `DATEDIFF`.
+- Retires: the per-dialect spelling in `CAGARA_DAYS_BETWEEN` (done in 0.12.0;
+  the name stays for the literal cast only). The seconds/minutes/hours variants
+  are prelude arithmetic over `daysBetween`.
 
 ### 0.4 `POSITION … IN` is rendered with the wrong separator, and the name map is incomplete
 
@@ -111,6 +132,30 @@ generates X here"** is the strongest possible justification.
   T-SQL `NUMERIC(10, 2)`, BigQuery `NUMERIC`; 0.11.4 keeps `DECIMAL`.
 - Site: `gen_data_type`. Retires: the type half of `CAGARA_TO_INT`,
   `CAGARA_TO_FLOAT`, `CAGARA_TO_BOOL`, `CAGARA_TO_DECIMAL`.
+
+### 0.8 Casting date arithmetic puts the cast on the interval
+
+- Input (ANSI): `CAST(DATE_ADD(d, INTERVAL 3 DAY) AS DATE)`
+- 0.12.0 PostgreSQL/Redshift: `d + INTERVAL '3 DAY'::DATE` — the cast binds to
+  the interval, so the result is a timestamp (and a type error, in the second
+  case), not a date. Python: `(d + INTERVAL '3 DAY')::DATE`.
+- Found downstream because Cagara types `addDays` on a `date` as a `date`; the
+  prelude's `CAGARA_ADD_DATE_*` keeps the cast itself until this is fixed.
+- Fix: parenthesise a non-atomic operand when a cast is written postfix, or use
+  the `CAST(…)` spelling when the inner expression is a date/time binary form.
+
+### 0.9 Timestamp arithmetic on Spark and Hive
+
+- Input: `TIMESTAMPADD(DAY, 3, ts)` and `TIMESTAMPADD(HOUR, 4, ts)`
+- 0.12.0 Spark/Hive: `DATE_ADD(ts, 3)` and `DATE_ADD(ts, INTERVAL 4 HOUR)`.
+  `date_add` returns a `date` (dropping the time) and Hive's `date_add` does not
+  take an `INTERVAL` at all, so the first is silently wrong and the second is
+  invalid. Python emits `DATE_ADD(ts, 3)` too for the first (its own gap) and
+  `TIMESTAMPADD(…, ts)`/`ts + INTERVAL …` where the grammar allows it.
+- Cagara's `CAGARA_ADD_TIMESTAMP_*` covers Spark with `MAKE_INTERVAL` and keeps
+  the time, which is why that name is still there.
+- Fix: a timestamp operand must pick the timestamp form (`TIMESTAMP_ADD` /
+  `+ INTERVAL`), not the `DATE_ADD` day form.
 
 ## P1 — missing generation (valid SQL, wrong or unportable)
 
@@ -188,7 +233,8 @@ Landing P0 and P1 removes roughly:
 
 | family | spellings | after |
 |---|---|---|
-| `ADD_*`, `TRUNC_*`, `PART_*`, `DAYS_BETWEEN` | ~50 generated names | 0 (a `CAST` stays in the template for date-vs-timestamp) |
+| `ADD_*`, `TRUNC_*`, `PART_*` | ~35 generated names | 0 (a `CAST` stays in the template for date-vs-timestamp, once 0.8 is fixed) |
+| `DAYS_BETWEEN` | 1 | 0 spelled here — the name builds the typed `DateDiff` |
 | `TO_*`, `TRY_*` | ~9 | ~1 (`TRUNC_INT`, kept for its semantics) |
 | date parse/format | 4 | 0–1 (SQLite may stay) |
 | strings (`LEFT`, `RIGHT`, `STRPOS`, `REPEAT`, `LENGTH`, `LPAD`, `RPAD`, `LIKE`, `ILIKE`) | ~11 | ~0 |

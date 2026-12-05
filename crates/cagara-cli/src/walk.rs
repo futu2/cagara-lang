@@ -3,7 +3,9 @@
 //! One walk, so `cagara check` and `cagara fmt` cannot disagree about what a
 //! directory means.
 
+use ignore::WalkBuilder;
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Every `*.cagara` file under `path`, in a stable order. A file path is itself.
@@ -13,57 +15,81 @@ use std::path::{Path, PathBuf};
 /// used to read its argument directly, so `cagara fmt examples/` failed with
 /// `Is a directory` while `cagara check examples/` worked — a difference with no
 /// reason behind it.
+///
+/// The walk is `ignore`'s, so the repository's `.gitignore` is the list of what is
+/// not source: `cagara check .` no longer reads `target/` or `node_modules/`, and
+/// a project that ignores a generated directory gets the same answer without the
+/// tool knowing the name. It also follows a symlink while detecting a loop, so
+/// `ln -s . self` is visited once instead of forty times. The canonical-path set
+/// below still dedupes a file reached by two sibling links, which `ignore` does
+/// not promise.
 pub(crate) fn sources_under(path: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     if !path.is_dir() {
         out.push(path.to_path_buf());
         return Ok(out);
     }
-    // Each *file* once, however many paths reach it.
-    //
-    // A symlink is followed, so the same file can be reached many times: `ln -s .
-    // self` inside a directory makes every level of the walk see it again, and the
-    // walk stops only because the OS refuses to resolve more than 40 symlinks in one
-    // path. Measured on this tree: 41 entries for one six-byte file, 41 workspaces
-    // compiled, 1.6 s instead of 0.04 s. A symlink to a sibling directory is the
-    // quieter version — the file is checked twice, and only the diagnostic dedupe
-    // hid it.
-    //
-    // The key is the canonical path, and the path *kept* is the first one the sorted
-    // walk reached, so what is printed is a path the user typed or one under it.
+    // Each *file* once, however many paths reach it. The key is the canonical
+    // path, and the path *kept* is the first one the sorted walk reached, so what
+    // is printed is a path the user typed or one under it.
     let mut seen_files: HashSet<PathBuf> = HashSet::new();
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        // A directory already walked needs no second visit, which is what bounds a
-        // loop to one pass instead of forty.
-        if !seen_dirs.insert(std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone())) {
+    let walk = WalkBuilder::new(path)
+        // `ignore`'s hidden rule skips dot *files* too, and a `.cagara` a user
+        // wrote on purpose is a source. The rule here is the older one: a dot
+        // *directory* is an artifact or an editor cache, a dot file is not.
+        .hidden(false)
+        .filter_entry(|entry| {
+            !(entry.path().is_dir()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with('.')))
+        })
+        .git_ignore(true)
+        // A global gitignore is the user's machine, not this project; consulting
+        // it would make the same tree check differently on two machines.
+        .git_global(false)
+        .git_exclude(true)
+        .parents(true)
+        .follow_links(true)
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .build();
+    for entry in walk {
+        // A symlink loop is reported as an error entry rather than walked. The
+        // tree is still worth checking, so it is skipped, not fatal.
+        let Ok(entry) = entry else { continue };
+        let file = entry.path();
+        if file.extension() != Some(OsStr::new("cagara")) || !file.is_file() {
             continue;
         }
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect();
-        entries.sort();
-        for entry in entries {
-            if entry.is_dir() {
-                // A dot directory is a build artifact or an editor's cache,
-                // not part of the tree being checked.
-                if entry
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with('.'))
-                {
-                    continue;
-                }
-                stack.push(entry);
-            } else if entry.extension().is_some_and(|e| e == "cagara") {
-                let key = std::fs::canonicalize(&entry).unwrap_or_else(|_| entry.clone());
-                if seen_files.insert(key) {
-                    out.push(entry);
-                }
-            }
+        let key = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        if seen_files.insert(key) {
+            out.push(entry.into_path());
         }
     }
     out.sort();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sources_under;
+
+    /// A gitignored directory is not walked.
+    ///
+    /// This is what keeps `cagara check .` from reading `target/` and
+    /// `node_modules/`: the repository already says those are not sources.
+    #[test]
+    fn a_gitignored_directory_is_not_walked() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join(".git")).expect(".git");
+        std::fs::write(dir.path().join(".gitignore"), "build/\n").expect(".gitignore");
+        std::fs::create_dir(dir.path().join("build")).expect("build dir");
+        std::fs::write(dir.path().join("build/generated.cagara"), "q = .nope\n")
+            .expect("generated");
+        std::fs::write(dir.path().join("main.cagara"), "q = 1\n").expect("main");
+
+        let found = sources_under(dir.path()).expect("walk");
+        assert_eq!(found, vec![dir.path().join("main.cagara")]);
+    }
 }

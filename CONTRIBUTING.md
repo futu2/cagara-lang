@@ -24,7 +24,7 @@ cargo install cargo-nextest --locked     # or: cargo binstall cargo-nextest
 `cargo test` runs the workspace's 25 test *binaries* one after another, so a single
 slow binary holds the run while the other cores idle: 113 s on a sixteen-core
 machine. `cargo nextest run --workspace` runs each test in its own process and the
-binaries concurrently, and takes **66 s** for the same 893 tests. It also reports
+binaries concurrently, and takes **66 s** for the same 903 tests. It also reports
 each failure with its own captured output instead of interleaving everything.
 
 Those two numbers are machine-dependent; the *ratio* is the point, and the counts

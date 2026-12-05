@@ -1,6 +1,43 @@
 # Changelog
 
 ## Unreleased
+- **`countDistinct` is an equation, not a second template.** It is now
+  `distinctAgg (countOf e)` in the prelude, the combinator spelling of the same
+  query, instead of two `sql "COUNT(DISTINCT $1)"` bodies. The emitted SQL is
+  unchanged; the pipeline snapshot was re-recorded only because the prelude's
+  text length moved the spans of the definitions that follow it.
+- **The kernel has a ledger.** [`docs/KERNEL.md`](docs/KERNEL.md) lists every
+  primitive and says why it cannot be a prelude equation.
+  `the_kernel_ledger_lists_every_primitive` fails when `PRIMS` changes without
+  the page, so adding a primitive is a deliberate edit to both rather than a
+  quiet one.
+- **The toolchain is 1.100.1, and the workspace is formatted with it.**
+  `rust-toolchain.toml` and both workflows name the same exact version, and the
+  workspace is laid out by that rustfmt — a few match arms and `unreachable!`
+  bodies that 1.100.0 left alone moved. The pin exists so a local `cargo fmt`
+  on a different stable cannot be what decides CI.
+- **The language server's formatting edits use `similar`.** The line-level
+  patience diff that turns a whole-file format into the edits for the lines that
+  changed was a hand-written compare/anchor/LIS pass; it is now `similar`'s
+  `Algorithm::Patience`. The edit shape is unchanged, and the tests that pin it
+  are the ones that checked the old implementation.
+- **Diagnostic carets line up under wide characters.** The excerpt's padding and
+  underline are counted in display columns (`unicode-width`) rather than
+  characters, so a CJK glyph — two columns wide — no longer draws the carets one
+  place to the left of the text they name.
+- **A directory check follows the repository's ignore files.** The source walk
+  that `cagara check` and `cagara fmt` share uses `ignore`, so `target/`,
+  `node_modules/` and any other `.gitignore`d directory are not walked: a
+  directory check reports the project's diagnostics instead of those of
+  generated files, and a project that ignores a generated directory needs no
+  rule from the tool. Hidden directories are still skipped and hidden *files*
+  are still sources; a file named on the command line is still checked as
+  itself.
+- **`--json` output is written by `serde_json`.** `check --json` and `doc --json`
+  no longer hand-roll string escaping; the escaping rules were the part easy to
+  get wrong (control characters, quotes), while the layout stays line-oriented
+  for the consumers that read it a line at a time. A `check` object's fields are
+  now in alphabetical order, which no JSON consumer should depend on.
 - **The `IS NULL` rewrite moved into the SQL backend.** `x == nothing` used to be
   rewritten to `x IS NULL` by the normalizer, which matched the `_==_`
   template's text (`$1 = $2`) — the one place the kernel still read a library's

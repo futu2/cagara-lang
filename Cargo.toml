@@ -9,9 +9,13 @@ license = "MIT"
 rust-version = "1.88"
 
 [workspace.dependencies]
+ignore = "=0.4.35"
 rowan = "=0.17.0"
 salsa = "=0.28.5"
+serde_json = "=1.0.154"
+similar = "=2.7.0"
 sqlglot-rust = "=0.11.4"
+unicode-width = "=0.2.3"
 cagara-syntax = { path = "crates/cagara-syntax" }
 cagara-hir = { path = "crates/cagara-hir" }
 cagara-sql = { path = "crates/cagara-sql" }

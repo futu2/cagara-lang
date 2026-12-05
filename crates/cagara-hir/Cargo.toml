@@ -9,3 +9,4 @@ publish = false
 [dependencies]
 salsa.workspace = true
 cagara-syntax.workspace = true
+unicode-width.workspace = true

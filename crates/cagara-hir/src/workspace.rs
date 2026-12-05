@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use unicode_width::UnicodeWidthChar;
 
 /// The prelude, as the checker sees it: one module, whatever the files.
 ///
@@ -313,12 +314,17 @@ impl Diag {
         let chars: Vec<char> = self.source.chars().collect();
         let col = self.display_col().saturating_sub(1).min(chars.len());
         let width = self.width.max(1);
+
+        // The underline is drawn under *columns*, not characters: a CJK glyph
+        // is two columns wide, and counting characters put the carets one
+        // place to the left of the text they name.
+        let columns = |from: usize, to: usize| -> usize {
+            chars[from..to].iter().map(|c| c.width().unwrap_or(0)).sum()
+        };
+        let underlined = columns(col, (col + width).min(chars.len())).max(1);
+
         if chars.len() <= MAX_EXCERPT {
-            return (
-                self.source.clone(),
-                col,
-                width.min(chars.len().saturating_sub(col)).max(1),
-            );
+            return (self.source.clone(), columns(0, col), underlined);
         }
 
         let half = MAX_EXCERPT / 2;
@@ -329,16 +335,18 @@ impl Diag {
         }
 
         let mut text = String::new();
-        let mut pad = col - start;
+        let mut pad = 0;
         if start > 0 {
             text.push('…');
             pad += 1;
         }
+        pad += columns(start, col);
         text.extend(&chars[start..end]);
         if end < chars.len() {
             text.push('…');
         }
-        (text, pad, width.min(end.saturating_sub(col)).max(1))
+        let visible = columns(col, (col + width).min(end)).max(1);
+        (text, pad, visible)
     }
 }
 
@@ -773,18 +781,6 @@ impl Workspace {
         self.compile_cache.borrow_mut().remove(&root);
         self.previous_compile_cache.borrow_mut().remove(&root);
         self.needs_publish.remove(&root);
-    }
-
-    /// The roots recorded as needing a republish, without consuming them.
-    ///
-    /// For tests only: the language server's "a fix did not clear an error" report
-    /// is about *which* roots land in this set, and reading it is the only way to
-    /// see that without driving a whole client.
-    #[doc(hidden)]
-    pub fn needs_publish_for_test(&self) -> Vec<usize> {
-        let mut out: Vec<usize> = self.needs_publish.iter().copied().collect();
-        out.sort_unstable();
-        out
     }
 
     /// Take the roots that need republishing, leaving the set empty.
@@ -1879,6 +1875,34 @@ mod tests {
             "{rendered}"
         );
         assert_eq!(diag.col, 12, "the stored offset must stay a byte offset");
+    }
+
+    /// A wide glyph is two columns on screen, so the caret is drawn under the
+    /// text it names rather than one column to the left.
+    #[test]
+    fn a_wide_glyph_takes_two_columns_of_excerpt() {
+        let diag = Diag {
+            suggestions: Vec::new(),
+            severity: Severity::Error,
+            kind: DiagKind::Other,
+            path: "q.cagara".into(),
+            line: 1,
+            // The 1-based byte column of `nope`: `-- ` is 3 bytes, each CJK
+            // glyph is 3, and the space after them is 1.
+            col: 11,
+            message: "boom".into(),
+            source: "-- 中文 nope".into(),
+            width: 4,
+        };
+        let rendered = diag.to_string();
+        assert!(
+            rendered.starts_with("q.cagara:1:7: error: boom"),
+            "{rendered}"
+        );
+        let caret = rendered.lines().last().expect("caret line");
+        // `-- ` is 3 display columns, `中文` is 4, and the space after them is
+        // 1: the four carets start at column 8, not at character 6.
+        assert_eq!(&caret["   | ".len()..], "        ^^^^", "{rendered}");
     }
 
     /// A long source line is clipped around the caret rather than printed in

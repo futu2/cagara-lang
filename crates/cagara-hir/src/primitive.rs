@@ -248,3 +248,32 @@ impl Prim {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PRIMS;
+
+    /// The kernel ledger lists every primitive, and nothing else.
+    ///
+    /// The budget is the page, not a number: a new primitive costs a row in
+    /// `docs/KERNEL.md` that says why no prelude equation covers it, so adding
+    /// one is a deliberate bookmark of the kernel rather than a quiet one.
+    #[test]
+    fn the_kernel_ledger_lists_every_primitive() {
+        let ledger = include_str!("../../../docs/KERNEL.md");
+        let listed: std::collections::BTreeSet<&str> = ledger
+            .lines()
+            .filter_map(|line| {
+                let row = line.strip_prefix("| `")?;
+                let end = row.find('`')?;
+                Some(&row[..end])
+            })
+            .collect();
+        let actual: std::collections::BTreeSet<&str> =
+            PRIMS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            listed, actual,
+            "docs/KERNEL.md must list every primitive in `PRIMS`, and nothing else"
+        );
+    }
+}

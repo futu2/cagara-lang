@@ -124,23 +124,10 @@ impl<'w> Checker<'w> {
     /// No diagnostic in the language uses this today: the one that did — a join
     /// keeping the left column of a shared name — is gone, because the column is
     /// renamed instead of dropped and there is nothing left to warn about. The
-    /// channel stays (the command line and the editor both read it), and these
-    /// two are how a future warning reaches it.
-    #[allow(dead_code)]
+    /// channel stays (the command line and the editor both read it), and this is
+    /// how a future warning reaches it.
     pub(crate) fn warn(&mut self, span: Span, kind: crate::workspace::DiagKind, message: String) {
         self.warnings.push((span, message, kind, Vec::new()));
-    }
-
-    /// A warning that comes with fixes the reader can apply.
-    #[allow(dead_code)]
-    pub(crate) fn warn_with(
-        &mut self,
-        span: Span,
-        kind: crate::workspace::DiagKind,
-        message: String,
-        suggestions: Vec<crate::workspace::Suggestion>,
-    ) {
-        self.warnings.push((span, message, kind, suggestions));
     }
 
     // ── definitions and schemes ────────────────────────────────────────────
@@ -3670,9 +3657,9 @@ impl<'w> Checker<'w> {
             // the whole story, so there is no second rule here to keep in step
             // with the prelude's signature. A new contract stage adds its arm
             // above and its name to `has_stage_contract`.
-            other => unreachable!(
-                "`{other:?}` has no stage contract, so it has no compiler-side type"
-            ),
+            other => {
+                unreachable!("`{other:?}` has no stage contract, so it has no compiler-side type")
+            }
         }
     }
 
@@ -4400,11 +4387,10 @@ impl<'w> Checker<'w> {
         // because that is what an unreduced former is.
         let merge_parts = |t: &Ty| -> Option<(crate::check::ty::RowOp, Ty, Ty)> {
             match t {
-                Ty::Stuck(op @ (crate::check::ty::RowOp::Merge | crate::check::ty::RowOp::JoinOverlay), args)
-                    if args.len() == 2 =>
-                {
-                    Some((*op, args[0].clone(), args[1].clone()))
-                }
+                Ty::Stuck(
+                    op @ (crate::check::ty::RowOp::Merge | crate::check::ty::RowOp::JoinOverlay),
+                    args,
+                ) if args.len() == 2 => Some((*op, args[0].clone(), args[1].clone())),
                 _ => None,
             }
         };

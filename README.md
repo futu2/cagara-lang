@@ -104,7 +104,8 @@ cagara --version
   paste it into an agent's context before asking for Cagara code
 - [`examples/`](examples): filtering, aggregation, windows, joins, modules, error messages
 - The compiler: [architecture](docs/ARCHITECTURE.md) ·
-  [compile-time semantics](docs/CORE.md) · [dialect support](docs/SQL-DIALECTS.md) ·
+  [the kernel ledger](docs/KERNEL.md) · [compile-time semantics](docs/CORE.md) ·
+  [dialect support](docs/SQL-DIALECTS.md) ·
   [running the engines the tests need](docs/ENGINE-TESTS.md) ·
   [catalog scale and incremental compilation](docs/PERFORMANCE.md)
 - [`docs/PLAN.md`](docs/PLAN.md): what is done and what is left

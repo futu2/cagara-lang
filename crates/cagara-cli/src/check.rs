@@ -51,41 +51,20 @@ impl Found {
     /// parser for the whole document, and a truncated run still yields the
     /// diagnostics it got to.
     fn json(&self) -> String {
-        fn esc(s: &str) -> String {
-            let mut o = String::with_capacity(s.len() + 2);
-            for c in s.chars() {
-                match c {
-                    '"' => o.push_str("\\\""),
-                    '\\' => o.push_str("\\\\"),
-                    '\n' => o.push_str("\\n"),
-                    '\r' => o.push_str("\\r"),
-                    '\t' => o.push_str("\\t"),
-                    c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
-                    c => o.push(c),
-                }
-            }
-            o
-        }
-        let fixes: Vec<String> = self
+        let fixes: Vec<serde_json::Value> = self
             .suggestions
             .iter()
-            .map(|(title, edit)| {
-                format!(
-                    "{{\"title\":\"{}\",\"edit\":\"{}\"}}",
-                    esc(title),
-                    esc(edit)
-                )
-            })
+            .map(|(title, edit)| serde_json::json!({"title": title, "edit": edit}))
             .collect();
-        format!(
-            "{{\"severity\":\"{}\",\"path\":\"{}\",\"line\":{},\"column\":{},\"message\":\"{}\",\"fixes\":[{}]}}",
-            self.severity,
-            esc(&self.path),
-            self.line,
-            self.col,
-            esc(&self.message),
-            fixes.join(",")
-        )
+        serde_json::json!({
+            "severity": self.severity,
+            "path": self.path,
+            "line": self.line,
+            "column": self.col,
+            "message": self.message,
+            "fixes": fixes,
+        })
+        .to_string()
     }
 }
 

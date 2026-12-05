@@ -380,21 +380,7 @@ fn json(modules: &[Documented]) -> String {
 
 /// A JSON string literal.
 fn string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    serde_json::to_string(s).expect("a string is always a JSON value")
 }
 
 fn option(v: Option<&str>) -> String {
@@ -570,8 +556,9 @@ mod tests {
             defs: vec![a, b, c],
         };
         let text = json(&[m]);
-        // Counted rather than parsed: `serde_json` is not a dependency of this
-        // crate, and the shape being checked is a shape, not a value.
+        // Validity is not negotiable, even though the layout is line-oriented:
+        // parse it first, then count the shape.
+        serde_json::from_str::<serde_json::Value>(&text).expect("valid JSON");
         assert_eq!(
             text.matches(r#""name": "sum""#).count(),
             1,

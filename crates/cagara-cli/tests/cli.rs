@@ -1348,31 +1348,12 @@ fn the_editor_and_the_command_line_agree() {
     let mut from_cli: Vec<(u32, u32, String, String)> = stdout(&out)
         .lines()
         .map(|line| {
-            // The objects are written by hand, so a field lookup is enough.
-            let get = |k: &str| -> String {
-                let at = line
-                    .find(&format!("\"{k}\":"))
-                    .unwrap_or_else(|| panic!("{k}: {line}"));
-                let rest = &line[at + k.len() + 3..];
-                let end = rest.find([',', '}']).unwrap_or(rest.len());
-                rest[..end].trim_matches('"').to_string()
-            };
-            // The message is last, so it is read from its own delimiter to the
-            // end rather than up to the next comma — these messages contain
-            // commas, and a diff-style one contains newlines too.
-            let start = line.find("\"message\":\"").expect("message") + "\"message\":\"".len();
-            // The fixes array is appended after the message, so the message
-            // ends at whichever delimiter follows it.
-            let end = line
-                .rfind("\",\"fixes\":")
-                .or_else(|| line.rfind("\"}"))
-                .expect("end");
-            let message = line[start..end].replace("\\n", "\n").replace("\\\"", "\"");
+            let v: serde_json::Value = serde_json::from_str(line).expect("one JSON object");
             (
-                get("line").parse().expect("line"),
-                get("column").parse().expect("column"),
-                get("severity"),
-                message,
+                v["line"].as_u64().expect("line") as u32,
+                v["column"].as_u64().expect("column") as u32,
+                v["severity"].as_str().expect("severity").to_string(),
+                v["message"].as_str().expect("message").to_string(),
             )
         })
         .collect();

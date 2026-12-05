@@ -59,6 +59,28 @@ generates X here"** is the strongest possible justification.
   generator writes without parentheses (0.8), and Spark/Hive need a timestamp
   form it does not choose (0.9).
 
+## Recommended next PRs
+
+Measured 2026-12-05 with this tree (`sqlglot-rust 0.12.0`), Python `sqlglot
+30.37.0`, and `sqlite3 3.54.1` for the SQLite rows. "Impact" is what the
+landed PR would let Cagara stop spelling in Rust.
+
+| order | PR | what 0.12.0 does | Python | impact |
+|---|---|---|---|---|
+| 1 | Cast of date arithmetic (0.8) | `d + INTERVAL '3 DAY'::DATE` — the cast binds to the interval | `(d + INTERVAL '3 DAY')::DATE` | unblocks moving `ADD_*` to templates |
+| 2 | Timestamp arithmetic on Spark/Hive (0.9) | `DATE_ADD(ts, 3)` drops the time; `DATE_ADD(ts, INTERVAL 4 HOUR)` is not Hive | `TIMESTAMPADD`/`+ INTERVAL` where the grammar allows | unblocks the timestamp half too |
+| 3 | SQLite `CURRENT_TIMESTAMP` (0.5) | `NOW()`, and SQLite says `no such function: NOW` | `CURRENT_TIMESTAMP` | `CAGARA_NOW` |
+| 4 | `GREATEST`/`LEAST` on SQLite (0.10) | `GREATEST(a,b)`, and SQLite says `no such function: GREATEST` | `MAX(COALESCE(a,b), COALESCE(b,a))` | upstream-only; Cagara composes it from `>=` |
+| 5 | `POSITION`/`STRPOS` (0.4) | `POSITION('a' IN (s))`; T-SQL `CHARINDEX('a' IN (s))`; both SQLite and T-SQL reject | `LOCATE`/`INSTR`/`STRPOS`/`CHARINDEX` | `CAGARA_STRPOS` (and `CAGARA_POSITION` if added) |
+| 6 | `DATE_FORMAT`/`STR_TO_DATE` (1.2) | SQLite/DuckDB `TO_CHAR`; BigQuery `FORMAT_TIMESTAMP(d, fmt)` has the arguments reversed | `STRFTIME`/`DATE_FORMAT`/`PARSE_DATE`, in the target's order | 4 parse/format names |
+| 7 | `DATE_TRUNC` (1.3) | MySQL/SQLite pass it through; BigQuery has the arguments reversed | MySQL rewrite, BigQuery `DATE_TRUNC(d, MONTH)`, Spark `TRUNC` for a date | ~14 trunc names |
+| 8 | `EXTRACT` on SQLite/MySQL (1.7) | SQLite has no `EXTRACT`; MySQL has no `EXTRACT(DOW/DOY)` | SQLite still passes it through — a gap in both | ~8 part names |
+| 9 | `NULLS FIRST/LAST` (1.5) | MySQL/T-SQL get the clause and reject it | a leading `CASE WHEN x IS NULL` key for `NULLS LAST` | Cagara's `emulate.rs` rule |
+| 10 | `FULL OUTER JOIN` on MySQL (1.6) | MySQL gets `FULL JOIN` and rejects it | LEFT plus anti-RIGHT, `UNION ALL` | Cagara's `emulate.rs` rule |
+
+The two date-arithmetic gaps (1 and 2) are follow-ups to the 0.12.0 work and the
+cheapest to review; 3 and 4 are one-arm fixes with an engine-checkable test.
+
 ## P0 — silently wrong SQL (fix first; these are correctness bugs)
 
 ### 0.1 `TIMESTAMPADD` loses its value argument — fixed in 0.12.0
@@ -98,9 +120,10 @@ generates X here"** is the strongest possible justification.
 ### 0.4 `POSITION … IN` is rendered with the wrong separator, and the name map is incomplete
 
 - Input: `SELECT POSITION('a' IN s)`
-- 0.11.4: T-SQL `CHARINDEX('a' IN (s))` — renamed but still `IN`;
+- 0.11.4 and 0.12.0: T-SQL `CHARINDEX('a' IN (s))` — renamed but still `IN`;
   MySQL/SQLite/PG/DuckDB/Trino/BigQuery/Snowflake unchanged, though most need
-  another function.
+  another function. Measured on `sqlite3 3.54.1`: `no such function: POSITION`;
+  BigQuery has `STRPOS`/`INSTR`, not `POSITION`.
 - Python: MySQL `LOCATE('a', s)`, SQLite `INSTR(s, 'a')`, T-SQL
   `CHARINDEX('a', s)`, DuckDB/Trino `STRPOS(s, 'a')`.
 - Same family: `STRPOS` (`SELECT STRPOS(s,'a')`) is passed through unchanged
@@ -109,16 +132,20 @@ generates X here"** is the strongest possible justification.
 
 ### 0.5 `CURRENT_TIMESTAMP` → SQLite emits `NOW()`
 
-- 0.11.4: SQLite `SELECT NOW()`; Python `SELECT CURRENT_TIMESTAMP`.
+- 0.11.4 and 0.12.0: SQLite `SELECT NOW()`; Python `SELECT CURRENT_TIMESTAMP`.
+  Measured on `sqlite3 3.54.1`: `no such function: NOW`.
 - Smallest possible PR: one row in `tests/test_transpile.rs` plus the
   `CurrentTimestamp` arm's dialect branch. Retires: `CAGARA_NOW`.
 
 ### 0.6 `REPEAT` and `LEFT` are not mapped on the targets that lack them
 
-- `SELECT REPEAT(s, 2)`: 0.11.4 T-SQL `REPEAT(s, 2)` (needs `REPLICATE`);
-  Python maps. SQLite has neither in Python nor 0.11.4 — leave it.
-- `SELECT LEFT(s, 2)`: 0.11.4 Trino `LEFT(s, 2)` (needs `SUBSTR(s, 1, 2)`);
-  Python maps `LEFT`/`RIGHT` to `SUBSTR` on Trino and the Hive family.
+- `SELECT REPEAT(s, 2)`: 0.11.4 and 0.12.0 T-SQL `REPEAT(s, 2)` (needs
+  `REPLICATE`); Python maps. `sqlite3 3.54.1` has no `REPEAT`, and Python leaves
+  it there too, so SQLite is an enhancement rather than parity.
+- `SELECT LEFT(s, 2)`: 0.11.4 and 0.12.0 Trino `LEFT(s, 2)` (needs
+  `SUBSTR(s, 1, 2)`); Python maps `LEFT`/`RIGHT` to `SUBSTR` on Trino and the
+  Hive family. SQLite has no `LEFT`/`RIGHT` either (measured), and Python leaves
+  it, so the SQLite row is the same kind of enhancement.
 - Retires: `CAGARA_REPEAT`, `CAGARA_LEFT`, `CAGARA_RIGHT`.
 
 ### 0.7 `CAST` type spelling is only special-cased for Oracle
@@ -129,7 +156,10 @@ generates X here"** is the strongest possible justification.
   Python: MySQL `SIGNED`, SQLite `INTEGER`, BigQuery `BOOL`, T-SQL `BIT` (Rust
   already gets T-SQL right).
 - `SELECT CAST(x AS DECIMAL(10,2))`: Python lowers to SQLite `REAL(10, 2)`,
-  T-SQL `NUMERIC(10, 2)`, BigQuery `NUMERIC`; 0.11.4 keeps `DECIMAL`.
+  T-SQL `NUMERIC(10, 2)`, BigQuery `NUMERIC`; 0.11.4 and 0.12.0 keep `DECIMAL`.
+- These are **valid but non-canonical**: SQLite and MySQL accept `BIGINT`/
+  `BOOLEAN` as type names. The value is a stable spelling across targets, not a
+  rejection to fix; that is why this section stays below the invalid-SQL items.
 - Site: `gen_data_type`. Retires: the type half of `CAGARA_TO_INT`,
   `CAGARA_TO_FLOAT`, `CAGARA_TO_BOOL`, `CAGARA_TO_DECIMAL`.
 
@@ -157,6 +187,27 @@ generates X here"** is the strongest possible justification.
 - Fix: a timestamp operand must pick the timestamp form (`TIMESTAMP_ADD` /
   `+ INTERVAL`), not the `DATE_ADD` day form.
 
+### 0.10 `GREATEST` / `LEAST` on SQLite
+
+- Input: `SELECT GREATEST(a, b), LEAST(a, b) FROM t`
+- 0.12.0 SQLite: `GREATEST(a, b)`, and `sqlite3 3.54.1` says
+  `no such function: GREATEST`.
+- Python: `MAX(COALESCE(a, b), COALESCE(b, a))` and the `MIN` twin — the
+  COALESCEs keep `GREATEST`'s NULL-skipping, which plain `MAX(a, b)` does not.
+- Cagara has no `CAGARA_GREATEST`: its prelude composes the function from
+  `>=`/`ifThenElse`, so this is value for the port generally rather than a name
+  retired downstream.
+- Site: the SQLite function map needs a generator arm; a rename is not enough.
+
+### 0.11 SQLite interval arithmetic
+
+- Input: `SELECT DATE '2024-01-01' + INTERVAL '1' DAY`
+- 0.12.0 SQLite: unchanged, and `sqlite3 3.54.1` says `near "+": syntax error`.
+- Python: `DATE(DATE('2024-01-01'), '1 DAY')`.
+- This is the same family as #46: the ANSI `date + interval` form is right for
+  PostgreSQL/DuckDB, but the SQLite rewrite that Python has was not part of the
+  fix. Cagara's `CAGARA_ADD_*` covers it today.
+
 ## P1 — missing generation (valid SQL, wrong or unportable)
 
 ### 1.1 `TRY_CAST` is passed through to targets without it
@@ -182,15 +233,25 @@ generates X here"** is the strongest possible justification.
 - `STR_TO_DATE(s, '%Y-%m-%d')`: 0.11.4 SQLite/T-SQL `TO_TIMESTAMP(…)` (invalid);
   Python: PG `TO_DATE`, DuckDB `STRPTIME`, Trino `DATE_PARSE`,
   BigQuery `PARSE_DATE`; SQLite is unimplemented in Python too.
+- 0.12.0 adds two target-specific faults: BigQuery gets
+  `FORMAT_TIMESTAMP(d, '%Y-%m')` with the **arguments reversed** (the format is
+  first in BigQuery), and Trino gets `TO_CHAR(d, 'yyyy-MM')`, which Trino does
+  not have (Python emits `DATE_FORMAT`).
 - Retires: `CAGARA_PARSE_DATE`, `CAGARA_PARSE_TIMESTAMP`, `CAGARA_FORMAT_DATE`,
   `CAGARA_FORMAT_TIMESTAMP` (SQLite may keep a Cagara-side emulation).
 
 ### 1.3 `DATE_TRUNC` / `EXTRACT` are missing on MySQL and SQLite
 
-- 0.11.4: both pass through for MySQL/SQLite. Python: MySQL `DATE_TRUNC` →
-  `STR_TO_DATE(CONCAT(YEAR(x), ' ', MONTH(x), ' 1'), '%Y %c %e')`; SQLite also
-  passes through in Python (gap in both). `EXTRACT` → MySQL native, SQLite needs
-  `STRFTIME`/`DATE`.
+- 0.11.4 and 0.12.0: both pass through for MySQL/SQLite. Python: MySQL
+  `DATE_TRUNC` → `STR_TO_DATE(CONCAT(YEAR(x), ' ', MONTH(x), ' 1'), '%Y %c %e')`;
+  SQLite also passes through in Python (gap in both). BigQuery is worse than
+  passthrough: 0.12.0 emits `DATE_TRUNC('MONTH', d)`, but BigQuery's signature is
+  `DATE_TRUNC(d, MONTH)` (Python gets that order). Spark gets a timestamp back
+  where a `date` was asked for; Python uses `TRUNC(d, 'MONTH')`. `EXTRACT` is
+  native on MySQL for YEAR/MONTH/DAY, but `EXTRACT(DOW …)` and `EXTRACT(DOY …)`
+  are passed to MySQL, which spells them `DAYOFWEEK`/`DAYOFYEAR`; SQLite has no
+  `EXTRACT` at all (measured: `near "FROM": syntax error`), and Python does not
+  rewrite it either.
 - Retires: `CAGARA_TRUNC_*` and `CAGARA_PART_*` (with date-vs-timestamp kept as a
   `CAST` in the template).
 
@@ -205,6 +266,39 @@ generates X here"** is the strongest possible justification.
 - Retires: the spelling half of `CAGARA_MOD`, `CAGARA_IDIV` (Cagara keeps the
   truncated-division *semantics*).
 
+### 1.5 `NULLS FIRST` / `NULLS LAST` on MySQL and T-SQL
+
+- Input: `SELECT x FROM t ORDER BY x NULLS LAST`
+- 0.12.0 passes the clause through; MySQL, MariaDB and T-SQL do not have it
+  (MariaDB 11.4 was already measured for Cagara's capability table).
+- Python rewrites `NULLS LAST` to a leading
+  `CASE WHEN x IS NULL THEN 1 ELSE 0 END` key; its `NULLS FIRST` output drops the
+  modifier, which is only right where the target's default already is first.
+- Cagara's `emulate.rs` has the rewrite (the NULL key plus the ordering rules
+  that depend on the sort direction); adopting it upstream would let that rule
+  go. Needs engine tests on MariaDB and T-SQL, not just text checks.
+
+### 1.6 `FULL OUTER JOIN` on the MySQL family
+
+- Input: `SELECT t1.id FROM t1 FULL OUTER JOIN t2 ON t1.id = t2.id`
+- 0.12.0 emits `FULL JOIN` for MySQL/Doris/SingleStore/StarRocks, which reject it.
+- Python rewrites to `LEFT JOIN UNION ALL` of the anti-right rows.
+- Cagara's `emulate.rs` already does this for the MySQL family (its capability
+  table says `Emulated`, not `Unsupported`), so the transform has a reference
+  implementation and engine coverage to borrow.
+
+### 1.7 `DATE_TRUNC` / `EXTRACT` on SQLite
+
+- 0.12.0 and Python 30.37.0 both pass `DATE_TRUNC('month', d)` and
+  `EXTRACT(YEAR FROM d)` through; `sqlite3 3.54.1` says
+  `no such function: DATE_TRUNC` and `near "FROM": syntax error`.
+- The rewrite is `DATE(d, 'start of month')` / `STRFTIME('%Y', d)`, with the
+  hard parts being `DOW`/`DOY` (0 = Sunday, 1-based day of year) and ISO weeks.
+  Cagara's `CAGARA_TRUNC_*`/`CAGARA_PART_*` implement those rules and are
+  measured on SQLite, so there is a reference.
+- This is an enhancement rather than parity — Python has the same gap — so it is
+  the largest date family but not the first PR.
+
 ## P2 — parity polish
 
 - `ARRAY_AGG` → MySQL `GROUP_CONCAT` (Python); 0.11.4 passes through. SQLite/T-SQL
@@ -213,9 +307,10 @@ generates X here"** is the strongest possible justification.
   0.11.4 passes through everywhere.
 - `LPAD`/`RPAD`/`ASCII`/`CHR`/`REVERSE`/`STRING_AGG` name mapping (Python has the
   table in `FUNCTIONS`; the port has some entries only).
-- `LOG2`/`LOG10`: Python leaves function names; Cagara's intrinsics compose
-  `LN` so they work on SQLite. Lower value; keep unless the port grows a
-  function table.
+- `LOG2`/`LOG10`: 0.12.0 leaves the names; Python maps both to a
+  `LOG(base, x)` call where the target has no native one. `sqlite3 3.54.1`,
+  MySQL and DuckDB do have `LOG2`/`LOG10` (SQLite measured), so this is a
+  T-SQL/BigQuery parity item only; verify before proposing.
 
 ## Not for upstream (Cagara semantics — keep)
 

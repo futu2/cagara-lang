@@ -627,7 +627,7 @@ fn clickhouse_speaks_its_own_dialect() {
     assert!(union.contains("UNION DISTINCT"), "{union}");
     assert!(!union.contains("UNION ALL"), "{union}");
     let cases: &[(&str, &str)] = &[
-        ("strpos \"b\" .s", "position(s, 'b')"),
+        ("strpos \"b\" .s", "POSITION(s, 'b')"),
         ("chr 65", "char(65)"),
         ("logBase 2.0 8.0", "LN(8.0) / LN(2.0)"),
         ("dayOfWeek .d", "toDayOfWeek(d) % 7"),
@@ -1732,8 +1732,8 @@ fn date_arithmetic_per_dialect() {
         (
             "now",
             &[
-                ("ansi", "CURRENT_TIMESTAMP AS x"),
-                ("sqlite", "DATETIME('now')"),
+                ("ansi", "CURRENT_TIMESTAMP() AS x"),
+                ("sqlite", "CURRENT_TIMESTAMP AS x"),
                 ("tsql", "GETDATE()"),
             ],
         ),
@@ -1828,7 +1828,7 @@ fn string_functions_per_dialect() {
         (
             "strpos \"x\" .s",
             &[
-                ("postgres", "STRPOS(s, 'x')"),
+                ("postgres", "POSITION('x' IN s)"),
                 ("mysql", "LOCATE('x', s)"),
                 ("sqlite", "INSTR(s, 'x')"),
                 ("tsql", "CHARINDEX('x', s)"),
@@ -1943,7 +1943,7 @@ fn data_last_functions_compose() {
          q = ev & where (contains \"@\" .s) & select {{ w = nextWeek .d, c = clean .s, m = mirrored .s, t = .s & left 3 }}\n"
     );
     let s = dialect(&q, "q", "postgres").unwrap();
-    assert!(s.contains("STRPOS(s, '@') > 0"), "{s}");
+    assert!(s.contains("POSITION('@' IN s) > 0"), "{s}");
     assert!(
         s.contains("DATE_TRUNC('WEEK', (d + 7 * INTERVAL '1' DAY)::DATE)::DATE AS w"),
         "{s}"

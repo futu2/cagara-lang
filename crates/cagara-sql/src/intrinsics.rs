@@ -1,12 +1,14 @@
 //! Cagara date and string intrinsics, lowered per dialect.
 //!
-//! sqlglot's typed date functions do not all transpile reliably: `DATE_TRUNC`
-//! and `EXTRACT` pass through unchanged to MySQL and SQLite, which lack them,
-//! and date arithmetic still has gaps on PostgreSQL/Redshift (a cast) and
-//! Spark/Hive (a timestamp), so prelude templates call `CAGARA_*` functions and
-//! this module spells each one for the target. `daysBetween` is the exception:
-//! its spelling is the typed `DATEDIFF`, which upstream now generates, so the
-//! intrinsic only casts a string-literal operand to a date.
+//! sqlglot-rust 0.13.0 now chooses most target spellings itself: `STRPOS`,
+//! `CURRENT_TIMESTAMP`, SQLite's `EXTRACT`, date arithmetic, and date
+//! formatting/truncation are generated per target, so those no longer live
+//! here. What remains is the residue it cannot choose — the ClickHouse date
+//! family (which has no `DATE_TRUNC`/`EXTRACT`/`DATE_ADD`), keeping a date a
+//! `date` after truncation, the language's format vocabulary, `TRY_CAST` on
+//! targets that lack it, and width-correct casts. `daysBetween` builds the
+//! typed `DateDiff`; the intrinsic only casts a string-literal operand to a
+//! date.
 //! A date function's target type and field are part of its **name**:
 //! `CAGARA_ADD_DATE_MONTH(x, n)`. Neither can be an argument — `date` versus
 //! `timestamp` is the operand's own type, and a field is not an expression — so
@@ -20,7 +22,6 @@
 //! | `CAGARA_TRUNC_<KIND>_<UNIT>(x)`     | start of the unit containing `x` (ISO weeks start Monday) |
 //! | `CAGARA_PART_<KIND>_<UNIT>(x)`      | integer field of `x` (`DOW`: 0 = Sunday)  |
 //! | `CAGARA_DAYS_BETWEEN(a, b)`         | whole days from date `a` to date `b` (typed `DateDiff`) |
-//! | `CAGARA_NOW()`                      | current timestamp                         |
 //! | `CAGARA_TO_DATE(x)` / `CAGARA_TO_TIMESTAMP(x)` / `CAGARA_TO_STRING(x)` | casts |
 //! | `CAGARA_TO_INT(x)` / `CAGARA_TO_FLOAT(x)` | width-correct casts (64-bit) |
 //! | `CAGARA_TO_DECIMAL(p, s, x)`        | exact `DECIMAL(p, s)` cast             |
@@ -28,7 +29,6 @@
 //! | `CAGARA_TRY_INT(x)` / `CAGARA_TRY_FLOAT(x)` | casts that yield NULL on failure |
 //! | `CAGARA_TRY_DATE(x)` / `CAGARA_TRY_TIMESTAMP(x)` / `CAGARA_TRY_DECIMAL(p, s, x)` | try-casts |
 //! | `CAGARA_LEFT(s, n)` / `CAGARA_RIGHT(s, n)` | first / last `n` characters        |
-//! | `CAGARA_STRPOS(s, sub)`             | 1-based position of `sub` in `s`, 0 if absent |
 //! | `CAGARA_LENGTH(s)`                  | length in characters (trailing spaces count) |
 //! | `CAGARA_LIKE(p, s)` / `CAGARA_ILIKE(p, s)` | SQL `LIKE` / case-insensitive `LIKE` |
 //! | `CAGARA_IDIV(a, b)` / `CAGARA_MOD(a, b)` | integer division truncated toward zero, and its remainder |
@@ -1028,15 +1028,6 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         ("CAGARA_DAYS_BETWEEN", 2) => {
             days_between(diff_arg(a[0].clone(), f), diff_arg(a[1].clone(), f))
         }
-        ("CAGARA_NOW", 0) => match f {
-            Fam::Ansi => kw("CURRENT_TIMESTAMP"),
-            Fam::Sqlite => func("DATETIME", vec![s("now")]),
-            _ => Expr::TypedFunction {
-                func: TypedFunction::CurrentTimestamp,
-                filter: None,
-                over: None,
-            },
-        },
         ("CAGARA_TO_DATE", 1) => match f {
             Fam::Sqlite => func("DATE", vec![a[0].clone()]),
             _ => cast(a[0].clone(), DataType::Date),
@@ -1286,18 +1277,6 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         // from the engine at run time instead.
         ("CAGARA_LPAD", 3) => pad("LPAD", a, f),
         ("CAGARA_RPAD", 3) => pad("RPAD", a, f),
-        ("CAGARA_STRPOS", 2) => {
-            let (x, sub) = (a[0].clone(), a[1].clone());
-            match f {
-                // ClickHouse's `position(haystack, needle)` is 1-based and
-                // answers 0 when absent, which is the language's contract.
-                _ if to == Dialect::ClickHouse => func("position", vec![x, sub]),
-                Fam::Mysql => func("LOCATE", vec![sub, x]),
-                Fam::Sqlite | Fam::Spark => func("INSTR", vec![x, sub]),
-                Fam::Tsql | Fam::Snowflake => func("CHARINDEX", vec![sub, x]),
-                _ => func("STRPOS", vec![x, sub]),
-            }
-        }
         // SQLite's `LIKE` is case-insensitive for ASCII unless the connection was
         // opened with `PRAGMA case_sensitive_like = ON`, so emitting it there makes
         // `like` quietly mean `ilike` — the same program returns different rows on

@@ -11,7 +11,7 @@
 currentDate : date = sql "CURRENT_DATE"
 
 --- The current instant, to the engine's precision.
-currentTimestamp : timestamp = sql "CAGARA_NOW()"
+currentTimestamp : timestamp = sql "CURRENT_TIMESTAMP"
 
 --- Alias of `currentTimestamp`, under the shorter name.
 now : expr col ?r timestamp = currentTimestamp

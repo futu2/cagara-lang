@@ -1334,8 +1334,8 @@ Argument order is subject-last, which is the reverse of the SQL spelling:
 | `left n s`, `right n s` | first/last `n` chars | `LEFT(s, n)` |
 | `lpad n fill s` | pad left to width `n` | `LPAD(s, n, fill)` |
 | `replaceAll from to s` | replace every `from` | `REPLACE(s, from, to)` |
-| `strpos sub s` | 1-based position, 0 if absent | `STRPOS(s, sub)` |
-| `contains sub s` | plain substring test | `STRPOS(s, sub) > 0` |
+| `strpos sub s` | 1-based position, 0 if absent | `POSITION(sub IN s)` |
+| `contains sub s` | plain substring test | `POSITION(sub IN s) > 0` |
 | `like pattern s` | SQL `LIKE` | `s LIKE pattern` |
 | `concat a b` / `a ++ b` | concatenation | `a \|\| b` |
 | `a <> b` | combine (`string`, `maybe string`) | `a \|\| b` / `COALESCE(a \|\| b, a, b)` |

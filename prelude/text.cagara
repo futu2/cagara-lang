@@ -111,14 +111,13 @@ replaceAll : expr col ?r string -> expr col ?r string -> expr col ?r string -> e
 
 --- `strpos sub s`: the 1-based position of the first `sub` in `s`, or 0 when it
 --- is absent.
-strpos : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r int = sql "CAGARA_STRPOS($2, $1)"
+strpos : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r int = sql "STRPOS($2, $1)"
 
 --- `contains "@" .email`: whether `s` contains `sub`. A plain substring test —
 --- `%` and `_` are not wildcards here, which is the difference from `like`.
 ---
---- The template it used to be already said `CAGARA_STRPOS(...) > 0`, so the
---- definition is the equation: a substring is present exactly when its position
---- is past zero.
+--- The template is the equation: a substring is present exactly when its
+--- position is past zero.
 contains : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool = sub => s => strpos sub s > 0
 
 --- `startsWith "@" .domain`: whether `s` begins with `prefix` — the first
@@ -132,9 +131,9 @@ endsWith : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool = suffix =>
   right (length suffix) s == suffix
 
 --- `position sub s`: the 1-based position of the first `sub` in `s`, or 0 when it is
---- absent — the same answer `strpos` gives, under SQL's own name for it. `STRPOS` is
---- spelled `INSTR` on SQLite and `LOCATE` on MySQL, which `CAGARA_STRPOS` already
---- handles, so this is an alias rather than a second implementation.
+--- absent — the same answer `strpos` gives, under SQL's own name for it. Each
+--- target spells `STRPOS` its own way, so this is an alias rather than a second
+--- implementation.
 position : expr col ?r string -> expr col ?r string -> expr col ?r int = strpos
 
 --- `ascii s`: the code point of the first character of `s`, or 0 for an empty string.

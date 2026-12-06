@@ -1460,8 +1460,8 @@ makes partial application work. The argument order is therefore:
 | `left n s`, `right n s` | first / last `n` characters | `LEFT(s, n)` |
 | `lpad n fill s`, `rpad n fill s` | pad to width `n` with copies of `fill` | `LPAD(s, n, fill)` |
 | `replaceAll from to s` | every occurrence of `from` | `REPLACE(s, from, to)` |
-| `strpos sub s` | 1-based position of `sub`, `0` if absent | `STRPOS(s, sub)` |
-| `contains sub s` | is `sub` in `s`? | `STRPOS(s, sub) > 0` |
+| `strpos sub s` | 1-based position of `sub`, `0` if absent | `POSITION(sub IN s)` |
+| `contains sub s` | is `sub` in `s`? | `POSITION(sub IN s) > 0` |
 | `startsWith prefix s`, `endsWith suffix s` | prefix / suffix test | `LEFT` / `RIGHT` comparison |
 | `like pattern s`, `ilike pattern s` | `LIKE` / case-insensitive `LIKE` | `s LIKE pattern` |
 | `concat a b` / `a <> b` | concatenation | `a \|\| b` |
@@ -1485,8 +1485,8 @@ clean = orders & select {
 ```sql
 SELECT id, REPLACE(TRIM(name), ' ', '-') AS slug, LEFT(name, 1) AS initial,
        RIGHT(name, 3) AS tail, LENGTH(name) AS n,
-       LEFT(email, (STRPOS(email, '@') - 1)) AS local,
-       LOWER(SUBSTRING(email, (STRPOS(email, '@') + 1), 99)) AS domain
+       LEFT(email, (POSITION('@' IN email) - 1)) AS local,
+       LOWER(SUBSTRING(email, (POSITION('@' IN email) + 1), 99)) AS domain
 FROM public.orders;
 ```
 
@@ -1505,7 +1505,7 @@ a = orders & select { .id, has_at = contains "@" .email, plain = like "a%b" .nam
 ```
 
 ```sql
-SELECT id, STRPOS(email, '@') > 0 AS has_at, name LIKE 'a%b' AS plain FROM public.orders;
+SELECT id, POSITION('@' IN email) > 0 AS has_at, name LIKE 'a%b' AS plain FROM public.orders;
 ```
 
 `like` takes a **pattern**, where `%` matches any run of characters and `_`

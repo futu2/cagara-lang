@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **sqlglot-rust is 0.13.0, and `CAGARA_NOW` and `CAGARA_STRPOS` are gone.**
+  The four upstream PRs Cagara's differential had argued for
+  ([#53](https://github.com/protegrity/sql-glot-rust/pull/53),
+  [#54](https://github.com/protegrity/sql-glot-rust/pull/54),
+  [#55](https://github.com/protegrity/sql-glot-rust/pull/55),
+  [#56](https://github.com/protegrity/sql-glot-rust/pull/56)) all landed in
+  0.13.0: `POSITION`/`STRPOS` use each target's function and argument order,
+  SQLite gets `CURRENT_TIMESTAMP` and `STRFTIME`-based `EXTRACT`, PostgreSQL
+  casts operator operands, the Hive family keeps the time of day, date
+  formatting and truncation use the target's functions, and NULL ordering and
+  `FULL JOIN` are exact. Two names no longer need Rust: `currentTimestamp`
+  writes `CURRENT_TIMESTAMP` and `strpos` writes `STRPOS(haystack, needle)`,
+  so the backend spells them as `CURRENT_TIMESTAMP`/`NOW()`/`GETDATE()` and as
+  `POSITION(needle IN haystack)`/`LOCATE`/`INSTR`/`CHARINDEX` (ClickHouse's
+  haystack-first `POSITION` included). The date family (`ADD`, `TRUNC`,
+  `PART`), `TRY_CAST`, the format patterns and the width-aware casts stay:
+  0.13.0 still passes ClickHouse's date functions through unchanged, and the
+  rest are either Cagara semantics or upstream work that has not landed. The
+  PostgreSQL expectation changed from `STRPOS(s, '@')` to
+  `POSITION('@' IN s)`.
 - **The dialect surface is the 18 upstream Official dialects.** `sqlglot-rust`
   recognizes 30 names, but 12 of them are *Community* dialects (`doris`, `dremio`,
   `drill`, `druid`, `exasol`, `fabric`, `materialize`, `prql`, `risingwave`,

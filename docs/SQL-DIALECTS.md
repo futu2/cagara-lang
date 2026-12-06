@@ -189,8 +189,9 @@ The rest is spelling, measured on 24.8:
 
 - a bare `UNION` is rejected, so `UNION DISTINCT` is written;
 - `/` is float division, so `CAGARA_IDIV` uses `intDiv`;
-- `STRPOS` and `CHR` are `position` and `char`; two-argument `log` does not exist, so
-  `logBase` is the ratio of natural logarithms;
+- `CHR` is `char`; `STRPOS` is ClickHouse's haystack-first `position` (0.13.0 writes
+  the argument order); two-argument `log` does not exist, so `logBase` is the ratio
+  of natural logarithms;
 - `EXTRACT(part FROM x)` does not exist at all: date parts, truncation and arithmetic
   are `toYear`/`toDayOfWeek`/…, `toStartOfWeek(x, 1)` (Monday) and `dateAdd(unit, n, x)`;
 - a grouping set's missing key is the type's default, not NULL, and a plain key beside
@@ -270,34 +271,33 @@ different intrinsic spelling or semantic adjustment.
 ## Why the date and string intrinsics are spelled in Rust
 
 It is tempting to write the prelude's date and string operations as ANSI SQL
-and let `sqlglot-rust` transpile them. The pinned version (**0.12.0**) still
-cannot do all of it, and feeding it dialect-specific SQL text is unsafe where it
-cannot:
+and let `sqlglot-rust` transpile them. The pinned version (**0.13.0**) now does
+most of it: `POSITION`/`STRPOS` take each target's function and argument order,
+SQLite gets `CURRENT_TIMESTAMP`, `GREATEST`/`LEAST` and a `STRFTIME`-based
+`EXTRACT`, date arithmetic keeps its operand on PostgreSQL and the Hive family,
+and the date format/truncation functions are chosen per target. That is why
+`CAGARA_STRPOS` and `CAGARA_NOW` were deleted: the prelude writes `STRPOS($2,
+$1)` and `CURRENT_TIMESTAMP`, and the backend spells them.
 
-- **The translations are missing.** `DATE_TRUNC('DAY', x)`, `EXTRACT(YEAR FROM
-  x)`, `LEFT` / `RIGHT`, and `STRPOS(s, 'a')` all pass through unchanged to
-  MySQL and SQLite, which have no `DATE_TRUNC`, or `STRPOS` (measured on
-  0.12.0; MySQL does have `EXTRACT`, SQLite does not).
-- **The typed date functions are only partly covered.** Date arithmetic and
-  `DATEDIFF` grew per-dialect forms in 0.12.0 — which is why `daysBetween` now
-  builds the typed `DateDiff` instead of a family table — but `DATE_TRUNC` is
-  still regenerated for the targets that do not have it, and
-  date arithmetic has two remaining gaps (a cast on PostgreSQL/Redshift and the
-  timestamp form on Spark/Hive), so the `CAGARA_ADD_*` names stay.
-- **Re-parsing can corrupt correct SQL.** A `sql` template is parsed by sqlglot
-  and then rewritten for the target dialect, so dialect-specific text does not
-  survive. This is what `DATE_ADD`/`TIMESTAMPADD` did until 0.12.0: it rewrote
-  `DATE_ADD(x, INTERVAL 3 DAY)` to `DATEADD(DAY, INTERVAL 3 DAY, x)` for T-SQL
-  and to `DATE_ADD(x, INTERVAL INTERVAL 3 DAY DAY)` for BigQuery, and dropped
-  the value argument of `TIMESTAMPADD`. The forms that are still unverified are
-  listed in [`SQLGLOT-UPSTREAM.md`](SQLGLOT-UPSTREAM.md); SQLGlot has no raw
-  expression node that would let arbitrary text through untouched.
+What still needs a Rust intrinsic is the residue:
+
+- **ClickHouse's date family.** 0.13.0 passes `DATE_ADD`, `DATE_TRUNC` and
+  `EXTRACT` through, and ClickHouse has none of them: it spells them
+  `dateAdd(unit, n, x)`, `toStartOfYear`/`toStartOfWeek(x, 1)`/…, and
+  `toYear`/`toDayOfWeek`/…. Cagara's `CAGARA_ADD_*`, `CAGARA_TRUNC_*` and
+  `CAGARA_PART_*` branch on that target (measured on 24.8).
+- **A date's type after truncation.** Spark's `DATE_TRUNC` answers a timestamp,
+  but Cagara's `truncWeek .d` on a `date` must stay a `date`; the intrinsic
+  writes `TRUNC(d, 'WEEK')` for a date and `DATE_TRUNC` for a timestamp.
+- **The format vocabulary.** `parseDate "%Y-%m-%d"`, `formatTimestamp`, and the
+  other two pattern functions are a language-level vocabulary that is translated
+  once for every target. SQLite and T-SQL have no format-driven parser at all,
+  so the intrinsic slices the literal format instead; a template cannot.
 - **A template can only spell one piece of text.** The prelude's `try*`
   functions call a `CAGARA_*` intrinsic rather than writing
   `sql "TRY_CAST($1 AS BIGINT)"`, because the two targets without `TRY_CAST`
   need *different* emulations and a template cannot branch. (It is not a parser
-  limitation: sqlglot reads `TRY_CAST(x AS INT)` as `Expr::TryCast` correctly,
-  on 0.11.2 through 0.11.4 alike.)
+  limitation: sqlglot reads `TRY_CAST(x AS INT)` as `Expr::TryCast` correctly.)
 
   Two targets do not have the clause at all:
 
@@ -315,25 +315,32 @@ cannot:
   targets, with a message saying which of the two to use instead. Letting it
   through would emit SQL the server rejects — measured: `sqlite> SELECT
   TRY_CAST('abc' AS INTEGER);` is `Parse error: near "AS": syntax error`.
+- **Widths and spellings.** `CAGARA_TO_INT` and `CAGARA_TO_FLOAT` cast to the
+  language's widths (64-bit `int`, a 64-bit double), not the engine's default
+  `INT`/`FLOAT`; MySQL still spells its integer cast `SIGNED`, and 0.13.0 keeps
+  `BIGINT`. `CAGARA_TRUNC_INT` truncates toward zero, which is Cagara's
+  definition rather than any one target's `CAST`. The `date` versus
+  `timestamp` distinction in the date names is likewise the language's static
+  type, not an SQL spelling.
 
-So the prelude names a `CAGARA_*` function and
-[`crates/cagara-sql/src/intrinsics.rs`](../crates/cagara-sql/src/intrinsics.rs)
-builds the target's expression tree directly, per dialect family. A
-`CAGARA_*` call the backend does not recognize is a compile error rather than
+Re-parsing can still corrupt dialect-specific text: a `sql` template is parsed
+by sqlglot and then rewritten for the target, so dialect-specific text does not
+survive, and SQLGlot has no raw expression node that would let arbitrary text
+through untouched. This is why a target's own spelling is built as an
+expression tree in Rust rather than pasted into a template.
+
+A `CAGARA_*` call the backend does not recognize is a compile error rather than
 SQL that the engine would reject.
 
-**These are gaps of the Rust port, not of sqlglot's design.** Python sqlglot
-(30.37.0, measured against this tree) already generates the MySQL and SQLite
-forms for most of the list above — `STR_TO_DATE`/`DATE_FORMAT`, `POSITION` →
-`LOCATE`/`INSTR`/`CHARINDEX`, `CAST AS BIGINT` → `SIGNED`/`INTEGER`, `TRY_CAST`
-lowering, `DATE_ADD` interval forms — and the port's README states parity with
-Python sqlglot as its goal. The `CAGARA_*` table is therefore partly a **backlog
-of upstream fixes**: [`SQLGLOT-UPSTREAM.md`](SQLGLOT-UPSTREAM.md) lists each
-family, what 0.12.0 does, what Python does, and which intrinsic it retires. When
-a fix lands here, the intrinsic is deleted and the prelude writes the ANSI
-construct.
+**What remains is a backlog of upstream fixes, not of sqlglot's design.** Python
+sqlglot (30.37.0) already generates several of the spellings on the list above;
+the port's README states parity with Python as its goal.
+[`SQLGLOT-UPSTREAM.md`](SQLGLOT-UPSTREAM.md) is the measured list — ClickHouse's
+date functions, `TRY_CAST`, `CAST` type spelling, `REPEAT`/`LEFT`/`RIGHT`, SQLite
+interval arithmetic and `MOD`/`DIV` — with the intrinsic each item retires. When
+a fix lands, the intrinsic is deleted and the prelude writes the ANSI construct.
 
 The exceptions that are Cagara's own semantics — exact decimal averages, the
 truncation direction of `int` division, the `date`/`timestamp` distinction in a
-template's name, and which targets may hold a `list` — stay in this crate by
-design and are not proposed upstream.
+template's name, the format vocabulary, and which targets may hold a `list` —
+stay in this crate by design and are not proposed upstream.

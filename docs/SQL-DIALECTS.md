@@ -145,7 +145,10 @@ follows:
 | function | the divergence | what the language does |
 |---|---|---|
 | `like` | SQLite's `LIKE` is case-insensitive for ASCII unless the connection sets `PRAGMA case_sensitive_like`; the MySQL family follows the column collation, which is usually case-insensitive | SQLite gets a `GLOB` with the pattern translated (`%`→`*`, `_`→`?`, literal `*`/`?`/`[` escaped), because `GLOB` is the case-sensitive matcher SQLite has. The MySQL family keeps `LIKE`: forcing a binary collation there is not written yet, so a case-insensitive column makes `like` behave like `ilike` on MariaDB |
-| `lpad`, `rpad` | SQLite has neither `LPAD` nor `REPEAT` | `HEX(ZEROBLOB(n))` is `0` repeated `2n` times, so replacing each `0` with the fill gives the padding; `SUBSTR` takes the missing part |
+| `lpad`, `rpad` | SQLite has neither `LPAD` nor `RPAD`, and SQL Server 2022 has neither either | SQLite: `HEX(ZEROBLOB(n))` is `0` repeated `2n` times, so replacing each `0` with the fill gives the padding and `SUBSTR` takes the missing part. T-SQL: `RIGHT(REPLICATE(fill, n) + s, n)` for `lpad`, `LEFT(s + REPLICATE(fill, n), n)` for `rpad`, with the length measured as `LEN(s + 'x') - 1` because `LEN` ignores trailing spaces |
+| `ln`, `log2` | SQL Server has neither `LN` nor `LOG2` | `LOG(x)` for the natural log and `LOG(x, 2)` for base 2; `logBase` also swaps to value-first there and on BigQuery, whose two-argument `LOG` reads the value first |
+| `chr`, `repeat` | SQL Server spells them `CHAR` and `REPLICATE` | the intrinsic picks the name; measured on SQL Server 2022 with "not a recognized built-in function name" for the other spelling |
+| a `timestamp` | T-SQL's `TIMESTAMP` is `ROWVERSION`, not a civil timestamp | every timestamp cast is `DATETIME2`; measured as "Explicit conversion from data type timestamp to date is not allowed" |
 | `random` | SQLite's `random()` returns an integer | mask to 31 bits and divide by `2147483648.0`; even the largest masked value is strictly below `1` |
 | `reverse` | SQLite has no `REVERSE` | a scalar subquery carrying its own `WITH RECURSIVE`, walking the characters from the end |
 | `try*` | SQLite's `CAST('abc' AS INT)` is `0`, not an error; PostgreSQL has no `TRY_CAST` and raises | a validation before the cast — `TRIM(x,'0123456789')` on SQLite, a regex on PostgreSQL |

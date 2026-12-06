@@ -587,6 +587,58 @@ fn math_helpers_are_available() {
     }
 }
 
+/// T-SQL spells six of this language's functions differently, and the shared
+/// differential cases run on a real SQL Server 2022 caught each one: `LN`, `LOG2`,
+/// `CHR`, `REPEAT`, `LPAD` and `RPAD` are "not a recognized built-in function
+/// name", and the two-argument `LOG` also has the opposite argument order (value
+/// first). The timestamp type is `DATETIME2`, because T-SQL's `TIMESTAMP` is
+/// `ROWVERSION` and `CAST('…' AS TIMESTAMP)` is not a civil timestamp.
+///
+/// Pinned as text because CI has no SQL Server; `docs/ENGINE-TESTS.md` records the
+/// manual pass these were measured in.
+#[test]
+fn tsql_spells_the_math_and_text_functions_it_has() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("ln 8.0", "tsql", "LOG(8.0)"),
+        ("log2 8.0", "tsql", "LOG(8.0, 2)"),
+        ("logBase 2.0 8.0", "tsql", "LOG(8.0, 2.0)"),
+        ("logBase 2.0 8.0", "bigquery", "LOG(8.0, 2.0)"),
+        ("logBase 2.0 8.0", "duckdb", "LOG(2.0, 8.0)"),
+        (
+            "logBase 2.0 8.0",
+            "postgres",
+            "LOG(2.0::DECIMAL, 8.0::DECIMAL)",
+        ),
+        ("chr 65", "tsql", "CHAR(65)"),
+        ("repeat 2 \"ab\"", "tsql", "REPLICATE('ab', 2)"),
+        ("lpad 6 \"_\" .s", "tsql", "REPLICATE('_', 6)"),
+        ("rpad 6 \"_\" .s", "tsql", "REPLICATE('_', 6)"),
+        (
+            "toTimestamp \"2024-12-30 23:59:59\"",
+            "tsql",
+            "AS DATETIME2",
+        ),
+        (
+            "weekOfYear (toTimestamp \"2024-12-30 23:59:59\")",
+            "tsql",
+            "AS DATETIME2",
+        ),
+    ];
+    for (e, d, want) in cases {
+        let s = ev(e, d);
+        assert!(s.contains(want), "{e} / {d}: missing `{want}` in {s}");
+    }
+    for e in ["lpad 6 \"_\" .s", "rpad 6 \"_\" .s"] {
+        let s = ev(e, "tsql");
+        assert!(!s.contains("LPAD(") && !s.contains("RPAD("), "{e}: {s}");
+    }
+    // `TIMESTAMP` is `ROWVERSION` there: a civil cast must not use the name.
+    let ts = ev("toTimestamp \"2024-12-30 23:59:59\"", "tsql");
+    assert!(!ts.contains("AS TIMESTAMP)"), "{ts}");
+    let week = ev("weekOfYear (toTimestamp \"2024-12-30 23:59:59\")", "tsql");
+    assert!(!week.contains("AS TIMESTAMP)"), "{week}");
+}
+
 #[test]
 fn analytic_and_try_date_helpers_are_available() {
     let s = sql(

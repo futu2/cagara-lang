@@ -62,8 +62,9 @@ exp : expr ?g ?r float -> expr ?g ?r float = sql "EXP($1)"
 
 --- The natural logarithm — the inverse of `exp`. Named for its base, like the two
 --- below: `log` alone means base 10 on DuckDB and SQLite and base `e` on MariaDB,
---- so the language does not offer it.
-ln : expr ?g ?r float -> expr ?g ?r float = sql "LN($1)"
+--- so the language does not offer it. SQL Server spells it `LOG(x)`, so
+--- `CAGARA_LN` carries the name.
+ln : expr ?g ?r float -> expr ?g ?r float = sql "CAGARA_LN($1)"
 
 --- The base-10 logarithm. `LOG10` on DuckDB, SQLite, MariaDB, Trino and Snowflake;
 --- the `CAGARA_LOG10` rewrite covers the targets that spell it otherwise.

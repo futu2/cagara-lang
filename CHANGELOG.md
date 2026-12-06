@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **The shared differential suite ran on a real SQL Server, and six functions it
+  compiles were wrong.** A manual pass on SQL Server 2022 (`16.0.4315.2`, Linux)
+  executed the 135 cases in `engines_agree` that compile for it (the other five
+  are list and frame refusals by design), which until now had only been
+  translated to DuckDB. Six function names are not what SQL Server has — measured
+  as "not a recognized built-in function name" — and one type is something else:
+  `LN` is `LOG(x)`, `LOG2` is `LOG(x, 2)`, `CHR` is `CHAR`, `REPEAT` is
+  `REPLICATE`, and `LPAD`/`RPAD` do not exist at all (they are now
+  `RIGHT(REPLICATE(fill, n) + s, n)` / `LEFT(s + REPLICATE(fill, n), n)`, with
+  T-SQL's trailing-space-insensitive `LEN` corrected the same way `length` is).
+  The two-argument `LOG` is value-first on SQL Server and BigQuery while the
+  language's `logBase base x` is base-first, so `logBase 2.0 8.0` answered
+  `LOG(2.0, 8.0)` — log base 8 of 2, rounded to `0` — instead of `3`.
+  `TIMESTAMP` on SQL Server is `ROWVERSION`, so `toTimestamp` and every date
+  function that casts to a timestamp now cast to `DATETIME2`; `weekOfYear
+  (toTimestamp …)` had failed with "Explicit conversion from data type timestamp
+  to date is not allowed". After the fixes all 135 cases return identical rows on
+  SQL Server 2022 and DuckDB. Three were order-only before: two sorted a
+  user-chosen `"~"` NULL sentinel, whose place among letters is collation-
+  dependent, and one had an unspecified tie order; those shared cases now use
+  `nullsLast` and an explicit tie-break, so the comparison is portable rather
+  than recorded from one engine's collation.
 - **T-SQL's `FORMAT` gets .NET patterns, not Java's.** `FORMAT` reads .NET custom
   date strings, and the backend was sending Java's. Measured on a real SQL Server
   2022: `dayName` returned the literal text `EEEE` instead of `Wednesday`,

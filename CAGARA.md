@@ -1354,8 +1354,12 @@ backend emits the spelling that agrees, so one program means one thing:
   the column's collation, which is usually case-insensitive, and no rewrite is applied there.
 - `ilike` folds case, but only ASCII does that on SQLite — its case mapping is ASCII-only, and
   `upper`/`lower` have the same limit there.
-- `lpad`/`rpad` work on SQLite despite it having neither `LPAD` nor `REPEAT`: the padding is built
-  from `ZEROBLOB`, which every SQLite has.
+- `lpad`/`rpad` work on SQLite despite it having neither `LPAD` nor `RPAD`: the padding is built
+  from `ZEROBLOB`, which every SQLite has. SQL Server 2022 has neither either; they are
+  `REPLICATE` plus `LEFT`/`RIGHT` there.
+- SQL Server spells some functions differently and the backend follows it: `ln` is `LOG(x)`,
+  `log2` is `LOG(x, 2)`, `chr` is `CHAR`, `repeat` is `REPLICATE`, and a `timestamp` is
+  `DATETIME2` (its `TIMESTAMP` is a binary row version).
 - `roundTo` on an exact half is the one case the compiler cannot reconcile, because SQLite has no
   decimal type: `roundTo 1 0.35` is `0.3` there and `0.4` on DuckDB and PostgreSQL, from identical
   SQL. Round half away from zero explicitly if the value matters.

@@ -211,7 +211,37 @@ answers that no text check or emulation had seen:
   T-SQL allows the alias as a whole key but not inside an expression. A sort key
   that is itself a condition (`nullsFirst`) failed the same way.
 
-All four are fixed and pinned in `cagara-sql/src/tests.rs`. With Docker or Podman:
+All four are fixed and pinned in `cagara-sql/src/tests.rs`.
+
+A second manual pass ran the *whole* shared differential suite rather than the
+report example: 140 cases, of which 135 compile for T-SQL (the other five are the
+list and frame refusals), and found six more function names and one type that no
+text check had seen (the case dumps were produced by an ignored test removed after
+the pass):
+
+- `LN` and `LOG2` are not T-SQL functions: `ln` is `LOG(x)`, and `log2` is
+  `LOG(x, 2)`.
+- The two-argument `LOG` is value-first on SQL Server, while `logBase base x`
+  is base-first — `logBase 2.0 8.0` emitted `LOG(2.0, 8.0)`, which is log base 8
+  of 2 and rounded to `0` instead of `3`.
+- `CHR` is `CHAR`, `REPEAT` is `REPLICATE`, and `LPAD`/`RPAD` do not exist on
+  SQL Server 2022 at all; they are now `RIGHT(REPLICATE(fill, n) + s, n)` and
+  `LEFT(s + REPLICATE(fill, n), n)`, with the length measured as
+  `LEN(s + 'x') - 1` because T-SQL's `LEN` ignores trailing spaces.
+- `TIMESTAMP` there is `ROWVERSION`, so the civil type is `DATETIME2`:
+  `toTimestamp` and the date functions that cast to a timestamp were failing
+  with "Explicit conversion from data type timestamp to date is not allowed".
+
+After those fixes all 135 returned the same rows on SQL Server 2022 as on
+DuckDB. Three had differed only in row order before the fixes: two sorted a
+user-supplied `"~"` sentinel for NULL, whose position relative to letters depends
+on the collation (`'~'` sorts before `i` on SQL Server, after it on SQLite and
+DuckDB), and one ordered on tied sort keys with no tie-break. Those shared cases
+now use `nullsLast` and an explicit secondary key, so the suite tests the
+languages' semantics rather than one engine's collation; this was a correction to
+the expectation, not a compiler change.
+
+With Docker or Podman:
 
 ```sh
 podman run -d --name cagara-mssql \
@@ -223,9 +253,14 @@ podman run -d --name cagara-mssql \
 Compile with `--dialect tsql` and compare rows with DuckDB's. Two setup notes: the
 example's `public` schema is not usable there (a schema cannot share its name with
 the built-in `public` role), so create the tables under `dbo`; and a boolean column
-is `BIT`. The suite does not run this automatically — CI should not pull a server
-on every push — so T-SQL's `VERIFIED` entry stays `Emulated`, and this manual pass
-is evidence for the fixes rather than a standing differential.
+is `BIT`. The shared `main` schema is fine. The shared setup maps as `INTEGER` →
+`INT`, `TEXT` → `NVARCHAR(4000)`, `DOUBLE` → `FLOAT`, `TIMESTAMP` → `DATETIME2`,
+and a `maybe` column stays nullable. Point the client at the database instead of
+issuing a `USE`: a pooled TDS client may run each statement on a different
+connection, and the tables then appear to be missing. The suite does not run this
+automatically — CI should not pull a server on every push — so T-SQL's `VERIFIED`
+entry stays `Emulated`, and this manual pass is evidence for the fixes rather than
+a standing differential.
 
 ## The emulated dialects
 

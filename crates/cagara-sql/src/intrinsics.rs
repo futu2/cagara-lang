@@ -791,6 +791,58 @@ fn list_refusal(name: &str, d: Dialect) -> Option<String> {
 /// empty-fill cases.
 fn pad(name: &str, a: &[Expr], f: Fam) -> Expr {
     let (subject, width, fill) = (a[2].clone(), a[0].clone(), a[1].clone());
+    // SQL Server 2022 has neither `LPAD` nor `RPAD` — measured: "not a
+    // recognized built-in function name". `REPLICATE` plus `LEFT`/`RIGHT` is the
+    // pair it has, and the length is measured the way `CAGARA_LENGTH` measures it
+    // on that target, because T-SQL's `LEN` ignores trailing spaces.
+    if f == Fam::Tsql {
+        let len = || {
+            bin(
+                atomic(func(
+                    "LEN",
+                    vec![bin(atomic(subject.clone()), BinaryOperator::Concat, s("x"))],
+                )),
+                BinaryOperator::Minus,
+                n("1"),
+            )
+        };
+        let repeated = func("REPLICATE", vec![fill, width.clone()]);
+        let padded = if name == "LPAD" {
+            func(
+                "RIGHT",
+                vec![
+                    bin(
+                        atomic(repeated),
+                        BinaryOperator::Concat,
+                        atomic(subject.clone()),
+                    ),
+                    width.clone(),
+                ],
+            )
+        } else {
+            func(
+                "LEFT",
+                vec![
+                    bin(
+                        atomic(subject.clone()),
+                        BinaryOperator::Concat,
+                        atomic(repeated),
+                    ),
+                    width.clone(),
+                ],
+            )
+        };
+        let truncated = func("LEFT", vec![subject.clone(), width.clone()]);
+        return case(
+            bin(atomic(width.clone()), BinaryOperator::LtEq, n("0")),
+            s(""),
+            case(
+                bin(atomic(len()), BinaryOperator::GtEq, atomic(width)),
+                truncated,
+                padded,
+            ),
+        );
+    }
     if f != Fam::Sqlite {
         let pad = func(name, vec![subject.clone(), width.clone(), fill.clone()]);
         // DuckDB *raises* on an empty fill where PostgreSQL and SQLite return the
@@ -992,7 +1044,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         ("CAGARA_TO_TIMESTAMP", 1) => match f {
             Fam::Sqlite => func("DATETIME", vec![a[0].clone()]),
             Fam::Mysql => cast(a[0].clone(), DataType::DateTime),
-            _ => cast(a[0].clone(), timestamp()),
+            _ => cast(a[0].clone(), timestamp(f)),
         },
         ("CAGARA_TO_STRING", 1) => match f {
             // MySQL's CAST accepts CHAR, not TEXT / VARCHAR.
@@ -1039,12 +1091,24 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
                     },
                 )
             };
-            if matches!(to, Dialect::Postgres | Dialect::Redshift) {
+            // The signature is `logBase base x`, so the template's arguments are
+            // `(base, value)`. T-SQL's and BigQuery's two-argument `LOG` is
+            // value-first; every other target here is base-first. Emitting the
+            // template order everywhere made `logBase 2.0 8.0` answer
+            // `LOG(2.0, 8.0)` on SQL Server, which is log base 8 of 2 (0.333).
+            if matches!(f, Fam::Tsql | Fam::BigQuery) {
+                func("LOG", vec![a[1].clone(), a[0].clone()])
+            } else if matches!(to, Dialect::Postgres | Dialect::Redshift) {
                 func("LOG", vec![numeric(a[0].clone()), numeric(a[1].clone())])
             } else {
                 func("LOG", vec![a[0].clone(), a[1].clone()])
             }
         }
+        ("CAGARA_LN", 1) => match f {
+            // SQL Server's one-argument `LOG` is the natural logarithm.
+            Fam::Tsql => func("LOG", vec![a[0].clone()]),
+            _ => func("LN", vec![a[0].clone()]),
+        },
         ("CAGARA_LOG10", 1) => log10(a[0].clone(), f)?,
         ("CAGARA_LOG2", 1) => log2(a[0].clone(), f)?,
         ("CAGARA_RANDOM", 0) => random(f)?,
@@ -1077,7 +1141,10 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             _ => func("ASCII", vec![a[0].clone()]),
         },
         ("CAGARA_CHR", 1) => match f {
-            Fam::Sqlite => func("CHAR", vec![a[0].clone()]),
+            // `CHAR` is the code-point-to-character function on SQLite and T-SQL;
+            // SQL Server has no `CHR`. Measured: `CHR(65)` is "not a recognized
+            // built-in function name".
+            Fam::Sqlite | Fam::Tsql => func("CHAR", vec![a[0].clone()]),
             _ => func("CHR", vec![a[0].clone()]),
         },
         // The prelude's template already puts the string first (`CAGARA_REPEAT($2, $1)`,
@@ -1117,7 +1184,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         ("CAGARA_TRY_INT", 1) => try_cast_for(a[0].clone(), DataType::BigInt, f),
         ("CAGARA_TRY_FLOAT", 1) => try_cast_for(a[0].clone(), float_type(f), f),
         ("CAGARA_TRY_DATE", 1) => try_cast_for(a[0].clone(), DataType::Date, f),
-        ("CAGARA_TRY_TIMESTAMP", 1) => try_cast_for(a[0].clone(), timestamp(), f),
+        ("CAGARA_TRY_TIMESTAMP", 1) => try_cast_for(a[0].clone(), timestamp(f), f),
         ("CAGARA_TRY_DECIMAL", 3) => try_cast(
             a[0].clone(),
             DataType::Decimal {
@@ -1358,7 +1425,7 @@ fn add(ts: bool, unit: &str, x: Expr, count: Expr, f: Fam) -> Option<Expr> {
         return None;
     }
     let count = atomic(count);
-    let same = |e: Expr| cast(atomic(e), if ts { timestamp() } else { DataType::Date });
+    let same = |e: Expr| cast(atomic(e), if ts { timestamp(f) } else { DataType::Date });
     Some(match f {
         // `date + interval` is a timestamp in Postgres: cast back.
         Fam::Ansi => same(bin(
@@ -1439,7 +1506,7 @@ fn add(ts: bool, unit: &str, x: Expr, count: Expr, f: Fam) -> Option<Expr> {
                 // TIMESTAMP_ADD stops at DAY; months and years go via DATETIME.
                 (true, "MONTH" | "YEAR") => {
                     let civil = func("DATETIME_ADD", vec![cast(x, DataType::DateTime), iv]);
-                    cast(civil, timestamp())
+                    cast(civil, timestamp(f))
                 }
                 (true, _) => func("TIMESTAMP_ADD", vec![x, iv]),
             }
@@ -1456,7 +1523,7 @@ fn trunc(ts: bool, unit: &str, x: Expr, f: Fam) -> Option<Expr> {
     if !ok {
         return None;
     }
-    let ty = || if ts { timestamp() } else { DataType::Date };
+    let ty = || if ts { timestamp(f) } else { DataType::Date };
     Some(match f {
         // Postgres truncates a date as a timestamp: cast back.
         Fam::Ansi | Fam::Duck => cast(func("DATE_TRUNC", vec![s(unit), x]), ty()),
@@ -1785,6 +1852,10 @@ fn log10(x: Expr, f: Fam) -> Option<Expr> {
 /// PostgreSQL has only `LOG` (base 10) and `LN`, so the base-2 log is `LN(x) / LN(2)`
 /// there — exact for the powers of two these are used on, and the same expression the
 /// language uses for `logBase` elsewhere.
+///
+/// T-SQL has no `LOG2` either: its two-argument `LOG(x, base)` is value-first, so the
+/// base is the second argument. Measured on SQL Server 2022: `LOG2(8.0)` is
+/// "not a recognized built-in function name".
 fn log2(x: Expr, f: Fam) -> Option<Expr> {
     Some(match f {
         Fam::Ansi => {
@@ -1795,14 +1866,14 @@ fn log2(x: Expr, f: Fam) -> Option<Expr> {
                 func("LN", vec![two]),
             )
         }
+        Fam::Tsql => func("LOG", vec![atomic(x), n("2")]),
         Fam::Duck
         | Fam::Sqlite
         | Fam::Mysql
         | Fam::Trino
         | Fam::Spark
         | Fam::BigQuery
-        | Fam::Snowflake
-        | Fam::Tsql => func("LOG2", vec![x]),
+        | Fam::Snowflake => func("LOG2", vec![x]),
     })
 }
 
@@ -1834,15 +1905,14 @@ fn repeat(text: Expr, n: Expr, f: Fam) -> Option<Expr> {
                 Expr::StringLiteral(String::new()),
             ],
         ),
+        // T-SQL spells it `REPLICATE`; measured on SQL Server 2022, `REPEAT` is
+        // "not a recognized built-in function name".
+        Fam::Tsql => func("REPLICATE", vec![atomic(text), n]),
         // Every other family has `REPEAT` as a string function, in the
         // `(string, count)` order.
-        Fam::Ansi
-        | Fam::Duck
-        | Fam::Mysql
-        | Fam::Spark
-        | Fam::BigQuery
-        | Fam::Snowflake
-        | Fam::Tsql => func("REPEAT", vec![atomic(text), n]),
+        Fam::Ansi | Fam::Duck | Fam::Mysql | Fam::Spark | Fam::BigQuery | Fam::Snowflake => {
+            func("REPEAT", vec![atomic(text), n])
+        }
     })
 }
 
@@ -1899,10 +1969,21 @@ fn random(f: Fam) -> Option<Expr> {
     }
 }
 
-fn timestamp() -> DataType {
-    DataType::Timestamp {
-        precision: None,
-        with_tz: false,
+/// The SQL type that holds a civil timestamp, in the target's spelling.
+///
+/// `TIMESTAMP` is not that type on SQL Server: there it is `ROWVERSION`, a
+/// binary concurrency token, and `CAST(x AS TIMESTAMP)` / `CAST('2024-01-01
+/// 10:00:00' AS TIMESTAMP)` are errors or wrong conversions. The civil type is
+/// `DATETIME2`. Measured on SQL Server 2022: `weekOfYear (toTimestamp ...)`
+/// failed with "Explicit conversion from data type timestamp to date is not
+/// allowed".
+fn timestamp(f: Fam) -> DataType {
+    match f {
+        Fam::Tsql => DataType::UserDefined("DATETIME2".into()),
+        _ => DataType::Timestamp {
+            precision: None,
+            with_tz: false,
+        },
     }
 }
 
@@ -2421,7 +2502,7 @@ fn slice_parse(fmt: &str, value: &Expr, with_time: bool, f: Fam) -> Result<Expr,
         Fam::Tsql => cast(
             iso,
             if with_time {
-                timestamp()
+                timestamp(f)
             } else {
                 DataType::Date
             },

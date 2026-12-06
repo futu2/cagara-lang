@@ -513,7 +513,7 @@ const CASES: &[(&str, &[&str])] = &[
     // A full join preserves both sides, so a filter on either input keeps a
     // derived table.
     (
-        "fj = orders & fullJoin ((users & where (.id > 2)) & select { u_id = .id, name = .name }) (.<user_id == .>u_id) & select { oid = .id, amount = .amount, n = .name } & order [asc (coalesce \"~\" .n), asc (coalesce 2147483647 .oid)]",
+        "fj = orders & fullJoin ((users & where (.id > 2)) & select { u_id = .id, name = .name }) (.<user_id == .>u_id) & select { oid = .id, amount = .amount, n = .name } & order [nullsLast (asc .n), asc .oid]",
         &[
             "12|1.0|it's a\\b ",
             "10|5.5|NULL",
@@ -521,7 +521,7 @@ const CASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "fj2 = (orders & where (.amount > 4.5)) & fullJoin ((users & where (.id > 2)) & select { u_id = .id, name = .name }) (.<user_id == .>u_id) & select { oid = .id, amount = .amount, n = .name } & order [asc (coalesce \"~\" .n), asc (coalesce 2147483647 .oid)]",
+        "fj2 = (orders & where (.amount > 4.5)) & fullJoin ((users & where (.id > 2)) & select { u_id = .id, name = .name }) (.<user_id == .>u_id) & select { oid = .id, amount = .amount, n = .name } & order [nullsLast (asc .n), asc .oid]",
         &["NULL|NULL|it's a\\b ", "10|5.5|NULL"],
     ),
     // The mirror case on the other side: a left join filtered on its
@@ -1003,7 +1003,7 @@ const CASES: &[(&str, &[&str])] = &[
     // expression instead of its output name ordered by the wrong column —
     // `ORDER BY a` binds to the *output* `a`, which is the base `id`.
     (
-        "rw_ident_swapped = nums & select { id = .a, a = .id } & order [asc .id] & select { id = .id, a = .a }",
+        "rw_ident_swapped = nums & select { id = .a, a = .id } & order [asc .id, asc .a] & select { id = .id, a = .a }",
         &["-8|4", "-7|2", "7|1", "7|3"],
     ),
     // The `Rel -> Rel` rules, measured on rows. Each of these used to keep a

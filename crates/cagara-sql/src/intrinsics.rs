@@ -3,12 +3,13 @@
 //! sqlglot-rust 0.13.0 now chooses most target spellings itself: `STRPOS`,
 //! `CURRENT_TIMESTAMP`, SQLite's `EXTRACT`, date arithmetic, and date
 //! formatting/truncation are generated per target, so those no longer live
-//! here. What remains is the residue it cannot choose — the ClickHouse date
-//! family (which has no `DATE_TRUNC`/`EXTRACT`/`DATE_ADD`), keeping a date a
-//! `date` after truncation, the language's format vocabulary, `TRY_CAST` on
-//! targets that lack it, and width-correct casts. `daysBetween` builds the
-//! typed `DateDiff`; the intrinsic only casts a string-literal operand to a
-//! date.
+//! here. What remains is the residue it cannot choose — keeping a date a
+//! `date` after arithmetic or truncation (PostgreSQL answers a timestamp,
+//! SQLite's `CAST(… AS DATE)` is numeric affinity, and ClickHouse has no
+//! `TIMESTAMP` type), ClickHouse's four rejected `EXTRACT` fields, the
+//! language's format vocabulary, `TRY_CAST` on targets that lack it, and
+//! width-correct casts. `daysBetween` builds the typed `DateDiff`; the
+//! intrinsic only casts a string-literal operand to a date.
 //! A date function's target type and field are part of its **name**:
 //! `CAGARA_ADD_DATE_MONTH(x, n)`. Neither can be an argument — `date` versus
 //! `timestamp` is the operand's own type, and a field is not an expression — so
@@ -1686,14 +1687,11 @@ fn part(ts: bool, unit: &str, x: Expr, f: Fam, to: Dialect) -> Option<Expr> {
         "DOY" => DateTimeField::DayOfYear,
         u => field(u)?,
     };
-    let extract = |x: Expr| Expr::Extract {
-        field: field.clone(),
-        expr: Box::new(x),
-    };
     if to == Dialect::ClickHouse {
-        // ClickHouse has no `EXTRACT(part FROM x)` at all: the `to*` functions
-        // are the spelling. `toDayOfWeek` is 1 = Monday .. 7 = Sunday, while the
-        // language promises 0 = Sunday, so the modulo restates that contract.
+        // ClickHouse 24.8 rejects `EXTRACT` for WEEK/DOW/DOY/EPOCH, and the
+        // `to*` functions are the spelling for every field Cagara exposes.
+        // `toDayOfWeek` is 1 = Monday .. 7 = Sunday, while the language promises
+        // 0 = Sunday, so the modulo restates that contract.
         let name = match unit {
             "YEAR" => "toYear",
             "QUARTER" => "toQuarter",
@@ -1713,58 +1711,24 @@ fn part(ts: bool, unit: &str, x: Expr, f: Fam, to: Dialect) -> Option<Expr> {
             e
         });
     }
-    Some(match f {
-        // Postgres's EXTRACT is numeric; the others are already integers.
-        Fam::Ansi => cast(extract(x), DataType::Int),
-        Fam::Duck | Fam::Tsql | Fam::Snowflake => extract(x),
-        // ISO day of week, 1 = Monday .. 7 = Sunday.
-        Fam::Trino if unit == "DOW" => bin(extract(x), BinaryOperator::Modulo, n("7")),
-        // 1 = Sunday .. 7 = Saturday.
-        Fam::Spark if unit == "DOW" => bin(extract(x), BinaryOperator::Minus, n("1")),
-        Fam::Trino | Fam::Spark => extract(x),
-        Fam::Mysql => match unit {
-            "DOW" => bin(func("DAYOFWEEK", vec![x]), BinaryOperator::Minus, n("1")),
-            "DOY" => func("DAYOFYEAR", vec![x]),
-            _ => extract(x),
+    // Every other target now has its field's spelling in sqlglot-rust: the
+    // per-family table that used to live here duplicated 0.13.0, including the
+    // DOW/DOY numbering and SQLite's `STRFTIME` rewrite. PostgreSQL's `EXTRACT`
+    // is the one that is still numeric rather than an integer.
+    let extracted = Expr::Extract {
+        field,
+        expr: Box::new(x),
+    };
+    // PostgreSQL's `EXTRACT` is numeric. SQLite's `%f` second keeps the
+    // fractional part, while the language's `second` is an `int`; `%S` (the
+    // integer field) was what the old table used, so truncate it here.
+    Some(
+        if f == Fam::Ansi || (f == Fam::Sqlite && unit == "SECOND") {
+            cast(extracted, DataType::Int)
+        } else {
+            extracted
         },
-        Fam::BigQuery => match unit {
-            "DOW" | "DOY" => {
-                let fmt = if unit == "DOW" { "%w" } else { "%j" };
-                let fmt_fn = if ts {
-                    "FORMAT_TIMESTAMP"
-                } else {
-                    "FORMAT_DATE"
-                };
-                cast(func(fmt_fn, vec![s(fmt), x]), DataType::BigInt)
-            }
-            _ => extract(x),
-        },
-        Fam::Sqlite => {
-            let code = |c: &str| cast(func("STRFTIME", vec![s(c), x.clone()]), DataType::Int);
-            // Every unit `ok` above accepts is listed. The previous version ended with
-            // `_ =>` for QUARTER, which made the *quarter* formula the answer for any
-            // unit that was not spelled out — so `SECOND`, once it became accepted,
-            // silently lowered to `(month + 2) / 3`. A catch-all that means one
-            // particular case is a trap; this is exhaustive instead, and `ok` is what
-            // guarantees the fallback is never reached.
-            match unit {
-                "YEAR" => code("%Y"),
-                "MONTH" => code("%m"),
-                "DAY" => code("%d"),
-                "DOW" => code("%w"),
-                "DOY" => code("%j"),
-                "HOUR" => code("%H"),
-                "MINUTE" => code("%M"),
-                "SECOND" => code("%S"),
-                "QUARTER" => bin(
-                    atomic(bin(code("%m"), BinaryOperator::Plus, n("2"))),
-                    BinaryOperator::Divide,
-                    n("3"),
-                ),
-                _ => return None,
-            }
-        }
-    })
+    )
 }
 
 /// A `date` argument, spelled so a strict target accepts it.

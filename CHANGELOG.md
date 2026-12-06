@@ -16,11 +16,18 @@
   writes `CURRENT_TIMESTAMP` and `strpos` writes `STRPOS(haystack, needle)`,
   so the backend spells them as `CURRENT_TIMESTAMP`/`NOW()`/`GETDATE()` and as
   `POSITION(needle IN haystack)`/`LOCATE`/`INSTR`/`CHARINDEX` (ClickHouse's
-  haystack-first `POSITION` included). The date family (`ADD`, `TRUNC`,
-  `PART`), `TRY_CAST`, the format patterns and the width-aware casts stay:
-  0.13.0 still passes ClickHouse's date functions through unchanged, and the
-  rest are either Cagara semantics or upstream work that has not landed. The
-  PostgreSQL expectation changed from `STRPOS(s, '@')` to
+  haystack-first `POSITION` included). The date arithmetic and truncation
+  names stay for the result type, not because ClickHouse lacks the functions:
+  PostgreSQL's `d + INTERVAL` and `DATE_TRUNC` answer a timestamp, Spark's
+  `DATE_TRUNC` does too, SQLite's `CAST(… AS DATE)` is numeric affinity, and
+  ClickHouse has no `TIMESTAMP` type, so a single template cannot preserve the
+  `date`/`timestamp` the checker assigned. `CAGARA_PART_*` stays only for
+  ClickHouse's four rejected `EXTRACT` fields; `TRY_CAST`, the format patterns
+  and the width-aware casts are separate. The per-family `PART` table for the
+  other targets is gone: 0.13.0 already spells them, including SQLite's
+  `STRFTIME` and the DOW/DOY numbering, so the intrinsic emits the typed
+  `EXTRACT` and keeps only the ANSI numeric cast and SQLite's integer second.
+  The PostgreSQL expectation changed from `STRPOS(s, '@')` to
   `POSITION('@' IN s)`.
 - **The dialect surface is the 18 upstream Official dialects.** `sqlglot-rust`
   recognizes 30 names, but 12 of them are *Community* dialects (`doris`, `dremio`,

@@ -642,7 +642,8 @@ fn day_of_week_is_sunday_zero_in_every_dialect() {
             | Dialect::Mysql
             | Dialect::Doris
             | Dialect::SingleStore
-            | Dialect::StarRocks => [1, 2, 3, 4, 5, 6, 7],
+            | Dialect::StarRocks
+            | Dialect::BigQuery => [1, 2, 3, 4, 5, 6, 7],
             // Sunday 0 … Saturday 6: `EXTRACT(DOW)`, `%w`.
             _ => [0, 1, 2, 3, 4, 5, 6],
         }

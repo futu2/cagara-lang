@@ -192,8 +192,11 @@ The rest is spelling, measured on 24.8:
 - `CHR` is `char`; `STRPOS` is ClickHouse's haystack-first `position` (0.13.0 writes
   the argument order); two-argument `log` does not exist, so `logBase` is the ratio
   of natural logarithms;
-- `EXTRACT(part FROM x)` does not exist at all: date parts, truncation and arithmetic
-  are `toYear`/`toDayOfWeek`/…, `toStartOfWeek(x, 1)` (Monday) and `dateAdd(unit, n, x)`;
+- `EXTRACT(part FROM x)` covers `YEAR` … `MILLISECOND`, but 24.8 rejects
+  `WEEK`, `DOW`, `DOY` and `EPOCH`; Cagara spells every field with the `to*`
+  family (`toYear`, `toDayOfWeek`/`toISOWeek`, …), truncation with
+  `toStartOf*`, and arithmetic with `dateAdd`/`dateSub`; `DATE_ADD`,
+  `DATE_SUB`, `TIMESTAMPADD` and `DATE_TRUNC` are also valid there;
 - a grouping set's missing key is the type's default, not NULL, and a plain key beside
   `ROLLUP` is an error, so grouping sets are enumerated into `UNION ALL`;
 - `GROUPS` frames and correlated subqueries are refused. `markExists` (and therefore
@@ -281,14 +284,18 @@ $1)` and `CURRENT_TIMESTAMP`, and the backend spells them.
 
 What still needs a Rust intrinsic is the residue:
 
-- **ClickHouse's date family.** 0.13.0 passes `DATE_ADD`, `DATE_TRUNC` and
-  `EXTRACT` through, and ClickHouse has none of them: it spells them
-  `dateAdd(unit, n, x)`, `toStartOfYear`/`toStartOfWeek(x, 1)`/…, and
-  `toYear`/`toDayOfWeek`/…. Cagara's `CAGARA_ADD_*`, `CAGARA_TRUNC_*` and
-  `CAGARA_PART_*` branch on that target (measured on 24.8).
-- **A date's type after truncation.** Spark's `DATE_TRUNC` answers a timestamp,
-  but Cagara's `truncWeek .d` on a `date` must stay a `date`; the intrinsic
-  writes `TRUNC(d, 'WEEK')` for a date and `DATE_TRUNC` for a timestamp.
+- **A date's type after arithmetic or truncation.** The SQL type is not the
+  Cagara type: PostgreSQL's `d + INTERVAL` and `DATE_TRUNC` answer a timestamp,
+  Spark's `DATE_TRUNC` does too, and SQLite's `CAST(… AS DATE)` is numeric
+  affinity rather than a date. Cagara's `date` result has to stay a `date`, so
+  the intrinsic chooses the target's form *and* its cast; a single template
+  cannot. ClickHouse is the same problem from the other side: it has no
+  `TIMESTAMP` type, so `dateAdd`/`toStartOf*` are used to keep the operand's own
+  date/time type without a cast.
+- **ClickHouse's four `EXTRACT` fields.** 24.8 parses `EXTRACT` for `YEAR` …
+  `MILLISECOND` but rejects `WEEK`, `DOW`, `DOY` and `EPOCH`. Cagara's
+  `CAGARA_PART_*` uses `to*` there; the pending upstream fix adds exactly those
+  four, after which the name can be delegated like the other targets.
 - **The format vocabulary.** `parseDate "%Y-%m-%d"`, `formatTimestamp`, and the
   other two pattern functions are a language-level vocabulary that is translated
   once for every target. SQLite and T-SQL have no format-driven parser at all,
@@ -336,8 +343,9 @@ SQL that the engine would reject.
 sqlglot (30.37.0) already generates several of the spellings on the list above;
 the port's README states parity with Python as its goal.
 [`SQLGLOT-UPSTREAM.md`](SQLGLOT-UPSTREAM.md) is the measured list — ClickHouse's
-date functions, `TRY_CAST`, `CAST` type spelling, `REPEAT`/`LEFT`/`RIGHT`, SQLite
-interval arithmetic and `MOD`/`DIV` — with the intrinsic each item retires. When
+four `EXTRACT` fields, `TRY_CAST`, `CAST` type spelling, `REPEAT`/`LEFT`/`RIGHT`,
+SQLite interval arithmetic and `MOD`/`DIV` — with the intrinsic each item
+retires. When
 a fix lands, the intrinsic is deleted and the prelude writes the ANSI construct.
 
 The exceptions that are Cagara's own semantics — exact decimal averages, the

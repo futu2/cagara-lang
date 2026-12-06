@@ -73,8 +73,8 @@ BigQuery do not coerce one.
 
 | gap | 0.13.0 | Python 30.37.0 | why the name stays |
 |---|---|---|---|
-| ClickHouse date add / trunc / part | passes `DATE_ADD(d, INTERVAL 3 DAY)`, `DATE_TRUNC('WEEK', d)` and `EXTRACT(YEAR FROM d)` through; none of them exist there | Python has no ClickHouse rewrite either | ClickHouse spells them `dateAdd(unit, n, x)`, `toStartOfYear`/`toStartOfWeek(x, 1)`/…, `toYear`/`toDayOfWeek`/… |
-| a date's type after truncation | Spark `DATE_TRUNC('WEEK', d)` returns a timestamp; Cagara's `truncWeek .d` is a `date` | `TRUNC(d, 'WEEK')` for a date | the intrinsic picks `TRUNC` for a date and `DATE_TRUNC` for a timestamp |
+| ClickHouse `EXTRACT` fields | `EXTRACT` works for `YEAR` … `MILLISECOND`; 24.8 rejects `WEEK`, `DOW`, `DOY` and `EPOCH` | Python leaves all four as `EXTRACT`, which 24.8 also rejects | the intrinsic spells them `toISOWeek`, `(toDayOfWeek(x) % 7)`, `toDayOfYear` and `toUnixTimestamp`; the fix is in the submitted ClickHouse PR |
+| a date's type after arithmetic or truncation | PostgreSQL's `d + INTERVAL` and `DATE_TRUNC` answer a timestamp, Spark's `DATE_TRUNC` does too, SQLite's `CAST(… AS DATE)` is numeric affinity, and ClickHouse has no `TIMESTAMP` type | casts/`TRUNC` where the target has them | the intrinsic keeps the checker's `date`/`timestamp`; a single template cannot |
 | format patterns | the function is right, but patterns are read in the target's own syntax; SQLite and T-SQL parse refuse | same, and Python also leaves SQLite unparsed | Cagara's language-level pattern vocabulary (`%Y-%m-%d`) is translated once, for every target |
 | `TRY_CAST` (1.1) | passed through everywhere | MySQL/SQLite `CAST` with a warning; PostgreSQL left alone | Cagara's contract is NULL on failure: SQLite validates first, PostgreSQL uses `pg_input_is_valid` |
 | `CAST` type spelling (0.7) | `BIGINT`, `BOOLEAN`, `DECIMAL(10,2)` passed through | `SIGNED`, `INTEGER`, `INT64`, `NUMERIC(p,s)` | Cagara's width contract (`int` is 64-bit, `float` is a double) and `DECIMAL(p,s)` |
@@ -90,19 +90,21 @@ let Cagara stop spelling in Rust.
 
 | order | PR | what 0.13.0 does | Python | impact |
 |---|---|---|---|---|
-| 1 | ClickHouse date functions | passes all three families through | no rewrite | retires `CAGARA_ADD_*`, `CAGARA_TRUNC_*`, `CAGARA_PART_*` (~35 names); needs ClickHouse 24.8 evidence |
+| 1 | ClickHouse `EXTRACT` fields (submitted) | `EXTRACT` misses `WEEK`/`DOW`/`DOY`/`EPOCH` on 24.8 | leaves them as `EXTRACT`, also invalid | retires `CAGARA_PART_*`; `ADD`/`TRUNC` stay for the result type |
 | 2 | `TRY_CAST` on MySQL/SQLite | passes through | `CAST` + warning; SQLite `CAST` is `0`, so a guard is needed | retires `CAGARA_TRY_*` |
 | 3 | `CAST` type spelling | keeps `BIGINT`/`DECIMAL` | `SIGNED`/`INTEGER`/`INT64`/`NUMERIC` | retires the type half of `CAGARA_TO_*` |
 | 4 | `REPEAT`/`LEFT`/`RIGHT` | T-SQL `REPEAT`, Trino `LEFT`, SQLite unchanged | mapped | retires `CAGARA_REPEAT`/`LEFT`/`RIGHT` |
 | 5 | SQLite interval arithmetic | unchanged (invalid) | `DATE(x, 'n unit')` | retires part of `CAGARA_ADD_*` |
 | 6 | `MOD`/`DIV` spelling | unchanged / float division | target-specific | retires the spelling half of `CAGARA_MOD`/`IDIV` |
 
-A ClickHouse date PR is the single largest reduction. It needs the same shape
-as the SQLite work in #53: `dateAdd(unit, n, x)` for arithmetic,
-`toStartOf*(x)` for truncation, `to*(x)` for fields, and `toStartOfWeek(x, 1)`
-for the ISO week; units ClickHouse lacks (sub-second) refuse. The setup for the
-engine is documented in the project's test notes; the rows can be checked
-against `clickhouse local` 24.8.
+The ClickHouse `EXTRACT` fix is small and measured on `clickhouse local`
+24.8.4.13: `WEEK` → `toISOWeek`, `DOW` → `(toDayOfWeek(x) % 7)`, `DOY` →
+`toDayOfYear`, `EPOCH` → `toUnixTimestamp`, and `DATEDIFF` (non-elapsed) →
+`dateDiff(unit, start, end)`. The other fields stay native `EXTRACT`. The
+remaining date family (`ADD`, `TRUNC`) is not a ClickHouse gap; it is the
+result type. Retiring it would need sqlglot to carry the `date`/`timestamp`
+result of `DateAdd`/`DateTrunc`, which is a type-system change rather than a
+translation.
 
 ## Not for upstream (Cagara semantics — keep)
 
@@ -120,7 +122,7 @@ against `clickhouse local` 24.8.
 
 | family | spellings now | after the list |
 |---|---|---|
-| `ADD_*`, `TRUNC_*`, `PART_*` | ~35 generated names | 0 once ClickHouse lands |
+| `ADD_*`, `TRUNC_*`, `PART_*` | ~35 generated names | `PART_*` 0 after the ClickHouse `EXTRACT` fix; `ADD`/`TRUNC` stay for the result type |
 | `DAYS_BETWEEN` | 1 | 1 (literal cast only) |
 | `TO_*`, `TRY_*` | ~9 | ~1 (`TRUNC_INT`, kept for its semantics) |
 | date parse/format | 4 | 4 (language pattern vocabulary; the target spelling still branches on SQLite/T-SQL slicing) |

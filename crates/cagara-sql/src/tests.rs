@@ -1787,14 +1787,14 @@ fn date_trunc_and_parts_per_dialect() {
         ]),
         ("truncQuarter .d", &[("mysql", "CAST(DATE_ADD(MAKEDATE(YEAR(d), 1), INTERVAL ((QUARTER(d) - 1) * 3) MONTH) AS DATE)")]),
         ("truncHour .at", &[("sqlite", "STRFTIME('%Y-%m-%d %H:00:00', at)"), ("bigquery", "TIMESTAMP_TRUNC(at, HOUR)")]),
-        ("yearOfDate .d", &[("postgres", "EXTRACT(YEAR FROM d)::INT"), ("sqlite", "CAST(STRFTIME('%Y', d) AS INT)"), ("tsql", "DATEPART(YEAR, d)")]),
+        ("yearOfDate .d", &[("postgres", "EXTRACT(YEAR FROM d)::INT"), ("sqlite", "CAST(STRFTIME('%Y', d) AS INTEGER)"), ("tsql", "DATEPART(YEAR, d)")]),
         ("dayOfWeek .d", &[
             ("postgres", "EXTRACT(DOW FROM d)::INT"),
             ("mysql", "(DAYOFWEEK(d) - 1)"),
-            ("sqlite", "CAST(STRFTIME('%w', d) AS INT)"),
-            ("bigquery", "CAST(FORMAT_DATE('%w', d) AS BIGINT)"),
+            ("sqlite", "CAST(STRFTIME('%w', d) AS INTEGER)"),
+            ("bigquery", "(EXTRACT(DAYOFWEEK FROM d) - 1)"),
         ]),
-        ("quarter .d", &[("sqlite", "((CAST(STRFTIME('%m', d) AS INT) + 2) / 3)")]),
+        ("quarter .d", &[("sqlite", "CAST((CAST(STRFTIME('%m', d) AS INTEGER) + 2) / 3 AS INTEGER)")]),
     ];
     for (e, want) in cases {
         for (d, sql) in *want {

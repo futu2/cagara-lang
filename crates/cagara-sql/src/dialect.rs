@@ -193,10 +193,16 @@ fn grouping_sets(d: Dialect) -> Support {
     use Dialect::*;
     match d {
         Sqlite | Mysql | Doris | SingleStore | StarRocks => Support::Emulated,
+        // ClickHouse has `GROUP BY CUBE`, but its missing keys are the type's
+        // default (`0`, `''`), not NULL, so the rows are not the language's.
+        // Measured on 24.8: `rollup1` answered `0` where PostgreSQL answers
+        // NULL, and plain keys beside a `ROLLUP` are a "Function ROLLUP does
+        // not exist" error. The enumeration rewrite is exact, so emulate it.
+        ClickHouse => Support::Emulated,
         Drill | Druid | Prql | Tableau => Support::Unverified,
-        Ansi | Athena | BigQuery | ClickHouse | Databricks | Dremio | DuckDb | Exasol | Fabric
-        | Hive | Materialize | Oracle | Postgres | Presto | Redshift | RisingWave | Snowflake
-        | Spark | Teradata | Trino | Tsql => Support::Native,
+        Ansi | Athena | BigQuery | Databricks | Dremio | DuckDb | Exasol | Fabric | Hive
+        | Materialize | Oracle | Postgres | Presto | Redshift | RisingWave | Snowflake | Spark
+        | Teradata | Trino | Tsql => Support::Native,
     }
 }
 
@@ -218,10 +224,15 @@ fn groups_frame(d: Dialect) -> Support {
     match d {
         Mysql | Doris | SingleStore | StarRocks => Support::Unsupported,
         Tsql | Fabric | BigQuery | Hive | Redshift | Snowflake | Teradata => Support::Unsupported,
+        // Measured on Spark 3.5.3: `GROUPS BETWEEN …` is a parse error; the
+        // documented frame units are ROWS and RANGE.
+        Spark | Databricks => Support::Unsupported,
         // Standard SQL:2011, and measured on the servers this repository runs.
-        Ansi | Postgres | DuckDb | Sqlite | Trino | Presto | Athena | Oracle | Spark
-        | Databricks | Materialize | RisingWave => Support::Native,
-        ClickHouse | Dremio | Drill | Druid | Exasol | Prql | Tableau => Support::Unverified,
+        Ansi | Postgres | DuckDb | Sqlite | Trino | Presto | Athena | Oracle | Materialize
+        | RisingWave => Support::Native,
+        // Measured on ClickHouse 24.8: "Window frame 'GROUPS' is not implemented".
+        ClickHouse => Support::Unsupported,
+        Dremio | Drill | Druid | Exasol | Prql | Tableau => Support::Unverified,
     }
 }
 
@@ -586,10 +597,33 @@ fn block(sel: &mut SelectStatement, to: Dialect) -> Result<(), String> {
 /// The scan is quote-aware, so a `'UNION'` in a string literal or a `"union"` column
 /// name is left alone.
 pub(crate) fn finalize(sql: String, to: Dialect) -> String {
-    if !matches!(to, Dialect::BigQuery) {
-        return sql;
+    match to {
+        Dialect::BigQuery => backslash_escaped_literals(&explicit_set_operation_distinct(&sql)),
+        // Spark, Databricks and Hive read a backslash as an escape and do not
+        // read the standard doubled quote: measured on Spark 3.5.3,
+        // `SELECT 'it''s'` is the two-character `'it'` next to `'s'` (it
+        // concatenates), not `it's`.
+        Dialect::Spark | Dialect::Databricks | Dialect::Hive => backslash_escaped_literals(&sql),
+        // ClickHouse defaults are not SQL defaults in two ways that change
+        // answers rather than spellings, so the query states them:
+        //
+        // * `join_use_nulls = 1` makes the null-extended side of a LEFT/RIGHT/
+        //   FULL join actually NULL. With the default (0) it is the type's
+        //   default — `0`, `''` — so a LEFT JOIN row that matched nothing would
+        //   answer `0` instead of NULL and `countOf` would count it.
+        // * `prefer_column_name_to_alias = 1` resolves an identifier to an
+        //   input column before an alias declared earlier in the same SELECT.
+        //   Without it `SELECT a AS id, id AS a` is a "Cyclic aliases" error and
+        //   `SELECT round(a / 3) AS a` reads the *output* `a`.
+        //
+        // Both are measured on ClickHouse 24.8. `explicit_set_operation_distinct`
+        // is shared with BigQuery: ClickHouse also rejects a bare `UNION`.
+        Dialect::ClickHouse => {
+            let sql = explicit_set_operation_distinct(&sql);
+            format!("{sql} SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1")
+        }
+        _ => sql,
     }
-    backslash_escaped_literals(&explicit_set_operation_distinct(&sql))
 }
 
 /// Write a quote inside a string literal the way BigQuery writes it.

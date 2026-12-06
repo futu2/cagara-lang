@@ -48,8 +48,9 @@ sign : expr ?g ?r int -> expr ?g ?r int = sql "SIGN($1)"
 
 --- `SIGN` is integer-valued in SQL — -1, 0 or 1 — so a `float` input gives an
 --- `int`. It used to give a `float`, which made a `case` arm comparing against
---- `0` need `0.0` for no reason.
-sign : expr ?g ?r float -> expr ?g ?r int = sql "CAST(SIGN($1) AS BIGINT)"
+--- `0` need `0.0` for no reason. `CAGARA_TO_INT` spells the cast because the
+--- MySQL family reads `SIGNED` where other targets read `BIGINT`.
+sign : expr ?g ?r float -> expr ?g ?r int = sql "CAGARA_TO_INT(SIGN($1))"
 
 -- Exponentials and logarithms. `exp` and `ln` are spelled the same on every target
 -- that has them; the logarithms are named for their base, because the bare `log`

@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- **A local sweep ran the shared suite on MariaDB, Trino, ClickHouse and Spark,
+  and fixed the dialect bugs it found.** The engines were set up by hand
+  (MariaDB 11.4.14 from its tarball, Trino 435 on Java 17, ClickHouse 24.8.4.13
+  `local`, Spark 3.5.3 in local mode), and each ran the same `engines_agree`
+  cases as SQLite, DuckDB, PostgreSQL and SQL Server.
+  - **The MySQL family could not cast to `BIGINT`.** `toInt`, `sign`/`cbrt` and
+    the integer division helper emitted `CAST(… AS BIGINT)`; MariaDB rejects that
+    as a syntax error (`SIGNED` is the cast target). The integer type is now one
+    table, `int_type`, and every integer cast uses it.
+  - **Two per-engine setup scripts had drifted from the shared tables.** Both the
+    MySQL and Trino setups were missing `weeks` and `unicode_names`, so those
+    cases failed on a table that the shared `TABLES` declares; they are added, and
+    the frame case that ordered rows inside a peer group without a tie-break now
+    has one.
+  - **ClickHouse is not ANSI with a different accent.** `join_use_nulls = 1` and
+    `prefer_column_name_to_alias = 1` are now in the query's `SETTINGS`: without
+    the first, an unmatched outer-join side is `0`/`''` instead of NULL (and
+    `countOf` counts it); without the second, `SELECT a AS id, id AS a` is a
+    cyclic-alias error and a later expression reads the output alias. A bare
+    `UNION` gets `DISTINCT`; `/` is float division, so `CAGARA_IDIV` uses
+    `intDiv`; `STRPOS`/`CHR` are `position`/`char`; two-argument `log` does not
+    exist, so `logBase` divides natural logs; `EXTRACT(part FROM x)` does not
+    exist at all, so date parts, truncation and arithmetic use `to*`/`dateAdd`.
+    Grouping sets are `Emulated` into `UNION ALL` because a ClickHouse subtotal
+    fills a missing key with the type's default, not NULL. `GROUPS` frames and
+    correlated subqueries (which `markExists`/`semiJoin`/`antiJoin` lower to) are
+    refused with a message naming what to write.
+  - **Spark, Databricks and Hive do not read a doubled quote.** `WHERE name =
+    'it''s'` is a string, a second string and a parse/concatenation, not an
+    apostrophe; the PostgreSQL-family backslash spelling is used there now.
+    Measured on Spark 3.5.3. Spark and Databricks also have no `GROUPS` frame,
+    and now refuse it instead of leaving it to the parser.
+- **The sqlglot emulation runs again on sqlglot 30.37.0, with its blind spots
+  recorded.** Enabling the Python route (`CAGARA_PYTHON`) immediately failed on
+  four integer-division cases, the two ANSI list cases and one T-SQL float case.
+  Those are now in `EMULATION_BLIND` with the measurement on the real engine that
+  checks them, and the statements sqlglot cannot translate (`@@DATEFIRST` and
+  ANSI `INTERVAL '1' DAY`) are in `EMULATION_UNREADABLE`. 527 statements go
+  through the emulator.
 - **The shared differential suite ran on a real SQL Server, and six functions it
   compiles were wrong.** A manual pass on SQL Server 2022 (`16.0.4315.2`, Linux)
   executed the 135 cases in `engines_agree` that compile for it (the other five

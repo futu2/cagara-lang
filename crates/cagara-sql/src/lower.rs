@@ -52,6 +52,8 @@ pub struct Lowerer {
     /// when it does not.
     has_qualify: bool,
     volatile_offset: bool,
+    /// The target, for the few rules that are not a capability table entry.
+    dialect: sqlglot_rust::Dialect,
     /// The `At` of the stage being lowered, innermost last.
     ///
     /// A lowering failure used to reach the user as `0:0`, because `Rel` is built
@@ -80,6 +82,7 @@ impl Lowerer {
             depth: 0,
             has_qualify: crate::dialect::supports_qualify(dialect),
             volatile_offset: crate::dialect::needs_volatile_offset(dialect),
+            dialect,
             loc: None,
         }
     }
@@ -933,6 +936,19 @@ impl Lowerer {
         right: &Rel,
         on: &IrExpr,
     ) -> Result<Stage, String> {
+        // ClickHouse resolves a subquery in its own scope: a reference to an
+        // outer column is "only supported for constants and CTE", so the
+        // `EXISTS` this lowers to is rejected at the server. There is no portable
+        // rewrite for an arbitrary predicate (the exact one is a `JOIN`), so the
+        // construct is refused rather than emitted.
+        if self.dialect == sqlglot_rust::Dialect::ClickHouse {
+            return Err(
+                "ClickHouse has no correlated subqueries, which `markExists` (and so \
+                 `semiJoin`/`antiJoin`) lowers to; write `innerJoin` and `distinct`, \
+                 or `antiJoin` as a `leftJoin` filtered on the null-extended side"
+                    .into(),
+            );
+        }
         let outer_stage = self.rel(input)?;
         let inner_stage = self.rel_beside(right)?;
         let outer = self.join_input(outer_stage, true, false);

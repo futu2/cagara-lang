@@ -1019,9 +1019,9 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             _ => return None,
         };
         return Some(match unit_prefix(name) {
-            "ADD" => add(ts, unit, date_arg(a[0].clone(), f), a[1].clone(), f)?,
-            "TRUNC" => trunc(ts, unit, date_arg(a[0].clone(), f), f)?,
-            _ => part(ts, unit, a[0].clone(), f)?,
+            "ADD" => add(ts, unit, date_arg(a[0].clone(), f), a[1].clone(), f, to)?,
+            "TRUNC" => trunc(ts, unit, date_arg(a[0].clone(), f), f, to)?,
+            _ => part(ts, unit, a[0].clone(), f, to)?,
         });
     }
     Some(match (name, a.len()) {
@@ -1044,6 +1044,10 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         ("CAGARA_TO_TIMESTAMP", 1) => match f {
             Fam::Sqlite => func("DATETIME", vec![a[0].clone()]),
             Fam::Mysql => cast(a[0].clone(), DataType::DateTime),
+            // ClickHouse's timestamp type is `DateTime`; passing the ANSI
+            // `TIMESTAMP` through makes sqlglot write a typed literal
+            // (`TIMESTAMP '…'`), which ClickHouse does not parse.
+            _ if to == Dialect::ClickHouse => cast(a[0].clone(), DataType::DateTime),
             _ => cast(a[0].clone(), timestamp(f)),
         },
         ("CAGARA_TO_STRING", 1) => match f {
@@ -1073,7 +1077,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         // T-SQL would otherwise produce. `float` is an IEEE double, so the
         // target is `DOUBLE PRECISION` / `DOUBLE` / `FLOAT` / `FLOAT64` as the
         // engine spells it.
-        ("CAGARA_TO_INT", 1) => cast(a[0].clone(), DataType::BigInt),
+        ("CAGARA_TO_INT", 1) => cast(a[0].clone(), int_type(f)),
         ("CAGARA_TRUNC_INT", 1) => trunc_int(a[0].clone(), f),
         // `LOG10` is the spelling on DuckDB, SQLite, MariaDB, Trino and Snowflake;
         // these targets name it otherwise, and one has no base-10 logarithm at all.
@@ -1096,7 +1100,15 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             // value-first; every other target here is base-first. Emitting the
             // template order everywhere made `logBase 2.0 8.0` answer
             // `LOG(2.0, 8.0)` on SQL Server, which is log base 8 of 2 (0.333).
-            if matches!(f, Fam::Tsql | Fam::BigQuery) {
+            // ClickHouse has one-argument `log` only, so the ratio of natural
+            // logarithms is the two-argument answer there.
+            if to == Dialect::ClickHouse {
+                bin(
+                    func("LN", vec![atomic(a[1].clone())]),
+                    BinaryOperator::Divide,
+                    func("LN", vec![atomic(a[0].clone())]),
+                )
+            } else if matches!(f, Fam::Tsql | Fam::BigQuery) {
                 func("LOG", vec![a[1].clone(), a[0].clone()])
             } else if matches!(to, Dialect::Postgres | Dialect::Redshift) {
                 func("LOG", vec![numeric(a[0].clone()), numeric(a[1].clone())])
@@ -1141,10 +1153,11 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             _ => func("ASCII", vec![a[0].clone()]),
         },
         ("CAGARA_CHR", 1) => match f {
-            // `CHAR` is the code-point-to-character function on SQLite and T-SQL;
-            // SQL Server has no `CHR`. Measured: `CHR(65)` is "not a recognized
-            // built-in function name".
+            // `CHAR` is the code-point-to-character function on SQLite, T-SQL and
+            // ClickHouse; SQL Server has no `CHR` ("not a recognized built-in
+            // function name") and ClickHouse says `Maybe you meant: ['char']`.
             Fam::Sqlite | Fam::Tsql => func("CHAR", vec![a[0].clone()]),
+            _ if to == Dialect::ClickHouse => func("char", vec![a[0].clone()]),
             _ => func("CHR", vec![a[0].clone()]),
         },
         // The prelude's template already puts the string first (`CAGARA_REPEAT($2, $1)`,
@@ -1276,6 +1289,9 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         ("CAGARA_STRPOS", 2) => {
             let (x, sub) = (a[0].clone(), a[1].clone());
             match f {
+                // ClickHouse's `position(haystack, needle)` is 1-based and
+                // answers 0 when absent, which is the language's contract.
+                _ if to == Dialect::ClickHouse => func("position", vec![x, sub]),
                 Fam::Mysql => func("LOCATE", vec![sub, x]),
                 Fam::Sqlite | Fam::Spark => func("INSTR", vec![x, sub]),
                 Fam::Tsql | Fam::Snowflake => func("CHARINDEX", vec![sub, x]),
@@ -1307,7 +1323,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             ),
             _ => like(a[1].clone(), a[0].clone(), true),
         },
-        ("CAGARA_IDIV", 2) => idiv(a[0].clone(), a[1].clone(), f),
+        ("CAGARA_IDIV", 2) => idiv(a[0].clone(), a[1].clone(), f, to),
         ("CAGARA_MOD", 2) => {
             let b = guarded_divisor(a[1].clone(), f);
             if f == Fam::BigQuery {
@@ -1417,7 +1433,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
 
 // ── date arithmetic ────────────────────────────────────────────────────────
 
-fn add(ts: bool, unit: &str, x: Expr, count: Expr, f: Fam) -> Option<Expr> {
+fn add(ts: bool, unit: &str, x: Expr, count: Expr, f: Fam, to: Dialect) -> Option<Expr> {
     // Only a unit that contributes a whole number of days or months: the
     // prelude spells weeks and quarters in terms of these.
     let field = field(unit)?;
@@ -1426,6 +1442,9 @@ fn add(ts: bool, unit: &str, x: Expr, count: Expr, f: Fam) -> Option<Expr> {
     }
     let count = atomic(count);
     let same = |e: Expr| cast(atomic(e), if ts { timestamp(f) } else { DataType::Date });
+    if to == Dialect::ClickHouse {
+        return Some(func("dateAdd", vec![kw(unit), count, x]));
+    }
     Some(match f {
         // `date + interval` is a timestamp in Postgres: cast back.
         Fam::Ansi => same(bin(
@@ -1514,7 +1533,7 @@ fn add(ts: bool, unit: &str, x: Expr, count: Expr, f: Fam) -> Option<Expr> {
     })
 }
 
-fn trunc(ts: bool, unit: &str, x: Expr, f: Fam) -> Option<Expr> {
+fn trunc(ts: bool, unit: &str, x: Expr, f: Fam, to: Dialect) -> Option<Expr> {
     let ok = match unit {
         "YEAR" | "QUARTER" | "MONTH" | "WEEK" => true,
         "DAY" | "HOUR" | "MINUTE" => ts,
@@ -1524,6 +1543,29 @@ fn trunc(ts: bool, unit: &str, x: Expr, f: Fam) -> Option<Expr> {
         return None;
     }
     let ty = || if ts { timestamp(f) } else { DataType::Date };
+    if to == Dialect::ClickHouse {
+        // `toStartOfWeek` defaults to Sunday; Cagara's weeks start on Monday
+        // (ISO), which is the mode argument `1` — measured on 24.8.
+        let start = match unit {
+            "WEEK" => func("toStartOfWeek", vec![x, n("1")]),
+            _ => func(
+                &format!(
+                    "toStartOf{}",
+                    match unit {
+                        "YEAR" => "Year",
+                        "QUARTER" => "Quarter",
+                        "MONTH" => "Month",
+                        "DAY" => "Day",
+                        "HOUR" => "Hour",
+                        "MINUTE" => "Minute",
+                        _ => return None,
+                    }
+                ),
+                vec![x],
+            ),
+        };
+        return Some(start);
+    }
     Some(match f {
         // Postgres truncates a date as a timestamp: cast back.
         Fam::Ansi | Fam::Duck => cast(func("DATE_TRUNC", vec![s(unit), x]), ty()),
@@ -1648,7 +1690,7 @@ fn trunc(ts: bool, unit: &str, x: Expr, f: Fam) -> Option<Expr> {
     })
 }
 
-fn part(ts: bool, unit: &str, x: Expr, f: Fam) -> Option<Expr> {
+fn part(ts: bool, unit: &str, x: Expr, f: Fam, to: Dialect) -> Option<Expr> {
     let ok = match unit {
         "YEAR" | "QUARTER" | "MONTH" | "DAY" | "DOW" | "DOY" => true,
         // A date has no time of day, so these three need a timestamp. `SECOND` was
@@ -1669,6 +1711,29 @@ fn part(ts: bool, unit: &str, x: Expr, f: Fam) -> Option<Expr> {
         field: field.clone(),
         expr: Box::new(x),
     };
+    if to == Dialect::ClickHouse {
+        // ClickHouse has no `EXTRACT(part FROM x)` at all: the `to*` functions
+        // are the spelling. `toDayOfWeek` is 1 = Monday .. 7 = Sunday, while the
+        // language promises 0 = Sunday, so the modulo restates that contract.
+        let name = match unit {
+            "YEAR" => "toYear",
+            "QUARTER" => "toQuarter",
+            "MONTH" => "toMonth",
+            "DAY" => "toDayOfMonth",
+            "DOY" => "toDayOfYear",
+            "DOW" => "toDayOfWeek",
+            "HOUR" => "toHour",
+            "MINUTE" => "toMinute",
+            "SECOND" => "toSecond",
+            _ => return None,
+        };
+        let e = func(name, vec![x]);
+        return Some(if unit == "DOW" {
+            bin(e, BinaryOperator::Modulo, n("7"))
+        } else {
+            e
+        });
+    }
     Some(match f {
         // Postgres's EXTRACT is numeric; the others are already integers.
         Fam::Ansi => cast(extract(x), DataType::Int),
@@ -1783,9 +1848,14 @@ fn guarded_divisor(b: Expr, f: Fam) -> Expr {
     func("NULLIF", vec![b, n("0")])
 }
 
-fn idiv(a: Expr, b: Expr, f: Fam) -> Expr {
+fn idiv(a: Expr, b: Expr, f: Fam, to: Dialect) -> Expr {
     let b = guarded_divisor(b, f);
     let slash = |a: Expr, b: Expr| bin(atomic(a), BinaryOperator::Divide, atomic(b));
+    // ClickHouse's `/` is float division for every type; `intDiv` is the integer
+    // operator, and `NULLIF(b, 0)` gives it the language's NULL-on-zero.
+    if to == Dialect::ClickHouse {
+        return func("intDiv", vec![a, b]);
+    }
     match f {
         Fam::Ansi | Fam::Sqlite | Fam::Tsql | Fam::Trino => atomic(slash(a, b)),
         Fam::Duck => func("DIVIDE", vec![a, b]),
@@ -2002,6 +2072,19 @@ fn float_type(f: Fam) -> DataType {
     }
 }
 
+/// The SQL type that holds a 64-bit integer, in the target's spelling.
+///
+/// MySQL and MariaDB do not accept `BIGINT` as a `CAST` target — measured on
+/// MariaDB 11.4: `CAST(1 AS BIGINT)` is a syntax error, and the target they read
+/// is `SIGNED`. The same rule was already applied in `idiv`; this makes every
+/// integer cast use it rather than only that one.
+fn int_type(f: Fam) -> DataType {
+    match f {
+        Fam::Mysql => DataType::UserDefined("SIGNED".into()),
+        _ => DataType::BigInt,
+    }
+}
+
 /// Truncate toward zero, then convert to a 64-bit integer.
 ///
 /// A plain cast is not portable: PostgreSQL and MySQL round when converting a
@@ -2009,10 +2092,10 @@ fn float_type(f: Fam) -> DataType {
 /// `TRUNCATE`) makes the result the same everywhere before the cast.
 fn trunc_int(e: Expr, f: Fam) -> Expr {
     match f {
-        Fam::Mysql => cast(func("TRUNCATE", vec![e, n("0")]), DataType::BigInt),
+        Fam::Mysql => cast(func("TRUNCATE", vec![e, n("0")]), int_type(f)),
         // SQLite and T-SQL cast truncates toward zero already.
-        Fam::Sqlite | Fam::Tsql => cast(e, DataType::BigInt),
-        _ => cast(func("TRUNC", vec![e]), DataType::BigInt),
+        Fam::Sqlite | Fam::Tsql => cast(e, int_type(f)),
+        _ => cast(func("TRUNC", vec![e]), int_type(f)),
     }
 }
 

@@ -262,6 +262,64 @@ automatically — CI should not pull a server on every push — so T-SQL's `VERI
 entry stays `Emulated`, and this manual pass is evidence for the fixes rather than
 a standing differential.
 
+## The local engine matrix (2026-12-06)
+
+A single machine ran the shared suite against every engine that can be started
+without a cloud account. The point of the table is not the count; it is that four of
+these engines had never run the *shared* cases, and every one of them found something
+the text checks could not.
+
+| engine | version | how it ran | result |
+|---|---|---|---|
+| SQLite | 3.54.1 | `sqlite3` shell | shared cases pass |
+| DuckDB | 2.0.1 (CI pins 1.5.6) | `duckdb` shell | shared cases pass |
+| PostgreSQL | PGlite 0.5.16 (WASM) | `node` harness | shared cases pass |
+| MariaDB | 11.4.14 | cached tarball, socket + `--skip-grant-tables` | shared cases pass after two fixes |
+| Trino | 435, Java 17 | `memory` connector on `:18080` | shared cases pass after the setup fix |
+| SQL Server | 2022 (16.0.4315.2) | manual T-SQL pass (above) | 135 of 140 cases pass; 5 refusals |
+| ClickHouse | 24.8.4.13 | `clickhouse local` | 129 of 129 executed cases pass; 11 refusals |
+| Spark | 3.5.3 | PySpark in `local[2]` mode | 137 of 137 executed cases pass; 3 refusals (two lists, `GROUPS`) |
+
+The four engines that had never run the shared cases found:
+
+- **MariaDB could not cast to `BIGINT`.** `toInt`, `sign`/`cbrt` and `CAGARA_IDIV`
+  emitted `CAST(… AS BIGINT)`, which MariaDB rejects as a syntax error; the target is
+  `SIGNED`. The integer cast type is now one table.
+- **The MySQL and Trino setup scripts had drifted.** Both were missing `weeks` and
+  `unicode_names`, which the shared `TABLES` had gained; the cases failed on a table
+  that did not exist, which looks like a wrong row until the error is read. This is a
+  maintenance hazard of copying `SETUP` per engine; the copies now match the shared
+  tables.
+- **ClickHouse** needed the two `SETTINGS` that make NULL and aliases mean what the
+  SQL says, `UNION DISTINCT`, `intDiv`, `position`/`char`, a logarithm ratio, the
+  `to*` date functions, grouped-set enumeration, and refusals for `GROUPS` and
+  correlated subqueries. The full list is in [SQL-DIALECTS.md](SQL-DIALECTS.md#clickhouse).
+- **Spark** uses backslash escapes, not SQL's doubled quote, and has no `GROUPS`
+  frame. Both are measured on 3.5.3.
+
+One case (`frame_rows`) also ordered rows inside a peer group without a tie-break;
+that is not a wrong result in any engine, but it is not a portable expectation, so it
+now orders by `n` as well.
+
+To repeat a sweep, the ignored dumper writes the shared cases, the shared setup and the
+table declarations for any dialect:
+
+```sh
+CAGARA_DUMP_DIALECT=clickhouse CAGARA_DUMP_DIR=/tmp/cases   cargo test -p cagara-sql --test engines dump_dialect_cases -- --ignored
+```
+
+The runner itself is engine-specific and stays outside the repository: ClickHouse was
+driven with `clickhouse local --multiquery --format JSONEachRow`, Spark with a PySpark
+script that calls `spark.sql` for each file, MariaDB and Trino through their committed
+harnesses. The translated setup differs per engine in types and quoting, which is why
+the per-engine setup is hand-written rather than derived from `SETUP`.
+
+Not run locally: Presto/Athena (no account, and the 2 GiB Presto tarball is rate-limited
+from Maven Central), BigQuery and Snowflake (cloud accounts), and the dialects with no
+self-contained distribution (Oracle, Teradata, Redshift, Materialize, RisingWave,
+StarRocks, Doris, SingleStore, Dremio, Drill, Druid, Exasol, Fabric, PRQL, Tableau).
+Their claims stay what the `VERIFIED` table says.
+
 ## The emulated dialects
 
 T-SQL, BigQuery, Snowflake and ANSI have no server here. They are still *executed*, by
@@ -273,8 +331,8 @@ uv pip install sqlglot        # or: CAGARA_PYTHON=/path/to/python cargo nextest 
 
 `tests/emulate.py` reads our output in the target dialect and writes it as DuckDB;
 `the_emulated_dialects_mean_the_same_thing` runs those statements on DuckDB and compares
-the rows with what the real engines return for the same case. 403 statements go through
-it.
+the rows with what the real engines return for the same case. 527 statements go through
+it with sqlglot 30.37.0.
 
 **What it is worth.** It found two BigQuery bugs on its first run, both invisible to a
 text check because the SQL looks right: a bare `UNION`, which that dialect's grammar
@@ -289,7 +347,7 @@ does not allow, and a doubled `''` quote, which it parses as two adjacent litera
 - It cannot judge a type. `a / b` on two integers is integer division in ANSI and
   T-SQL and float division in DuckDB, and the emulator has no column types to know
   which — `annotate_types` with the real schema still emits `a / b`. Those cases are
-  listed in `EMULATION_BLIND` and are run on the five real engines instead.
+  listed in `EMULATION_BLIND` and are run on the real engines instead.
 
 Three T-SQL statements cannot run through it at all (`EMULATION_UNREADABLE`), each for
 a limit of the second opinion rather than of our output: `+` on strings, `CAST(… AS

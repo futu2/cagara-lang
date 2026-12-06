@@ -596,6 +596,74 @@ fn math_helpers_are_available() {
 ///
 /// Pinned as text because CI has no SQL Server; `docs/ENGINE-TESTS.md` records the
 /// manual pass these were measured in.
+/// ClickHouse is close enough to ANSI to share the family, and different enough
+/// that the shared cases found nine things the family split does not cover. One
+/// manual pass on ClickHouse 24.8 ran all 129 cases that compile (the rest are
+/// deliberate refusals) and pinned the fixes:
+///
+/// * its defaults are not SQL defaults: `join_use_nulls = 1` is what makes the
+///   null-extended side NULL, and `prefer_column_name_to_alias = 1` is what stops
+///   `SELECT a AS id, id AS a` being a "Cyclic aliases" error;
+/// * a bare `UNION` is rejected in favour of `UNION DISTINCT`;
+/// * `/` is float division, `intDiv` is integer; `position` replaces `STRPOS`;
+///   `char` replaces `CHR`; two-argument `log` does not exist;
+/// * `EXTRACT(part FROM x)` does not exist at all, so the `to*` functions (and
+///   `dateAdd`) are the spelling;
+/// * grouping sets are `Emulated` into `UNION ALL` because ClickHouse fills a
+///   missing key with the type's default rather than NULL;
+/// * `GROUPS` frames and correlated subqueries are refusals.
+#[test]
+fn clickhouse_speaks_its_own_dialect() {
+    let settings = "SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1";
+    let plain = ev("toInt 1.5", "clickhouse");
+    assert!(plain.contains(settings), "{plain}");
+    // `UNION` needs `DISTINCT` stated, the same as BigQuery.
+    let union = dialect(
+        "q = (users & select { id = .id }) & union (users & select { id = .id })",
+        "q",
+        "clickhouse",
+    )
+    .expect("union");
+    assert!(union.contains("UNION DISTINCT"), "{union}");
+    assert!(!union.contains("UNION ALL"), "{union}");
+    let cases: &[(&str, &str)] = &[
+        ("strpos \"b\" .s", "position(s, 'b')"),
+        ("chr 65", "char(65)"),
+        ("logBase 2.0 8.0", "LN(8.0) / LN(2.0)"),
+        ("dayOfWeek .d", "toDayOfWeek(d) % 7"),
+        ("truncWeek .d", "toStartOfWeek(d, 1)"),
+        ("addMonths 2 .d", "dateAdd(MONTH, 2, d)"),
+        ("weekOfYear .d", "toDayOfYear"),
+    ];
+    for (e, want) in cases {
+        let s = ev(e, "clickhouse");
+        assert!(s.contains(want), "{e}: missing `{want}` in {s}");
+        assert!(!s.contains("EXTRACT("), "{e}: {s}");
+    }
+    // A timestamp is `DateTime`; the ANSI `TIMESTAMP` type is not ClickHouse's.
+    let ts = ev("toTimestamp \"2024-12-30 23:59:59\"", "clickhouse");
+    assert!(ts.contains("AS DATETIME"), "{ts}");
+    assert!(!ts.contains("TIMESTAMP '"), "{ts}");
+    // Grouping sets are enumerated, because a ClickHouse subtotal's missing key
+    // is `0`, not NULL.
+    let roll = dialect(
+        "q = users & agg { age = rollup .age, n = count } & select { age = .age, n = .n }",
+        "q",
+        "clickhouse",
+    )
+    .expect("rollup");
+    assert!(roll.contains("UNION ALL"), "{roll}");
+    assert!(!roll.contains("ROLLUP("), "{roll}");
+    // A correlated subquery is not something ClickHouse runs.
+    let err = dialect(
+        "q = users & markExists users (.<id == .>id)",
+        "q",
+        "clickhouse",
+    )
+    .expect_err("markExists lowers to a correlated EXISTS");
+    assert!(err.contains("correlated"), "{err}");
+}
+
 #[test]
 fn tsql_spells_the_math_and_text_functions_it_has() {
     let cases: &[(&str, &str, &str)] = &[
@@ -2477,16 +2545,18 @@ fn backslashes_are_escaped_where_they_are_escapes() {
         dialect(q, "q", "postgres").unwrap(),
         "SELECT id FROM public.users WHERE (name = 'a\\'' OR 1=1 -- ')"
     );
-    for d in ["mysql", "snowflake", "spark"] {
+    for d in ["mysql", "snowflake"] {
         let s = dialect(q, "q", d).unwrap();
         assert!(s.contains("'a\\\\'' OR 1=1 -- '"), "{d}: {s}");
     }
-    // BigQuery is the exception, and it was asserting the bug until an independent
-    // parser read it: it has no `''` escape, so `'a\\'' OR 1=1 -- '` is a string, a
-    // *second* string next to it, and `ParseError: Adjacent string literals`. The
-    // quote is escaped with a backslash there instead.
-    let bq = dialect(q, "q", "bigquery").unwrap();
-    assert!(bq.contains("'a\\\\\\' OR 1=1 -- '"), "{bq}");
+    // BigQuery, Spark, Databricks and Hive have no `''` escape: it reads as a
+    // string and a *second* string next to it (`ParseError: Adjacent string
+    // literals` on BigQuery; Spark silently concatenates). The quote is escaped
+    // with a backslash there instead.
+    for d in ["bigquery", "spark", "databricks", "hive"] {
+        let s = dialect(q, "q", d).unwrap();
+        assert!(s.contains("'a\\\\\\' OR 1=1 -- '"), "{d}: {s}");
+    }
     // Also inside a window spec, which `Expr::transform` skips.
     let w = "w = users & select { id = .id, rn = rowNumber { partition = [.name ++ \"\\\\\"] } }\n";
     let s = dialect(w, "w", "mysql").unwrap();

@@ -853,7 +853,7 @@ const CASES: &[(&str, &[&str])] = &[
     // Three different answers from three spellings of the same clause, which is the
     // only way to know the unit reached the SQL instead of being dropped.
     (
-        "frame_rows = frames & select { k = .k, s = over { order = [asc .k], frame = rows (preceding 1) currentRow } (sum .n) } & order [asc .k]",
+        "frame_rows = frames & select { k = .k, s = over { order = [asc .k, asc .n], frame = rows (preceding 1) currentRow } (sum .n) } & order [asc .k]",
         &["1|1", "1|3", "5|5"],
     ),
     (
@@ -1959,6 +1959,53 @@ main = t & order [asc .id] & select { cp = lift ascii .s }
     }
 }
 
+/// Temporary: dump the shared cases for `CAGARA_DUMP_DIALECT` into
+/// `CAGARA_DUMP_DIR`, for the local-engine sweeps run by hand.
+#[test]
+#[ignore]
+fn dump_dialect_cases() {
+    let dialect_name = std::env::var("CAGARA_DUMP_DIALECT").expect("CAGARA_DUMP_DIALECT");
+    let dir = std::path::PathBuf::from(std::env::var("CAGARA_DUMP_DIR").expect("CAGARA_DUMP_DIR"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create case dir");
+    std::fs::write(dir.join("__setup.sql"), SETUP).expect("write setup");
+    std::fs::write(dir.join("__tables.cagara"), TABLES).expect("write tables");
+    let src = format!(
+        "{TABLES}{}\n",
+        CASES.iter().map(|(d, _)| *d).collect::<Vec<_>>().join("\n")
+    );
+    let ws = Workspace::from_source(&src);
+    assert!(ws.diags.is_empty(), "{:?}", ws.diags);
+    let rels = root_queries(&ws);
+    let dialect = Dialect::from_str(&dialect_name).expect("dialect");
+    for (i, (def, want)) in CASES.iter().enumerate() {
+        let name = def.split_whitespace().next().expect("name");
+        let (_, rel) = rels
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no query `{name}`"));
+        let rel = rel
+            .as_ref()
+            .unwrap_or_else(|d| panic!("`{name}`: {}", d.message));
+        let sql = match compile(
+            rel,
+            Options {
+                dialect,
+                ..Options::default()
+            },
+        ) {
+            Ok(sql) => sql,
+            Err(e) => {
+                std::fs::write(dir.join(format!("{i:03}-{name}.refused")), e).expect("write");
+                continue;
+            }
+        };
+        std::fs::write(dir.join(format!("{i:03}-{name}.sql")), sql).expect("write sql");
+        std::fs::write(dir.join(format!("{i:03}-{name}.want")), want.join("\n"))
+            .expect("write want");
+    }
+}
+
 #[test]
 fn engines_agree() {
     if !engine_enabled("sqlite") && !engine_enabled("duckdb") {
@@ -2802,6 +2849,13 @@ fn trino_agrees_when_a_server_is_running() {
                  CREATE TABLE main.days (id INTEGER, d DATE)\n\
                  INSERT INTO main.days VALUES (1, DATE '2024-01-31'), \
                  (2, DATE '2024-01-07'), (3, DATE '2023-12-25')\n\
+                 DROP TABLE IF EXISTS main.weeks\n\
+                 CREATE TABLE main.weeks (id INTEGER, d DATE)\n\
+                 INSERT INTO main.weeks VALUES (1, DATE '2021-01-01'), \
+                 (2, DATE '2023-01-01'), (3, DATE '2024-01-01'), \
+                 (4, DATE '2024-12-30'), (5, DATE '2027-01-01'), \
+                 (6, DATE '2024-06-15'), (7, DATE '2015-12-31'), \
+                 (8, DATE '2020-12-28')\n\
                  DROP TABLE IF EXISTS main.\"select\"\n\
                  CREATE TABLE main.\"select\" (id INTEGER, \"order\" INTEGER, \"userId\" INTEGER)\n\
                  INSERT INTO main.\"select\" VALUES (1, 5, 9)\n\
@@ -2821,7 +2875,10 @@ fn trino_agrees_when_a_server_is_running() {
                  INSERT INTO main.spans VALUES (1, DATE '2024-01-31', DATE '2024-02-01'), (2, DATE '2024-01-15', DATE '2024-03-20'), (3, DATE '2020-05-01', DATE '2024-03-20')\n\
                  DROP TABLE IF EXISTS main.times\n\
                  CREATE TABLE main.times (id INTEGER, a TIMESTAMP, b TIMESTAMP)\n\
-                 INSERT INTO main.times VALUES (1, TIMESTAMP '2024-01-01 10:00:00', TIMESTAMP '2024-01-01 15:30:45'), (2, TIMESTAMP '2024-01-01 23:30:00', TIMESTAMP '2024-01-02 01:15:30')\n";
+                 INSERT INTO main.times VALUES (1, TIMESTAMP '2024-01-01 10:00:00', TIMESTAMP '2024-01-01 15:30:45'), (2, TIMESTAMP '2024-01-01 23:30:00', TIMESTAMP '2024-01-02 01:15:30')\n\
+                 DROP TABLE IF EXISTS main.unicode_names\n\
+                 CREATE TABLE main.unicode_names (id INTEGER, \"总金额\" DOUBLE, \"数量\" INTEGER)\n\
+                 INSERT INTO main.unicode_names VALUES (1, 100.0, 4), (2, 50.0, 5)\n";
     let trino = Options {
         dialect: Dialect::Trino,
         ..Options::default()
@@ -2917,6 +2974,11 @@ fn mysql_agrees_when_a_server_is_running() {
                  CREATE TABLE days (id INT, d DATE)\n\
                  INSERT INTO days VALUES (1, '2024-01-31'), (2, '2024-01-07'), \
                  (3, '2023-12-25')\n\
+                 DROP TABLE IF EXISTS weeks\n\
+                 CREATE TABLE weeks (id INT, d DATE)\n\
+                 INSERT INTO weeks VALUES (1, '2021-01-01'), (2, '2023-01-01'), \
+                 (3, '2024-01-01'), (4, '2024-12-30'), (5, '2027-01-01'), \
+                 (6, '2024-06-15'), (7, '2015-12-31'), (8, '2020-12-28')\n\
                  DROP TABLE IF EXISTS `select`\n\
                  CREATE TABLE `select` (id INT, `order` INT, userId INT)\n\
                  INSERT INTO `select` VALUES (1, 5, 9)\n\
@@ -2936,7 +2998,10 @@ fn mysql_agrees_when_a_server_is_running() {
                  INSERT INTO spans VALUES (1, '2024-01-31', '2024-02-01'), (2, '2024-01-15', '2024-03-20'), (3, '2020-05-01', '2024-03-20')\n\
                  DROP TABLE IF EXISTS times\n\
                  CREATE TABLE times (id INT, a DATETIME, b DATETIME)\n\
-                 INSERT INTO times VALUES (1, '2024-01-01 10:00:00', '2024-01-01 15:30:45'), (2, '2024-01-01 23:30:00', '2024-01-02 01:15:30')\n";
+                 INSERT INTO times VALUES (1, '2024-01-01 10:00:00', '2024-01-01 15:30:45'), (2, '2024-01-01 23:30:00', '2024-01-02 01:15:30')\n\
+                 DROP TABLE IF EXISTS unicode_names\n\
+                 CREATE TABLE unicode_names (id INT, `总金额` DOUBLE, `数量` INT)\n\
+                 INSERT INTO unicode_names VALUES (1, 100.0, 4), (2, 50.0, 5)\n";
     let mysql = Options {
         dialect: Dialect::Mysql,
         ..Options::default()
@@ -3007,7 +3072,7 @@ fn mysql_batch(harness: &str, setup: &str, queries: &[String]) -> Vec<Vec<String
 }
 
 /// Cases the emulation cannot judge, and why. Every one of them is *also* run on
-/// the five real engines, so nothing here is unchecked — it is unchecked *by this
+/// the real engines, so nothing here is unchecked — it is unchecked *by this
 /// route*.
 ///
 /// `div` is `a / b` on two integer columns. Integer division is what ANSI and T-SQL
@@ -3019,16 +3084,33 @@ fn mysql_batch(harness: &str, setup: &str, queries: &[String]) -> Vec<Vec<String
 /// 3600 and 60 — and so hit exactly the same blindness. They are listed rather than
 /// rewritten because the division is the *definition*: a year count is
 /// `months / 12`, and spelling it another way to please the emulator would be the
-/// tail wagging the dog. All three are checked on the five real engines.
+/// tail wagging the dog. All three are checked on the real engines.
 const EMULATION_BLIND: &[(&str, &str)] = &[
     ("div", "ansi"),
     ("div", "tsql"),
+    ("v2", "ansi"),
+    ("v2", "tsql"),
+    ("v3", "ansi"),
+    ("v3", "tsql"),
     ("years_between", "ansi"),
     ("years_between", "tsql"),
     ("hours_between", "ansi"),
     ("hours_between", "tsql"),
     ("minutes_between", "ansi"),
     ("minutes_between", "tsql"),
+    ("week_of_year", "ansi"),
+    ("week_of_year", "tsql"),
+    ("week_of_year_ts", "ansi"),
+    // T-SQL `FLOAT` is an IEEE double, but Python sqlglot reads it as DuckDB's
+    // `REAL` (single precision), so the emulated answer loses seven digits.
+    // Measured on the real SQL Server: the case passes there.
+    ("v1", "tsql"),
+    // `listAt` is 1-based and ANSI arrays are 1-based, but sqlglot's ANSI reader
+    // shifts the subscript by one on the way to DuckDB (`xs[2]` -> `xs[3]`), so
+    // the emulator reads a different element. The real PostgreSQL run is what
+    // checks this case.
+    ("list_at", "ansi"),
+    ("list_at_first", "ansi"),
 ];
 
 /// The statements the emulation cannot *run*, pinned so that a statement which used
@@ -3044,9 +3126,19 @@ const EMULATION_BLIND: &[(&str, &str)] = &[
 ///   it into `CAST(amount AS TEXT(MAX))`, which DuckDB does not parse.
 /// - `dt` — `@@DATEFIRST` is a T-SQL global, and the expression is the documented way
 ///   to make `DATEPART(WEEKDAY, …)` start on Monday. Python sqlglot rewrites it to
-///   `$$DATEFIRST`, a DuckDB parameter reference, which is a parse error.
-const EMULATION_UNREADABLE: &[(&str, &str)] =
-    &[("str", "tsql"), ("rw_null_ext_fn", "tsql"), ("dt", "tsql")];
+///   `$$DATEFIRST`, a DuckDB parameter reference, which is a parse error. The same
+///   rewrite breaks `week_of_year_ts` in T-SQL.
+/// - `dt` and `seconds_between` in ANSI — the output's `INTERVAL '1' DAY` is standard
+///   SQL, but sqlglot's ANSI reader to DuckDB reads `DAY` as a column reference
+///   ("Referenced column DAY not found"). The real engines read the interval.
+const EMULATION_UNREADABLE: &[(&str, &str)] = &[
+    ("str", "tsql"),
+    ("rw_null_ext_fn", "tsql"),
+    ("dt", "tsql"),
+    ("dt", "ansi"),
+    ("seconds_between", "ansi"),
+    ("week_of_year_ts", "tsql"),
+];
 
 /// The emulated dialects: our SQL, read by an independent parser, run on DuckDB.
 ///
@@ -3811,6 +3903,9 @@ a = f & select { s = over { order = [asc .k], frame = range (preceding 1) curren
         Dialect::Redshift,
         Dialect::Teradata,
         Dialect::Hive,
+        Dialect::Spark,
+        Dialect::Databricks,
+        Dialect::ClickHouse,
     ] {
         let err = compile(
             &rel("g"),

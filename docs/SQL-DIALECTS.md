@@ -10,8 +10,14 @@ have been checked against that database engine.
 | A real server runs the query and the rows match | SQLite 3.46+, DuckDB, PostgreSQL (through [PGlite](https://pglite.dev/), Postgres compiled to WASM and driven by `node`), Trino, MariaDB |
 | Translated to DuckDB by Python sqlglot, then run | ANSI, BigQuery, Snowflake, T-SQL |
 | Text assertions only — the spelling is intended, nothing more is known | Spark, and the aliases: Presto/Athena, Hive/Databricks, Doris/SingleStore/StarRocks, Fabric, ClickHouse, Teradata, Redshift, Oracle |
+| Run by hand on a real engine, outside CI | SQL Server 2022, ClickHouse 24.8, Spark 3.5 (the [engine-tests log](ENGINE-TESTS.md) has the versions and results) |
 | Cagara-specific date, string, and integer arithmetic rewrites | ANSI/Postgres fallback; MySQL family (MySQL, Doris, SingleStore, StarRocks); SQLite; DuckDB; T-SQL/Fabric; BigQuery; Snowflake; Trino/Presto/Athena; Spark/Databricks |
 | SQLGlot Rust can recognize and validate | Other dialects exposed by the pinned `sqlglot-rust` version; their Cagara-specific intrinsic spelling uses the ANSI/Postgres fallback unless listed above |
+
+A manual run is evidence, not a standing claim: the `VERIFIED` table records what the
+suite can rerun on a push, so T-SQL stays `Emulated`, and ClickHouse and Spark stay
+`Text`, even though real engines ran them by hand. The versions and results are in
+[`ENGINE-TESTS.md`](ENGINE-TESTS.md).
 
 The first three rows are the `VERIFIED` table in
 [`crates/cagara-sql/tests/engines.rs`](../crates/cagara-sql/tests/engines.rs), which a
@@ -49,8 +55,8 @@ inherits whichever family happened to claim it. That is not hypothetical: the
 |---|---|---|---|
 | exact decimal `avg` | — | PostgreSQL, DuckDB | other targets (including generic ANSI) |
 | `FULL [OUTER] JOIN` | everything else | MySQL, Doris, SingleStore, StarRocks | — |
-| `ROLLUP` / `CUBE` | everything else | SQLite, MySQL, Doris, SingleStore, StarRocks | — |
-| `GROUPS` frame | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Oracle, Spark, Databricks, Materialize, RisingWave | — | MySQL family, T-SQL, Fabric, BigQuery, Snowflake, Redshift, Teradata, Hive |
+| `ROLLUP` / `CUBE` | everything else | SQLite, MySQL, Doris, SingleStore, StarRocks, ClickHouse | — |
+| `GROUPS` frame | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Oracle, Materialize, RisingWave | — | MySQL family, T-SQL, Fabric, BigQuery, Snowflake, Redshift, Teradata, Hive, Spark, Databricks, ClickHouse |
 | `RANGE` frame | every target whose `NULLS LAST` is native | — | every target that emulates `NULLS LAST` with a second sort key |
 | `QUALIFY` | DuckDB, Snowflake, BigQuery, Teradata | everywhere else (a derived table) | — |
 | `FILTER (WHERE …)` | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Snowflake, Redshift, Materialize, RisingWave | everywhere else (`SUM(CASE WHEN …)`) | — |
@@ -159,6 +165,40 @@ table rather than substituting the draw into every use. SQLite and the MySQL
 family get a zero offset if there is no offset already: this keeps the engine
 from merging the derived table back into the outer query. A final projection
 with no consumer needs no such boundary.
+
+## ClickHouse
+
+ClickHouse is close enough to ANSI to share its family, and it changes the *meaning* in
+two places where the spelling is fine, so every generated statement ends with
+`SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1`. With the first, the
+null-extended side of a left/right/full join is NULL instead of the type's default
+(`0`, `''`), which is what `countOf` and a filter read. With the second, an identifier
+resolves to the input column before an alias declared earlier in the same `SELECT`;
+without it `SELECT a AS id, id AS a` is a cyclic-alias error and
+`SELECT round(a / 3) AS a` reads the output.
+
+The rest is spelling, measured on 24.8:
+
+- a bare `UNION` is rejected, so `UNION DISTINCT` is written;
+- `/` is float division, so `CAGARA_IDIV` uses `intDiv`;
+- `STRPOS` and `CHR` are `position` and `char`; two-argument `log` does not exist, so
+  `logBase` is the ratio of natural logarithms;
+- `EXTRACT(part FROM x)` does not exist at all: date parts, truncation and arithmetic
+  are `toYear`/`toDayOfWeek`/…, `toStartOfWeek(x, 1)` (Monday) and `dateAdd(unit, n, x)`;
+- a grouping set's missing key is the type's default, not NULL, and a plain key beside
+  `ROLLUP` is an error, so grouping sets are enumerated into `UNION ALL`;
+- `GROUPS` frames and correlated subqueries are refused. `markExists` (and therefore
+  `semiJoin`/`antiJoin`) lowers to a correlated `EXISTS`; ClickHouse answers
+  "Resolve identifier … from parent scope only supported for constants and CTE", so the
+  query is refused rather than sent.
+
+## Spark, Databricks and Hive
+
+The Hive family reads a backslash as an escape and does **not** read the standard
+doubled quote: measured on Spark 3.5.3, `SELECT 'it''s'` is `'it'` and `'s'` side by
+side (concatenation), not `it's`. A quote inside a literal is written `'` there, the
+same spelling BigQuery uses. Spark and Databricks also have no `GROUPS` frame — the
+frame units are `ROWS` and `RANGE` — so that frame is refused.
 
 ## Rewritten instead of refused
 

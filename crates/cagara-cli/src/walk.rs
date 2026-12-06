@@ -55,9 +55,25 @@ pub(crate) fn sources_under(path: &Path) -> std::io::Result<Vec<PathBuf>> {
         .sort_by_file_name(|a, b| a.cmp(b))
         .build();
     for entry in walk {
-        // A symlink loop is reported as an error entry rather than walked. The
-        // tree is still worth checking, so it is skipped, not fatal.
-        let Ok(entry) = entry else { continue };
+        let entry = match entry {
+            // A symlink loop is reported as an error entry rather than walked. The
+            // tree is still worth checking, so it is skipped, not fatal. The same
+            // goes for a dangling link: it names no source, and a checked tree may
+            // legitimately contain one.
+            Err(e) if !e.is_io() => continue,
+            Err(e)
+                if e.io_error()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                continue
+            }
+            // Anything else means the walk did not see the tree the user named —
+            // a directory it may not read, most of all. Skipping those made
+            // `cagara check dir/` exit 0 for a tree it never looked at, which is
+            // the one answer a gate must not give.
+            Err(e) => return Err(std::io::Error::other(e.to_string())),
+            Ok(entry) => entry,
+        };
         let file = entry.path();
         if file.extension() != Some(OsStr::new("cagara")) || !file.is_file() {
             continue;

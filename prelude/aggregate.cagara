@@ -12,7 +12,7 @@
 -- aggregate input: SQL's own aggregate functions already skip NULLs, so these
 -- pass the column through unchanged (`SUM(x)`, `COUNT(x)`) rather than
 -- coalescing it first. That matters for `avg`/`min`/`max`, where a sentinel
--- would change the answer: over `[NULL, 5]`, `avgMaybe` is 5 while
+-- would change the answer: over `[NULL, 5]`, the nullable `avg` is 5 while
 -- `avg (.x ?? 0)` is 2.5.
 -- `sum` / `avg` / `min` / `max` are NULL for an all-NULL or empty input, so
 -- they return `maybe`: write `sum .x ?? 0` for a number.
@@ -135,8 +135,8 @@ over : winspec ?r -> expr agg ?r (maybe ?a) -> expr win ?r (maybe ?a) = primitiv
 ---
 --- `list` is a value type, so the result can be read by a later stage and
 --- combined with `<>`. Only a dialect with an array type can hold one
---- (PostgreSQL, DuckDB); one without refuses the query rather than writing
---- something else.
+--- (ANSI, PostgreSQL, DuckDB, Materialize, RisingWave); one without refuses the
+--- query rather than writing something else.
 arrayAgg : expr col ?r ?a -> expr agg ?r (list ?a) = sql "CAGARA_ARRAY_AGG($1)"
 
 --- `arrayAggBy [asc .ts] .id`: the values of `e` in one list, **in the order the

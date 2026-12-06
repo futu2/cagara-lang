@@ -16,6 +16,7 @@
 //! from the source means an undocumented definition still shows its type, and
 //! a documented one cannot disagree with the checker.
 
+use crate::eprint;
 use cagara_hir::{check, Workspace};
 use cagara_syntax::docs::{item_doc, module_doc, Docs, FieldDoc};
 use std::ffi::OsString;
@@ -72,7 +73,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         Parsed::Options(opts) => opts,
         Parsed::Help => return crate::out(DOC_USAGE).map(|()| ExitCode::SUCCESS),
         Parsed::Usage(message) => {
-            eprintln!("error: {message}\n{DOC_USAGE}");
+            eprint!("error: {message}\n{DOC_USAGE}");
             return Ok(ExitCode::from(2));
         }
     };
@@ -90,7 +91,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         match crate::open_source(path) {
             Ok(ws) => document(&ws, shown, &opts, &mut documented, &mut failed)?,
             Err(e) => {
-                eprintln!("{shown}: {e}");
+                eprint!("{shown}: {e}");
                 failed = true;
             }
         }
@@ -124,7 +125,7 @@ fn document(
 ) -> io::Result<()> {
     if !ws.diags.is_empty() {
         for d in &ws.diags {
-            eprintln!("{d}");
+            eprint!("{d}");
         }
         *failed = true;
         return Ok(());
@@ -135,7 +136,7 @@ fn document(
     // in imported modules belong to those modules, and the prelude is checked
     // on every run, so repeating them here would bury the file's own.
     for e in tc.errors().iter().filter(|e| e.module == ws.root) {
-        eprintln!("{}", e.diag);
+        eprint!("{}", e.diag);
         *failed = true;
     }
     let module = &ws.modules[ws.root];
@@ -187,7 +188,7 @@ fn warn_missing(shown: &str, defs: &[DocumentedDef]) {
         }
         // The first definition of the name, which is where the doc block would
         // go.
-        eprintln!(
+        eprint!(
             "{shown}:{}: warning: `{}` has no doc comment; put `--- ...` on the line above it \
              (see `cagara doc --help`)",
             first.line, first.name
@@ -210,7 +211,7 @@ fn warn_partial_fields(shown: &str, def: &DocumentedDef) {
             continue;
         }
         for f in record.iter().filter(|f| f.doc.is_none()) {
-            eprintln!(
+            eprint!(
                 "{shown}:{}: warning: field `{}` has no doc comment, and other fields of this \
                  record type do; put `--- ...` on the line above the field, or drop the field \
                  notes from this record",

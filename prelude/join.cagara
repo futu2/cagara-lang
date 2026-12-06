@@ -1,9 +1,10 @@
 -- Joins and set operations.
 --
--- `innerJoin` and its siblings, the join operators (`?`, `<?`, `?>`, `<?>`),
--- and `union`, `unionAll`, `intersect`, `except`. Every stage here takes its
--- subject last, so `orders ? on` and `users & union vips` read in the order
--- the pipeline runs.
+-- `innerJoin` and its siblings (`innerJoin`, `join`, `crossJoin`, `leftJoin`,
+-- `rightJoin`, `fullJoin`, `semiJoin`, `antiJoin`, `markExists`), and `union`,
+-- `unionAll`, `intersect`, `except`. Every stage here takes its
+-- subject last, so `innerJoin orders on` and `users & union vips` read in the
+-- order the pipeline runs.
 
 --- Inner join: `users & innerJoin orders (.<id == .>user_id)`.
 ---
@@ -32,7 +33,7 @@
 --- has to be renamed on the operand to reach it, and there is no warning to
 --- give.
 innerJoin : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (joinOverlay ?r ?s) =
-  primitive "__innerJoin"
+  primitive "__join:inner"
 
 --- `join` is `innerJoin` under the name SQL uses: `JOIN` and `INNER JOIN` are the
 --- same operator, so a query written from SQL should not have to spell it out.
@@ -56,21 +57,21 @@ crossJoin : query ?s -> query ?r -> query (joinOverlay ?r ?s) = s => innerJoin s
 leftJoin : query ?s
     -> expr col (join ?r ?s) bool
     -> query ?r
-    -> query (joinOverlay ?r (mapValue (AsNullable) ?s)) = primitive "__leftJoin"
+    -> query (joinOverlay ?r (mapValue (AsNullable) ?s)) = primitive "__join:left"
 
 --- Right outer join: the mirror of `leftJoin`, with the left side's columns
 --- nullable instead.
 rightJoin : query ?s
     -> expr col (join ?r ?s) bool
     -> query ?r
-    -> query (joinOverlay (mapValue (AsNullable) ?r) ?s) = primitive "__rightJoin"
+    -> query (joinOverlay (mapValue (AsNullable) ?r) ?s) = primitive "__join:right"
 
 --- Full outer join: both sides survive, so both sides' columns become `maybe`.
 fullJoin : query ?s
     -> expr col (join ?r ?s) bool
     -> query ?r
     -> query (joinOverlay (mapValue (AsNullable) ?r) (mapValue (AsNullable) ?s)) =
-  primitive "__fullJoin"
+  primitive "__join:full"
 
 --- Semi join: the left rows that have a match on the right, with the left row
 --- unchanged. `EXISTS` rather than a join, so a right row can never duplicate a
@@ -133,44 +134,6 @@ markExists : query ?s
     -> expr col (join ?r ?s) bool
     -> query ?r
     -> query (merge ?r { exists = bool }) = primitive "__markExists"
-
--- The join shorthands: one operator per join kind, each an alias of the named
--- form. `_?_` and `innerJoin` have the same signature, so the operator adds a
--- spelling and nothing else — and because the alias carries the named stage's
--- type, which side survives an outer join is still the type's business, not the
--- spelling's. An earlier version deleted these, on the grounds that named stages
--- were used far more often; that measured frequency, not the defect. The defect
--- was that each shorthand was its own `primitive`, so it could drift from the
--- stage it spelled — which the wrapper fixes, and which deleting the spelling
--- did not.
-
---- `orders ? on` — `innerJoin orders on`, awaiting the piped query.
-_?_ : query ?s -> expr col (join ?r ?s) bool -> query ?r -> query (joinOverlay ?r ?s) = innerJoin
-
---- `orders <? on` — `leftJoin orders on`: every left row survives.
-_<?_ : query ?s
-    -> expr col (join ?r ?s) bool
-    -> query ?r
-    -> query (joinOverlay ?r (mapValue (AsNullable) ?s)) = leftJoin
-
---- `orders ?> on` — `rightJoin orders on`: every right row survives.
-_?>_ : query ?s
-    -> expr col (join ?r ?s) bool
-    -> query ?r
-    -> query (joinOverlay (mapValue (AsNullable) ?r) ?s) = rightJoin
-
---- `orders <?> on` — `fullJoin orders on`: both sides survive.
-_<?>_ : query ?s
-    -> expr col (join ?r ?s) bool
-    -> query ?r
-    -> query (joinOverlay (mapValue (AsNullable) ?r) (mapValue (AsNullable) ?s)) = fullJoin
-
--- Join operators, between `&` and every expression operator:
--- `users & teachers ? .<user_name == .>teacher_name`. The `<` / `>` mark the
--- side whose rows are all kept: `<?` left, `?>` right, `<?>` both. Their
--- spellings are in the syntax table like every other operator; being at level 3
--- rather than `&`'s level 1 is what makes them ordinary operators that build a
--- query rather than stages.
 
 -- Set-operation stages: `union`, `unionAll`, `intersect`, `except`. Every stage
 -- takes its subject **last**, and for a set operation the subject is the left

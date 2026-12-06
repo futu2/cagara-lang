@@ -66,11 +66,21 @@ pub(crate) fn primitive<'a>(
             args: Vec::new(),
             site: None,
         })),
-        crate::primitive::Prim::Join(kind) => Ok(Value::Combine(CombineFn::Join {
-            kind,
-            args: Vec::new(),
-            site: ev.definition_site.or_else(|| ev.call_site().copied()),
-        })),
+        crate::primitive::Prim::Join => {
+            let Some(kind) = tag.and_then(crate::primitive::join_kind) else {
+                // The checker rejects a `__join` body without a known tag, so
+                // this is a capability gap rather than a bad program.
+                return Err(Control::unsupported(
+                    origin,
+                    "`__join` has no kind; write `primitive \"__join:inner\"` and its siblings",
+                ));
+            };
+            Ok(Value::Combine(CombineFn::Join {
+                kind,
+                args: Vec::new(),
+                site: ev.definition_site.or_else(|| ev.call_site().copied()),
+            }))
+        }
         crate::primitive::Prim::Set => {
             let Some(kind) = tag.and_then(crate::primitive::set_kind) else {
                 // The checker rejects a `__set` body without a known tag, so

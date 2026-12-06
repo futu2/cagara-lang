@@ -60,7 +60,7 @@ language; `prelude/core.cagara` adds only general function combinators. Query
 stages, SQL operators, aggregates, windows, null helpers, and domain functions
 are ordinary definitions in the rest of `prelude/` — `query.cagara`,
 `join.cagara`, `aggregate.cagara`, `scalar.cagara`, `text.cagara`, `math.cagara`,
-`cast.cagara`, `date.cagara` and `shorthand.cagara` — with compiler primitives
+`cast.cagara` and `date.cagara` — with compiler primitives
 only at the SQL boundary. The files are joined in a fixed order
 (`cagara_syntax::PRELUDE_SRC`) and checked as one module.
 
@@ -263,17 +263,20 @@ so `expr ?r a` does not accept `expr ?r (maybe a)`. Where nullability arises:
 - a column declared `maybe`; the nullable side of a left/right/full join, whose
   types the checker writes as `mapValue (AsNullable) s` and the arena as
   `RowType::map_value_nullable`;
-- `sum`, `avg`, `min`, `max`, `lag`, `lead` and the `*Over` windows return
-  `maybe`, because SQL returns
-  `NULL` for an empty or all-null input; `count`/`countOf`/`countDistinct` and
-  every aggregate accepts a nullable column, and the counts return non-null `int`.
+- `sum`, `avg`, `min`, `max`, `lag`, `lead`, `firstValue`, `lastValue` and an
+  `over` of a `maybe`-returning aggregate return `maybe`, because SQL returns
+  `NULL` for an empty or all-null input (or at the window's edge); a window over
+  `count` and the rank functions (`rowNumber`, `rank`, `denseRank`, `ntile`)
+  return non-null `int`, and `percentRank`/`cumeDist` return `float`.
+  `count`/`countOf`/`countDistinct` accepts a nullable column and returns
+  non-null `int`.
   `filtered` keeps the result type of the aggregate it modifies.
 
-Filtered aggregates are not an IR construct: `filtered p (sum x)`, for example,
-is the ordinary prelude template `SUM(CASE WHEN p THEN x END)`. Omitting `ELSE`
-is what preserves SQL `FILTER`'s empty-group behaviour (`NULL` for the value
-aggregates, `0` for the counts), and the `CASE` spelling needs no
-dialect-specific lowering.
+A filtered aggregate carries its predicate in the IR, and the backend picks the
+spelling: `SUM(x) FILTER (WHERE p)` on a target that has the clause, and
+`SUM(CASE WHEN p THEN x END)` where it does not. Omitting `ELSE` is what
+preserves `FILTER`'s empty-group behaviour (`NULL` for the value aggregates, `0`
+for the counts), so both spellings mean the same thing.
 
 **Comparing against the literal `nothing` is emitted as `IS NULL`**, because SQL
 has no value equality with NULL: `x = NULL` is NULL for every row, so a
@@ -403,17 +406,17 @@ what a caller reports:
   a non-boolean predicate, mismatched set-operation rows, a negative `limit`.
   That is a *program* diagnostic, blamed on the expression.
 
-`normalize/budget.rs` bounds two shapes: `MAX_DEPTH = 200` definitions on one
+`normalize/budget.rs` bounds two shapes: `MAX_DEPTH = 64` definitions on one
 normalization path, and `MAX_WORK = 200_000` visited nodes. Exceeding either is
-`Control::Unsupported`: the program is well-typed and the compiler could not
-build it within its limits.
+`Control::Program`: the program is well-typed, but the compiler will not build a
+query from a definition that deep.
 
 A cycle is a different verdict, and a cheaper one: the active-definition path is
 checked when a definition is entered, so `a = b b = a` is refused before the
 depth bound can be reached, as `Control::Program` — "`a` refers to itself;
 recursion is not supported" (`check/infer.rs` catches it at the type level too).
-The depth bound's own message is "this definition expands more than 200
-definitions deep; recursion is not supported".
+The depth bound's own message is "this definition expands through more than 64
+definitions; that is deeper than the compiler can build a query from".
 
 Work is charged for each node the reduction enters, before the operation that
 node heads is applied, and each normalization owns its arena, so a refused

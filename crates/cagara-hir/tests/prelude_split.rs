@@ -27,7 +27,6 @@ const FILES: &[&str] = &[
     "math.cagara",
     "cast.cagara",
     "date.cagara",
-    "shorthand.cagara",
 ];
 
 fn prelude_dir() -> std::path::PathBuf {
@@ -93,7 +92,6 @@ fn the_sql_vocabulary_is_in_the_topic_files() {
         "sum",
         "rowNumber",
         "rows",
-        "_&?_",
         "_==_",
         "_+_",
         "coalesce",

@@ -1,5 +1,5 @@
 --! One report per feature: filtering, projection, aggregation, windows, joins,
---! nulls, and the operator shorthands.
+--! and nulls.
 --!
 --! The prelude is imported automatically. Run it to see the SQL `main` compiles
 --! to (`cagara examples/report.cagara`), and read the file as a tour.
@@ -44,16 +44,6 @@ adults =
   & order [asc .label]
   & limit 10
 
---- The same query in shorthand. Read `&?` as `where`, `&=` as `select`, `&.`
---- as `order`, and `&-` as `limit`. Both spellings compile to the same SQL.
-adults_short =
-  users
-  &? .age >= 18
-  &? .active
-  &= { id = .id, label = upper .name, next_age = .age + 1 }
-  &. [asc .label]
-  &- 10
-
 --- Aggregation, then a filter on the aggregate's own result. The filter belongs
 --- to the aggregate, so it is emitted as `HAVING` on the same statement rather
 --- than as a derived table the query then filters — every column it can name is
@@ -94,34 +84,35 @@ running =
   }
 
 --- A join, read in stages: the names are made unique before the join (both
---- tables have an `id`), then the joined row is projected. `orders ? on` is
---- `innerJoin orders on`, with the piped query as the left side. `.<x` is the
---- left side of the join, `.>x` the right.
+--- tables have an `id`), then the joined row is projected. `innerJoin users on`
+--- with the piped `orders` as the left side. `.<x` is the left side of the
+--- join, `.>x` the right.
 order_names =
   orders
-  &= { .user_id, .amount, order_id = .id }
-  & users ? (.<user_id == .>id)
-  &= { order_id = .order_id, name = .name, amount = .amount }
+  & select { .user_id, .amount, order_id = .id }
+  & innerJoin users (.<user_id == .>id)
+  & select { order_id = .order_id, name = .name, amount = .amount }
 
 --- The left join keeps users with no orders. `countOf .user_id` counts only
 --- matched orders; `count` would also count the unmatched user's row.
 --- `sum` skips null amounts. When it finds none to sum, `coalesce` reports 0.0.
 user_totals =
   users
-  & (orders &= { user_id = .user_id, amount = .amount, status = .status }) <? (.<id == .>user_id)
+  & leftJoin
+    (orders & select { user_id = .user_id, amount = .amount, status = .status })
+    (.<id == .>user_id)
   & agg { id = group .id, total = coalesce 0.0 (sum .amount), orders = countOf .user_id }
 
---- The same report as `user_totals`, for active users, written with the
---- shorthands end to end: `&?` (`where`), `&*` (`agg`), `&.` (`order`), `&-`
---- (`limit`). `??` is `coalesce`, and `<?` is `leftJoin` — the left side keeps
---- every row, so `sum .amount` stays `maybe` and the `??` is what makes it 0.
+--- The same report, for active users, with a cap: `where` before the join keeps
+--- inactive users out, and the first twenty ids are the page. `??` is
+--- `coalesce`; the left join keeps every row, so `sum .amount` stays `maybe`.
 active_totals =
   users
-  &? .active
-  & (orders &= { user_id = .user_id, amount = .amount }) <? (.<id == .>user_id)
-  &* { id = group .id, name = group .name, total = sum .amount ?? 0.0 }
-  &. [desc .total]
-  &- 20
+  & where .active
+  & leftJoin (orders & select { user_id = .user_id, amount = .amount }) (.<id == .>user_id)
+  & agg { id = group .id, name = group .name, total = sum .amount ?? 0.0 }
+  & order [asc .id]
+  & limit 20
 
 --- The aggregate report is what `cagara report.cagara` prints: a file runs one
 --- query, and `main` is how it says which.

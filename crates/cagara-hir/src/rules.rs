@@ -31,14 +31,13 @@ pub mod winspec {
     }
 }
 
-/// Is `name` — the `_op_` spelling an operator desugars to — one of the
-/// pipeline stage shorthands? A stage built with one of these is located at
-/// its argument (the stage) rather than at the whole pipeline, so a
-/// diagnostic points at the stage that failed.
+/// Is `name` — the `_op_` spelling an operator desugars to — a pipeline link?
+/// A stage built with one is located at its argument (the stage) rather than at
+/// the whole pipeline, so a diagnostic points at the stage that failed.
 ///
 /// Which operators are stages is not listed here: an operator is a stage when
 /// its fixity equals `&`'s in the fixed table, so the table, not this file,
-/// decides which spellings are shorthands.
+/// decides.
 #[cfg(test)]
 pub(crate) fn is_pipe_name(name: &str) -> bool {
     cagara_syntax::ops().is_stage_name(name)
@@ -396,13 +395,15 @@ mod tests {
 
     /// The pipeline is the one stage operator, and the prelude defines it.
     ///
-    /// There used to be eleven: `&?`, `&=`, `&+`, `&*`, `&.`, `&-`, `&|`, `&!`,
-    /// `&^`, `&~`, and `&` itself. A corpus of real queries used the shorthands
-    /// eleven times against 341 named stages, so they were removed — a second
-    /// spelling for every stage made every example harder to read, and the
-    /// table only had to keep them in step.
+    /// There used to be fourteen: ten stage aliases (`&?`, `&=`, `&+`, `&*`,
+    /// `&.`, `&-`, `&|`, `&!`, `&^`, `&~`) and four join symbols (`?`, `<?`,
+    /// `?>`, `<?>`). A scan of the author's 736-file port found eleven uses of
+    /// the ten aliases and none of the join symbols, against 379 named stage links:
+    /// a second spelling for every operation, and a second thing for the table,
+    /// the parser and every example to keep in step. The named stage is now the
+    /// only spelling; `&` is the only pipeline link.
     #[test]
-    fn every_stage_shorthand_is_the_stage_it_spells() {
+    fn the_pipeline_is_the_only_stage_operator() {
         let prelude = crate::workspace::PRELUDE_SRC;
         let ops = cagara_syntax::ops();
         // Every level-1 operator is a stage, and every one of them has a
@@ -416,13 +417,9 @@ mod tests {
             );
             assert!(is_pipe_name(&name), "`{name}` must be recognised as a pipe");
         }
-        // The join shorthands are operators but not stage links: they sit at
-        // their own level, so `q & orders ? on` keeps the join on the right.
-        for name in ["_?_", "_<?_", "_?>_", "_<?>_"] {
-            assert!(!is_pipe_name(name), "`{name}` is a join, not a stage");
-        }
-        // And a plain operator is not a stage however it is spelled.
-        for name in ["_+_", "_&&_", "_<<<_", "_$_"] {
+        // A plain operator, a stage name, or a removed join spelling is not a
+        // pipeline link.
+        for name in ["_+_", "_&&_", "_<<<_", "_$_", "_innerJoin", "_?_", "_<?_"] {
             assert!(!is_pipe_name(name), "`{name}` is not a stage");
         }
     }

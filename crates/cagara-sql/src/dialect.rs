@@ -292,7 +292,8 @@ fn filter(d: Dialect) -> Support {
 /// A `list` value, which needs an array type.
 ///
 /// `arrayAgg`, a list literal, `<>`, `listLength`, `listContains` and `unnest`
-/// are spelled for PostgreSQL and DuckDB. Every other dialect refuses the query
+/// are spelled for ANSI, PostgreSQL, DuckDB, Materialize and RisingWave. Every
+/// other dialect refuses the query
 /// rather than writing JSON text, which would change the column's type without
 /// saying so — so this is the one capability whose non-`Native` answer is
 /// `Unsupported` almost everywhere.

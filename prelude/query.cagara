@@ -1,7 +1,7 @@
 -- Query sources and stages.
 --
 -- `table`, the projection and reshape stages (`select`, `update`, `omit`,
--- `mapValue`, `prefix`, `suffix`, `rename`), `agg`, the sort keys and paging,
+-- `prefix`, `suffix`, `rename`), `agg`, the sort keys and paging,
 -- and `unnest`. The joins and set operations are in `join.cagara`; the
 -- aggregate functions, windows and frames in `aggregate.cagara`.
 
@@ -75,16 +75,6 @@ update : row (mapValue (expr win ?r) ?s) -> query ?r -> query (merge ?r ?s) = pr
 --- descriptive. The constraint above is what actually types the stage, which is
 --- why writing something weaker here (or even wrong) changes no result.
 omit : symbol ?k -> query ?r -> query (removeKey ?k ?r) = primitive "__omit"
-
---- `mapValue "w"` transforms all field types using a wrapper:
---- `"nullable"` widens each type; `"list"` constructs a singleton list per field.
----
---- The wrapper is a label, like `omit`'s column name: `valueLabel w` is the
---- parameter, the literal at the application binds `w`, and the result names the
---- type-level term `mapValue ?w ?r` — the same binding on both sides, so the
---- operation travels in the type and a stage's output row cannot come from an
---- unrelated wrapper.
-mapValue : valueLabel ?w -> query ?r -> query (mapValue ?w ?r) = primitive "__mapValue"
 
 --- `prefix "s"` prepends a literal string to every column name.
 ---
@@ -186,7 +176,8 @@ nullsLast : sortkey ?r -> sortkey ?r = id
 --- `unnest xs` — every input row once per element of the list, the element
 --- under `value`: `agg { k = group .id, ids = arrayAgg .id } & unnest .ids`
 --- gives the rows back. The SQL is a LATERAL join over the array, so the other
---- columns repeat. Needs a dialect with an array type (PostgreSQL, DuckDB).
+--- columns repeat. Needs a dialect with an array type (ANSI, PostgreSQL, DuckDB,
+--- Materialize, RisingWave).
 unnest : expr col ?r (list ?a) -> query ?r -> query (merge ?r { value = ?a }) = primitive "__unnest"
 
 -- `select {a = .a, b = .b}` is written `select {.a, .b}`. To recompute or

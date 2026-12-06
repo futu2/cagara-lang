@@ -2,7 +2,7 @@
 
 `crates/cagara-sql/tests/engines.rs` compares *rows*, not SQL text: the same Cagara
 queries are compiled per dialect and run on real engines, and a difference is a bug.
-Three engines are provided by `nix develop`; two are not, and this is how to start
+Two engines are provided by `nix develop`; three are not, and this is how to start
 them.
 
 | engine | how it runs | provided by `nix develop` |

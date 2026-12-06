@@ -1,6 +1,149 @@
 # Changelog
 
 ## Unreleased
+
+- **A column read no longer reorders a query.** `users & where (.age > 1)`
+  printed `query { age, id, name, active }` while its SQL selected `id, name,
+  age, active`: the predicate was checked before the subject, and `.age` bound
+  its row to `{ age | ?tail }` immediately, so closing the tail appended the
+  remaining fields after `age`. A reference is now a deferred `Cons::Field`
+  requirement, checked when the subject's closed row is known, so the subject
+  decides the order and the type. The requirement travels in a helper's scheme
+  (`adult = .age >= 18` still says it needs `age`) and is rendered by
+  `--types`; diagnostics for a missing column now point at the reference.
+- **`Prim::contract()` is the only contract table.** The nine primitives the
+  checker types itself are named once, by `Prim::contract()`; `prim_type`
+  matches the `Contract` value exhaustively and `has_stage_contract` is derived
+  from it. A new contract can no longer be added to one list and missed in the
+  other.
+- **The four joins are one primitive with a kind tag.** `__innerJoin`,
+  `__leftJoin`, `__rightJoin` and `__fullJoin` become `__join` with the tag
+  `inner`/`left`/`right`/`full`. They already shared a constructor, an IR node,
+  a lowering arm and one type rule; the tag keeps the word as data and removes
+  three `PRIMS` rows. `PRIMS` is now 27.
+- **`nullsLast` and `valuemapper` stay, after evaluation.** `nullsLast` is `id`
+  and is kept because the name states an otherwise invisible default;
+  `valuemapper` is the kind that lets `mapValue ?w ?r` quantify its wrapper, not
+  a spelling. `docs/MINIMALITY.md` records both.
+
+- **One spelling per stage.** The ten stage aliases (`&?`, `&=`, `&+`, `&*`,
+  `&.`, `&-`, `&|`, `&!`, `&^`, `&~`) and the four join symbols (`?`, `<?`,
+  `?>`, `<?>`) are removed; a stage is its named definition applied with `&`.
+  They were wrappers with no rule of their own, and the language paid for them
+  in grammar, documentation and tests that existed only to keep the spellings in
+  step. The operator table drops from 34 spellings to 20.
+- **`mapValue` is a type former, not a stage.** `q & mapValue "nullable"` and
+  its `"list"`/`"id"` siblings are gone; `mapValue ?w ?r` remains in the
+  signatures of `select`/`update`/`agg` and in a join's null-extended row, which
+  is the use that carried the rule. The stage had no uses in the reference port,
+  and `"nullable"` restated what an outer join already produces. This removes a
+  primitive, a constraint, a row stage, an arena payload and the `valueLabel`
+  type constructor.
+- **The stage classification lives with the primitives.** `RowStage` and
+  `Prim::stage` now sit in `primitive.rs`, so "which primitive is a stage" and
+  "which has a compiler-side contract" are asked of one table instead of a list
+  in the checker that could drift from it. `docs/MINIMALITY.md` records the
+  criteria, the budget and what was removed.
+
+- **A repeated `--param` is a usage error, not a corrupted query.** The
+  override edits were collected one per flag and applied from the end without
+  coalescing equal spans, so `--param n=1 --param n=2` on a file that declares
+  `n` either panicked (`range end index 13 out of range for slice of length
+  11`) or wrote one value into the other's span — `--param n=12345 --param n=2`
+  emitted `LIMIT 245`. One value per name is checked when the flags are parsed:
+  exit 2, and no statement is produced.
+- **`--param` behaves the same on a BOM file.** The wrapper parsed the raw
+  bytes while the workspace strips the BOM, so a declared parameter was not
+  found and the flag appended a second definition — "`n` is defined more than
+  once" for a file that declares it once. The text is stripped before the body
+  spans are read, which is what the rest of the tool does.
+- **`--param` supplies definitions; it does not ask for `main` to be called.**
+  Any parameter used to force the `__cagara_args` wrapper, so a library with an
+  unused parameter failed with "unknown name `main`" and a scalar `main` passed
+  because the wrapper hid the entry-point check. The wrapper is now built only
+  for `--arg` and for a dotted `--only`, which are the two requests that
+  actually name a call.
+- **An unreadable directory is not a clean check.** The `ignore` walk's errors
+  were all discarded, including `Permission denied`, so `cagara check dir/` and
+  `cagara fmt dir/` exited 0 for a tree they never read — the one answer a
+  pre-commit gate must not give. A missing file (a dangling link, or an entry
+  that vanished during the walk) is still skipped, and a symlink loop still
+  stops at the loop; every other walk error fails the command.
+- **A closed stdout keeps the exit status the command computed.** `BrokenPipe`
+  was mapped to success in `main`, so `cagara fmt --check . | head` and
+  `cagara check --json . | grep` exited 0 after finding a failure. A write to a
+  closed stdout is now dropped and the command finishes, so its own verdict is
+  still the exit status.
+- **A failed stderr write is not an internal error.** `eprintln!` panics on a
+  write error, so `cagara q.cagara 2>/dev/full` and `... 2>&1 | head -0` exited
+  101 with a panic message for a condition the exit status already covers. Every
+  diagnostic now goes through one helper that ignores the write error.
+- **`--types` prints each diagnostic once, in source order.** The erasure
+  diagnostics were collected in a `HashSet` and printed by iterating it, so the
+  same finding could appear twice and the order changed between runs. They are
+  now deduped in definition order, and every diagnostic — syntax error,
+  warning, `--types` error, `check` output — is rendered against the path the
+  user typed instead of the canonical one.
+- **An unknown `--dialect` lists the targets.** The message named only the
+  value; it now ends with the list `cagara_sql::DIALECT_NAMES` holds. That list is new and single: the CLI's
+  error and the engine-verification table both read it, so a name added upstream
+  has one place to be added here, and a test checks every entry parses.
+- **A document opened with a parse error or a missing import is reported on the
+  first publish.** `Workspace::add_buffer` adds a new module through `add`,
+  which records its parse and import diagnostics in `file_diags` but never folds
+  them into `ws.diags` — only the constructors and `set_source` did. The editor
+  showed a clean file until the first keystroke while `cagara check` rejected
+  it: the green-editor, red-CI failure the server exists to prevent.
+- **Incremental changes clamp a column past the end of its line.** The protocol
+  says a character beyond the line's length means the line's end; the server
+  dropped such an edit instead, leaving the document one edit behind while the
+  version advanced. A range that cannot be placed at all — a line that does not
+  exist, or a column inside a UTF-16 surrogate pair — now drops the whole
+  notification *without* committing the partial burst or the version, and logs
+  a warning asking for the file to be reopened; the rest of a burst used to be
+  applied to the unmodified text.
+- **Formatting an astral character at the end of a file no longer corrupts it.**
+  The last position of a text without a trailing newline was counted in
+  Unicode scalar values while every other range is in UTF-16 units, so a file
+  whose last line ends in an emoji got an end position one unit short of the
+  text. It counts UTF-16 units now.
+- **A late `$/cancelRequest` does not cancel the next request that reuses its
+  id.** A cancel read after its request had been answered was remembered as if
+  it were early, so a client that reused the id (legal JSON-RPC) had the new
+  request answered `RequestCanceled`. Recently answered ids are remembered too,
+  so a late cancel is recognised and ignored while an early one still works.
+- **Find references, rename and go-to-symbol see every open document.** The three
+  project-wide questions searched `modules_reachable_from(ws.root)`, which is the
+  tab that was last selected and what it imports. A library does not import the
+  files that use it, so renaming from the defining file rewrote the declaration and
+  missed every importer — a rename that looked complete and broke the project — and
+  "find all references" on a shared definition listed only itself. With two
+  unrelated files open, `workspace/symbol` could not find the names in the first
+  one at all. The server now passes every open document as a root, and the analysis
+  takes the union; the old single-root entry points remain for one-file callers.
+- **Creating a library clears the importer's "cannot import" error.** Imports were
+  linked when a module was added and never afterwards: `reload_from_disk` only
+  re-reads modules already loaded, and `set_source` changes text rather than links.
+  Opening the missing library — or creating it outside the editor, which arrives as
+  a `didChangeWatchedFiles` event — left the error on screen until the import line
+  was touched. Opening a buffer that satisfies a failed import now asks for a
+  rebuild, and a watcher event for a file the graph does not know does the same.
+- **Documentation brought back in line with the compiler.** `toDecimal` returns
+  `decimal p s`, not `float`; `try*` casts do compile on SQLite; `filtered`
+  emits native `FILTER` where the target has it (the `CASE` form is the
+  fallback); `list` also exists on ANSI, Materialize and RisingWave; `like` is
+  case-sensitive except on the MySQL family, where it follows the column's
+  collation; `--dialect` *can* decide whether a program compiles; `markExists`
+  is `merge ?r { exists = bool }`; the nullable `sum`/`avg`/`min`/`max`
+  overloads and the decimal `round`/`roundTo` are written out; the normalizer's
+  depth limit is 64 and its fault class is `Control::Program`; `README` and
+  `CAGARA` list `--param`, `check` and `doc`; `ENGINE-TESTS` counts two engines
+  from `nix develop`, not three; `CONTRIBUTING` and the CI comment match the
+  current test/binaries counts. The catalog test now also covers every dialect
+  the crate accepts (30 names, 8 of them previously missing from `VERIFIED`),
+  and one broken relative link and one duplicated section number are fixed. The
+  pipeline snapshot was re-recorded because the corrected prelude comments moved the
+  byte spans of the definitions after them; the erased queries are unchanged.
 - **`sqlglot-rust` 0.12.0, and `daysBetween` uses its `DATEDIFF`.** The 0.12.0
   release fixes date arithmetic keeping its value and unit, and gives `DATEDIFF`
   the argument order and form of each dialect. The per-dialect table in

@@ -159,7 +159,7 @@ main = users & select { .id, next = addOne .age }
 
 ```text
 byId : expr ?g ?r int -> query ?r -> query ?r = i => q => where (.id == i) q
-# error: `byId` does not match its signature: kind mismatch: cannot unify Row with Type
+# error: `byId` does not match its signature: type mismatch: expected col, found ?g
 ```
 
 Use a field tail instead:
@@ -200,7 +200,7 @@ but prints nothing and exits 0.
 
 ---
 
-### 1.2 Documentation
+### 1.5 Documentation
 
 A `---` line is documentation of the definition directly below it, and a `--!` block above the first
 item is documentation of the file. Nothing is required: a file with no `---` lines means what it did
@@ -478,8 +478,7 @@ Tighter binds first. Application is tighter than every operator.
 | 13 | `==` `!=` `<` `<=` `>` `>=` | left | comparison |
 | 11 | `&&` | left | boolean and |
 | 9 | `\|\|` | left | boolean or |
-| 3 | `?` `<?` `?>` `<?>` | left | joins |
-| 1 | `&` and stage shorthands | left | pipeline/apply |
+| 1 | `&` | left | pipeline/apply |
 | 0 | `$` | right | apply (loosest) |
 
 Consequences worth memorizing:
@@ -561,21 +560,25 @@ Casts are named by their destination and are explicit:
 
 | Call | From | To |
 |---|---|---|
-| `toInt x` | `float`, `string` | `int` |
-| `toFloat x` | `int`, `string` | `float` |
-| `toBool x` | `int`, `float` | `bool` |
-| `toString x` | `int`, `float`, `date`, `timestamp`, `bool` | `string` |
+| `toInt x` | `float`, `decimal p s`, `string` | `int` |
+| `toFloat x` | `int`, `decimal p s`, `string` | `float` |
+| `toBool x` | `int`, `float`, `string` | `bool` |
+| `toString x` | `int`, `float`, `decimal p s`, `date`, `timestamp`, `bool` | `string` |
 | `toDate x` | `timestamp`, `string` | `date` |
 | `toTimestamp x` | `date`, `string` | `timestamp` |
-| `toDecimal p s x` | `int`, `float`, `string` | `float` (SQL `DECIMAL(p,s)`) |
+| `toDecimal p s x` | `int`, `float`, `string`, `decimal q t` | `decimal p s` |
 | `tryInt x`, `tryFloat x` | `string` | `maybe int` / `maybe float` |
+| `tryBool x` | `string` | `maybe bool` |
 | `tryDate x`, `tryTimestamp x` | `string` | `maybe date` / `maybe timestamp` |
 | `tryDecimal p s x` | `string` | `maybe (decimal p s)` |
 
-`toInt` truncates a `float` toward zero; `toFloat` produces a 64-bit double. `try*` returns `maybe`;
-handle it (`coalesce 0 (tryInt .code)`). SQLite has no `TRY_CAST`; a `try*`
-cast is not portable there. `fromString`/`fromInt`/`fromFloat` are alternative spellings of the
-`to*` functions, named by source; `fromString` is overloaded and often ambiguous.
+`toInt` truncates a `float` toward zero; `toFloat` produces a 64-bit double and is the one lossy
+door out of `decimal`. `toDecimal p s x` returns `decimal p s`, the language's own exact scalar —
+not a `float` with a SQL type. `try*` returns `maybe`; handle it
+(`coalesce 0 (tryInt .code)`). SQLite has no `TRY_CAST`, but the intrinsic does not need one: it
+emits a validating expression instead, so `tryInt` and friends compile there like everywhere else.
+`fromString`/`fromInt`/`fromFloat` are alternative spellings of the `to*` functions, named by
+source; `fromString` is overloaded and often ambiguous.
 
 ### 4.7 Overloading and aliases
 
@@ -732,7 +735,7 @@ are expression constructors used *inside* stages, not query stages themselves.
 | `crossJoin q` | `query ?s -> query ?r -> query (joinOverlay ?r ?s)` | left row, then the right's | every pair, one from each side |
 | `semiJoin q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (removeKey "exists" (merge ?r { exists = bool }))` | left only | rows with a match, no new columns; a prelude equation (`markExists`, `where`, `omit`), not a primitive |
 | `antiJoin q p` | same | left only | rows without a match |
-| `markExists q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (upd ?r "exists" bool)` | the left row plus `exists = bool` | the column *replaces* one of that name |
+| `markExists q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (merge ?r { exists = bool })` | the left row plus `exists = bool` | the column *replaces* one of that name |
 | `union q2` | `query ?b -> query ?a -> query ?a` | the subject's row | deduplicates; the two rows are separate variables, and `Cons::Set` requires the operands to match |
 | `unionAll q2` | same | left row | keeps duplicates |
 | `intersect q2` | same | left row | deduplicates |
@@ -1072,72 +1075,36 @@ operation the subject is the left operand, so `a & except b` and `except b a` ar
 Only `except` and `intersect` make operand order observable. There is no `INTERSECT ALL` or
 `EXCEPT ALL`.
 
-### 5.9 Stage shorthands
+### 5.9 One spelling per stage
 
-Every stage has a named form and a one-operator shorthand. They are the *same
-call*: the shorthand is a one-line wrapper in the prelude
-(`_&?_ = q => p => where p q`), so it carries the named stage's signatures — including
-`where`'s nullable one — its phases, and its SQL. Nothing can drift between them,
-and `every_stage_shorthand_writes_the_same_sql` in `cagara-sql` pins each pair by
-compiling both and comparing the statements.
+Every stage has exactly one spelling: the named definition, applied with `&`.
+There is no `&?`-style alias family and no `?`/`<?`/`?>`/`<?>` join symbols.
+An alias added a second grammar for the same operation — and, before aliases
+were wrappers, a second implementation that could accept what the named stage
+refused. One spelling means one thing to parse, type, format, document and keep
+in step.
 
-| Shorthand | Named |
-| --- | --- |
-| `&?` | `where` |
-| `&=` | `select` |
-| `&+` | `update` |
-| `&*` | `agg` |
-| `&.` | `order` |
-| `&-` | `limit` |
-| `&\|` | `union` |
-| `&!` | `unionAll` |
-| `&^` | `intersect` |
-| `&~` | `except` |
+The pipeline therefore reads:
 
-The joins sit one level looser than the pipe, so `q & orders ? on` keeps the join
-on the right of the `&`:
-
-| Shorthand | Named | Keeps |
-| --- | --- | --- |
-| `?` | `innerJoin` | matching rows only |
-| `<?` | `leftJoin` | all left rows |
-| `?>` | `rightJoin` | all right rows |
-| `<?>` | `fullJoin` | all rows from both |
-
-A shorthand needs no parentheses around its predicate, because every comparison
-and logical operator binds tighter than `&?` — while the named form does
-(`where (.a == 1)`, since application binds tightest of all):
-
-```cagara
-user : query { name = string, class_room = string, age = int } =
-  table "public" "users"
-
--- one condition per `&?`: no parentheses, no `where`
-john = user &? .name == "John" &? .class_room == "A01"
-
--- or one `&?` and `&&`: the same single WHERE
-also_john = user &? .name == "John" && .class_room == "A01"
-
--- the named form needs the parentheses
-named = user & where (.name == "John" && .class_room == "A01")
+```text
+main = users & where .active & order [asc .name] & limit 10
+main = users & innerJoin orders (.<id == .>user_id)
 ```
 
 The column still keeps its leading dot (`.name`). A bare `name` would have to be
-a definition — the prelude alone documents 204 lowercase names, and `id`, `count`,
+a definition — the prelude alone documents 203 lowercase names, and `id`, `count`,
 `order`, `group`, `min`, `max`, `left` and `right` are all among them, so
 implicit column names would silently mean a function on the tables that matter
-most (`&? id == 1` reports `found a -> ?a`, which is the identity function).
+most.
 
 Three more expression operators: `$` (application, loosest of all), `<<<`
 (composition backwards), and `<>` (combine — concatenation on `string`, first-present on
 `maybe string`).
 
-An earlier version removed the shorthands, on the grounds that named stages were
-used far more often. That measurement was right about frequency and wrong about
-cause: the shorthands were untrustworthy because each was its own `primitive`, so
-one could accept a predicate the stage it spelled would refuse and another quietly
-meant the wrong join. Wrapping the named stage fixes that; deleting the spelling
-fixed nothing that the wrapper does not.
+The aliases are gone rather than deprecated. A scan of the author's 736-file
+port found eleven uses of the ten stage aliases and none of the four join
+symbols, against 379 named stage links: the aliases carried under 3% of the
+pipeline's uses and all of its second grammar. Named stages are the language.
 
 ---
 
@@ -1189,9 +1156,10 @@ Where `maybe` comes from:
 | column declared `maybe` | `maybe` |
 | nullable side of left/right/full join | that side's columns `maybe` |
 | `sum`, `avg`, `min`, `max` — filtered or not | `maybe` (empty/all-null input) |
-| `lag`, `lead`, `over` | `maybe` |
-| `count`, `countOf`, `countDistinct`, `over spec count`, `filtered p count` | non-null `int` |
-
+| `lag`, `lead`, `firstValue`, `lastValue` | `maybe` (a NULL at the partition edge) |
+| `over spec` of a `maybe`-returning aggregate | `maybe` |
+| `over spec count`, `rowNumber`, `rank`, `denseRank`, `ntile` | non-null `int` |
+| `count`, `countOf`, `countDistinct`, `filtered p count` | non-null `int` |
 | `isNull`, `isNotNull`, `isTrue` | non-null `bool` |
 | `try*` casts | `maybe` |
 
@@ -1332,7 +1300,9 @@ like ilike             : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bo
 abs                    : expr ?g ?r int|float|decimal ?p ?s -> same
 negate                 : expr ?g ?r int|float|decimal ?p ?s -> same
 round                  : expr ?g ?r float -> expr ?g ?r float
+                         expr ?g ?r (decimal ?p ?s) -> same
 roundTo                : expr ?g ?r int -> expr ?g ?r float -> expr ?g ?r float
+                         expr ?g ?r int -> expr ?g ?r (decimal ?p ?s) -> same
 floor ceil             : expr ?g ?r float -> expr ?g ?r float
 sqrt                   : expr ?g ?r float -> expr ?g ?r float
 cbrt                   : expr col ?r float -> expr col ?r float
@@ -1341,7 +1311,7 @@ log2 log10             : expr ?g ?r float -> expr ?g ?r float
 logBase                : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float
 power                  : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float
 radians degrees        : expr ?g ?r float -> expr ?g ?r float
-sign                   : expr ?g ?r int -> expr ?g ?r int;  expr r float -> expr r int
+sign                   : expr ?g ?r int -> expr ?g ?r int;  expr ?g ?r float -> expr ?g ?r int
 greatest least         : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a     (two arguments)
 
 between                : expr col ?r ?a -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r bool   between lo hi x
@@ -1378,8 +1348,10 @@ Positions and lengths are 1-based. `contains`/`startsWith`/`endsWith` treat `%` 
 **Every function here compiles for every `--dialect`.** Where an engine's own rule would differ, the
 backend emits the spelling that agrees, so one program means one thing:
 
-- `like` is **case-sensitive** everywhere. SQLite's `LIKE` is case-insensitive for ASCII unless the
-  connection turns that off, so it is spelled as a `GLOB` with the pattern translated instead.
+- `like` is **case-sensitive** on the targets the suite runs it on. SQLite's `LIKE` is
+  case-insensitive for ASCII unless the connection turns that off, so it is spelled as a `GLOB`
+  with the pattern translated instead. MySQL and MariaDB are the exception: their `LIKE` follows
+  the column's collation, which is usually case-insensitive, and no rewrite is applied there.
 - `ilike` folds case, but only ASCII does that on SQLite — its case mapping is ASCII-only, and
   `upper`/`lower` have the same limit there.
 - `lpad`/`rpad` work on SQLite despite it having neither `LPAD` nor `REPEAT`: the padding is built
@@ -1562,12 +1534,22 @@ countDistinct      : expr col ?r (maybe ?a) -> expr agg ?r int          COUNT(DI
 countOfMaybe       : expr col ?r (maybe ?a) -> expr agg ?r int          COUNT(x), stated as nullable
 countDistinctMaybe : expr col ?r (maybe ?a) -> expr agg ?r int          COUNT(DISTINCT x), stated as nullable
 
-sum : expr col ?r int -> expr agg ?r (maybe int)        sum : expr r (maybe int) -> agg (expr r (maybe int))
-sum : expr col ?r float -> expr agg ?r (maybe float)    sum : expr r (maybe float) -> agg (expr r (maybe float))
-avg : expr col ?r int -> expr agg ?r (maybe float)      avg : expr r (maybe int) -> agg (expr r (maybe float))
-avg : expr col ?r float -> expr agg ?r (maybe float)    avg : expr r (maybe float) -> agg (expr r (maybe float))
-min : expr col ?r ?a -> expr agg ?r (maybe ?a)            min : expr r (maybe a) -> agg (expr r (maybe a))
-max : expr col ?r ?a -> expr agg ?r (maybe ?a)            max : expr r (maybe a) -> agg (expr r (maybe a))
+sum : expr col ?r int -> expr agg ?r (maybe int)
+sum : expr col ?r float -> expr agg ?r (maybe float)
+sum : expr col ?r (maybe int) -> expr agg ?r (maybe int)
+sum : expr col ?r (maybe float) -> expr agg ?r (maybe float)
+sum : expr col ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s))
+
+avg : expr col ?r int -> expr agg ?r (maybe float)
+avg : expr col ?r float -> expr agg ?r (maybe float)
+avg : expr col ?r (maybe int) -> expr agg ?r (maybe float)
+avg : expr col ?r (maybe float) -> expr agg ?r (maybe float)
+avg : expr col ?r (decimal ?p ?s) -> expr agg ?r (maybe (decimal 38 ?s))
+
+min : expr col ?r ?a -> expr agg ?r (maybe ?a)
+min : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a)
+max : expr col ?r ?a -> expr agg ?r (maybe ?a)
+max : expr col ?r (maybe ?a) -> expr agg ?r (maybe ?a)
 
 arrayAgg : expr col ?r ?a -> expr agg ?r (list ?a)       ARRAY_AGG(x) — a list column
 
@@ -1584,10 +1566,11 @@ over        : winspec ?r -> expr agg ?r (maybe ?a) -> expr win ?r (maybe ?a)
 directly — `COUNT(x)` skips NULLs by definition, which is what counting a nullable column *is* — so
 their `maybe` overloads are the same function, and `countOfMaybe`/`countDistinctMaybe` are aliases
 kept for queries written against them.
-`arrayAgg` needs a dialect with a real array type (PostgreSQL, DuckDB). The others refuse it with
-a message naming the target: a `list` there would have to be JSON text wearing the array's name,
-which changes the type without saying so — the one thing a refusal is *for*. This is a type-level
-gap rather than a spelling one, so there is no emulation to emit.
+`arrayAgg` needs a dialect with a real array type: ANSI (`ARRAY`), PostgreSQL, DuckDB, Materialize
+and RisingWave. The others refuse it with a message naming the target: a `list` there would have to
+be JSON text wearing the array's name, which changes the type without saying so — the one thing a
+refusal is *for*. This is a type-level gap rather than a spelling one, so there is no emulation to
+emit.
 
 The nullable overloads keep SQL's own semantics: the column passes straight through, so `sum .x`
 over a `maybe` column emits `SUM(x)`, not `SUM(COALESCE(x, 0))`. This matters for `avg`/`min`/`max`:
@@ -1596,9 +1579,11 @@ over `[NULL, 5]`, `avg .x` is `5`, while `avg (coalesce 0 .x)` is `2.5`.
 **Three modifiers, not a name per combination.** An aggregate is a value, so the modifiers nest:
 `distinctAgg (filtered p (sum .x))`.
 
-- `filtered p a` keeps the rows where `p` holds. It rewrites the aggregate's template to the portable
-  `SUM(CASE WHEN p THEN x END)`, and a group with no matching row stays `NULL` for the value
-  aggregates and `0` for the counts — SQL `FILTER (WHERE …)`'s behaviour, without that clause.
+- `filtered p a` keeps the rows where `p` holds. It emits SQL `FILTER (WHERE p)` on the targets
+  that have the clause (PostgreSQL, DuckDB, SQLite, Trino, Snowflake, and the ANSI family) and
+  `SUM(CASE WHEN p THEN x END)` where they do not (MySQL, T-SQL, BigQuery, Spark). Either spelling
+  gives `FILTER`'s semantics: a group with no matching row stays `NULL` for the value aggregates
+  and `0` for the counts.
 - `distinctAgg a` is `DISTINCT` inside the aggregate.
 - `over spec a` makes it a window function; see §7.7. When every aggregate in the stage shares one
   predicate, `where` before `agg` is cheaper than `filtered` on each of them.
@@ -1740,7 +1725,7 @@ list above (`maybe`, `list`). Avoid dialect-specific spellings: templates are
 parsed and rewritten for the target dialect. Prefer naming a `CAGARA_*` intrinsic only in the
 prelude, not in user code.
 
-### 8.5 Internal forms, and `mapValue`
+### 8.5 Internal forms, and the row formers
 
 `primitive "..."` is internal: it names a built-in operation, and it is how the prelude defines its
 own stages. Unknown primitive names are errors at the definition. A primitive whose operation is
@@ -1751,38 +1736,42 @@ errors at the definition. `merge ?r ?s` and
 not operations on queries; their collision rules differ (`merge` keeps the right value,
 `joinOverlay` keeps both columns). To combine queries, use a join or a set operation, and note
 that `semiJoin`/`antiJoin` are ordinary definitions: `markExists` (the `EXISTS` as a value),
-`where`, `omit`. A stage with a *contract* — the ten whose result row is a rule the checker
+`where`, `omit`. A stage with a *contract* — the ones whose result row is a rule the checker
 computes (`where`, `select`, `update`, `agg`, the joins, the set operations, `omit`, `prefix`,
-`suffix`, `mapValue`) — also has a compiler-side type; every other primitive's declared
+`suffix`) — also has a compiler-side type; every other primitive's declared
 signature is the whole story. `-- no prelude` on the first line disables the prelude and requires
 redefining `table` with `primitive "__table"`; do not use it unless the task asks.
 
-`mapValue` is a real stage (`q & mapValue "nullable"`, `"list"`, `"id"`), but it is not the way to
-handle nulls: `"nullable"` widens types without changing values; `"list"` constructs a singleton list per column.
-Nullability comes from an outer join or from a `maybe` annotation.
+`mapValue` is a **type** former, not a stage: it appears in the signatures of
+`select`/`update`/`agg` and in a join's widened row. Nullability comes from an
+outer join or from a `maybe` annotation, not from a stage applied to a finished
+query.
 
 ### 8.6 Tooling
 
 ```text
 cagara file.cagara [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]…
+                    [--param NAME[=VALUE]|NAME:TYPE=VALUE]…
                     [--pretty] [--optimize] [--types] [--list]
 cagara -                         # read source from stdin
 cagara fmt [--check] <files...>  # format in place; `-` for stdin
 cagara doc <files...|-> [--json] -- the reference a file carries in `---` comments
 cagara doc --prelude             # the built-in prelude, documented
 cagara doc <files...> --check    # list definitions with no doc comment (warns only)
+cagara check [--json] <path>...  # report every file under a path that does not check
 cagara lsp                       # language server over stdio
 cagara --version                 # also -V; exit 0
 ```
 
-- `--dialect` changes the SQL that is emitted, never whether a program compiles. A construct the
-  target cannot spell is either rewritten into equivalent SQL — `fullJoin` becomes a `LEFT JOIN`
-  unioned with the right rows that have no match on the MySQL family, `rollup`/`cube` become one
-  `agg` per grouping set on SQLite and MySQL — or refused with a message naming what to write
-  instead, which only happens where no equivalent exists (a `groups` window frame on MySQL and
-  T-SQL, a `list` on a dialect with no array type, `parseDate` on SQLite and T-SQL). Default
-  `ansi`; common targets include `postgres`, `mysql`, `sqlite`, `duckdb`, `tsql`, `bigquery`,
-  `snowflake`, `trino`, `spark`. SQLite and DuckDB run in CI; other dialects use the
+- `--dialect` changes the SQL that is emitted and, where no equivalent exists, whether the
+  program compiles. A construct the target cannot spell is either rewritten into equivalent SQL —
+  `fullJoin` becomes a `LEFT JOIN` unioned with the right rows that have no match on the MySQL
+  family, `rollup`/`cube` become one `agg` per grouping set on SQLite and MySQL — or refused with
+  a message naming what to write instead, which only happens where no equivalent exists (a
+  `groups` window frame on MySQL and T-SQL, a `list` on a dialect with no array type, a `%B` name
+  specifier in `parseDate` on SQLite and T-SQL). Numeric `parseDate` formats do compile there.
+  Default `ansi`; common targets include `postgres`, `mysql`, `sqlite`, `duckdb`, `tsql`,
+  `bigquery`, `snowflake`, `trino`, `spark`. SQLite and DuckDB run in CI; other dialects use the
   ANSI/Postgres fallback for some intrinsics, and [`docs/SQL-DIALECTS.md`](docs/SQL-DIALECTS.md)
   says which target was checked by which means.
 - `--only DEF` compiles one definition instead of `main`. `--only alias.DEF` reads a definition
@@ -1843,12 +1832,12 @@ Use this to map a request, not to write SQL.
 | `SUM(x)` | `sum .x` (result `maybe`) |
 | `AVG(x)` | `avg .x` (result `maybe float`) |
 | `MIN(x)` / `MAX(x)` | `min .x` / `max .x` (result `maybe`) |
-| `SUM(x) FILTER (WHERE p)` | `filtered p (sum .x`) |
-| `AVG(x) FILTER (WHERE p)` | `filtered p (avg .x`) |
-| `MIN(x)` / `MAX(x) FILTER (WHERE p)` | `filtered p (min .x`) / `filtered p (max .x`) |
+| `SUM(x) FILTER (WHERE p)` | `filtered p (sum .x)` |
+| `AVG(x) FILTER (WHERE p)` | `filtered p (avg .x)` |
+| `MIN(x)` / `MAX(x) FILTER (WHERE p)` | `filtered p (min .x)` / `filtered p (max .x)` |
 | `COUNT(*) FILTER (WHERE p)` | `filtered p` count |
-| `COUNT(x) FILTER (WHERE p)` | `filtered p (countOf .x`) |
-| `COUNT(DISTINCT x) FILTER (WHERE p)` | `filtered p (distinctAgg (countOf .x`)) |
+| `COUNT(x) FILTER (WHERE p)` | `filtered p (countOf .x)` |
+| `COUNT(DISTINCT x) FILTER (WHERE p)` | `filtered p (distinctAgg (countOf .x))` |
 | `COUNT(x)` where `x` is `maybe` | `countOf .x` |
 | `SUM/AVG/MIN/MAX(x)` where `x` is `maybe` | `sum`/`avg`/`min`/`max .x` |
 | `COALESCE(x, 0)` | `coalesce 0 .x` or `.x ?? 0` |
@@ -1861,7 +1850,7 @@ Use this to map a request, not to write SQL.
 | `x LIKE 'p%'` | `like "p%" .x` |
 | `x \|\| y` | `.x <> .y` |
 | `ROW_NUMBER() OVER (...)` | `rowNumber {partition = [.k], order = [desc .t]}` |
-| `SUM(x) OVER (...)` | `over {partition = [.k], order = [asc .t]} (sum .x`) |
+| `SUM(x) OVER (...)` | `over {partition = [.k], order = [asc .t]} (sum .x)` |
 | `LAG(x) OVER (...)` | `lag {partition = [.k], order = [asc .t]} .x` |
 | `WITH q AS (...)` | define `q = ...`; reuse `q` (the compiler emits CTEs for repeated subtrees) |
 

@@ -679,13 +679,25 @@ impl Workspace {
     /// document — its own parse, and its imports' first load.
     ///
     /// Returns `false` when the buffer cannot be described by this graph — it
-    /// reuses a path already loaded as an import with a different import list —
-    /// in which case the caller must rebuild.
+    /// reuses a path already loaded as an import with a different import list, or
+    /// it is the missing target of an import some module already declares — in
+    /// which case the caller must rebuild. Either way the overlay is recorded
+    /// first, so a rebuild reads this buffer rather than the disk.
     pub fn add_buffer(&mut self, path: &Path, text: String) -> bool {
         let path = normalize(path);
         // A BOM is transport metadata; keep it out of every span and excerpt.
         let text = cagara_syntax::strip_bom(&text).to_string();
         self.overlays.insert(path.clone(), text.clone());
+        // The graph links imports when a module is *added*: a module that failed to
+        // import this path keeps an empty entry and a stale "cannot import"
+        // diagnostic forever, because `set_source` changes text and not links.
+        // Opening the file is how the user creates the library it names, so this is
+        // the moment to relink — and the graph cannot be patched in place, so the
+        // caller rebuilds. The overlay is already in place, so the rebuild sees the
+        // unsaved buffer too.
+        if self.supplies_an_import(&path) {
+            return false;
+        }
         let m = match self.by_path.get(&path).copied() {
             // Already loaded, as an import of an earlier document: the buffer
             // takes its place, and every root that reaches it is invalidated.
@@ -696,6 +708,13 @@ impl Workspace {
         if self.modules[m].text != text && !self.set_source(m, text) {
             return false;
         }
+        // A module added here has its parse diagnostics recorded in `file_diags`
+        // (and its failed imports in `import_diags`), but `add` does not fold them
+        // into `diags` — only the constructors and `set_source` do. A document
+        // opened with a syntax error or a missing import therefore published no
+        // diagnostics at all until its first keystroke; the editor showed a clean
+        // file that `cagara check` rejected.
+        self.rebuild_diags();
         // Every root that reads this module needs republishing, not just `m`.
         //
         // A root's diagnostics were computed against a compilation that included
@@ -708,6 +727,27 @@ impl Workspace {
         // the sweep is repeated here.
         self.mark_needs_publish_with_dependents(m);
         true
+    }
+
+    /// Whether some loaded module declares an import that resolves to `path` and
+    /// was not loaded.
+    ///
+    /// The test is the module's parsed import list against its recorded `imports`:
+    /// a module that failed to read a file has a shorter list, and the missing
+    /// entry's resolved path is the one to compare. A module whose imports are all
+    /// present is left alone; only the new link needs a rebuild.
+    fn supplies_an_import(&self, path: &Path) -> bool {
+        self.modules.iter().enumerate().any(|(m, md)| {
+            let input = self.inputs[m];
+            if input.imports(&self.db).len() >= md.module.imports.len() {
+                return false;
+            }
+            let base = md.path.parent().unwrap_or(Path::new("."));
+            md.module
+                .imports
+                .iter()
+                .any(|imp| normalize(&base.join(&imp.path)) == path)
+        })
     }
 
     /// Record `m` and every root that reads it as needing a republish.

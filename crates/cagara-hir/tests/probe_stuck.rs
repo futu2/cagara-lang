@@ -106,9 +106,10 @@ fn a_root_that_does_not_read_the_module_is_left_alone() {
 /// `check` attached its own — the `select` keyword. That names a place the reader
 /// got right, and it is one or more levels out from the value that is wrong.
 ///
-/// `Fail` now carries a span, `step_expr_row` sets it from `field_spans`, and `solve`
-/// prefers it over the constraint's. The field expression is the right granularity:
-/// it is the whole thing that has to change.
+/// `Fail` now carries a span, the column requirement records the reference's own
+/// span, and `solve` prefers it over the constraint's. The column inside the field
+/// is the right granularity: `length .s` needs `??`, and the value to wrap is `.s`,
+/// not the `length` call around it.
 #[test]
 fn a_field_failure_is_reported_at_the_field() {
     let src = "t : query { s = maybe string } = table \"s\" \"t\"\n\
@@ -119,11 +120,12 @@ fn a_field_failure_is_reported_at_the_field() {
     let ws = cagara_hir::Workspace::from_source(src);
     let tc = cagara_hir::check(&ws);
     let err = tc.errors().first().expect("`length` of a `maybe` fails");
-    // Line 2, and the column of `length` — not of `select`.
+    // Line 2, and the `maybe` column inside `length` — not the `select` keyword,
+    // and not the call the fix has to be written around.
     let line = &src.lines().nth(err.diag.line as usize - 1).expect("a line");
     let offset = err.diag.col as usize - 1;
     assert!(
-        line[offset..].starts_with("length"),
+        line[offset..].starts_with(".s"),
         "reported at {:?}, which is not the field expression: {}",
         &line[offset..],
         err.diag.message

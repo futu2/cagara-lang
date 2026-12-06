@@ -52,6 +52,15 @@ The result type `query (merge ?r ?s)` becomes
 `expr col ?r (row ?s)` denotes one expression returning a record. It is
 not interchangeable with a record whose individual fields are expressions.
 
+A column reference (`.age`) is a **requirement on a row**, not a rule that
+builds one. It contributes a deferred `Cons::Field { label, value, row }` saying
+"this row has a column named `age` whose type is this value", and the subject's
+closed row decides both the position and the type. This is why
+`users & where (.age > 1)` keeps the table's column order even though the
+predicate is checked before the subject, and why a helper like
+`adult = .age >= 18` carries the requirement in its scheme: the printed type
+shows `{ age = ?b | ?c }` so a caller can see what the helper reads.
+
 ## Operations
 
 | Type term | Meaning |
@@ -108,10 +117,9 @@ argument at the call site, so a helper can remain polymorphic in its mapper and 
 addPrefix = p => q => q & prefix p
 ```
 
-The query stage named `mapValue` supports three wrapper labels. The wrapper is a label in the type — the
-signature is `mapValue : valueLabel ?w -> query ?r -> query (mapValue ?w r)`, so
-the literal binds `w` on both sides exactly as `prefix`'s affix does. The names
-are decoded by one table (`check/reduce.rs`, `value_map_of`):
+The **type former** `mapValue ?w r` supports three wrapper labels. There is no
+query stage that applies a wrapper to a finished row — the labels are decoded by
+one table (`check/reduce.rs`, `value_map_of`) and appear in signatures:
 
 | Wrapper | Effect |
 |---|---|
@@ -144,12 +152,10 @@ that `update` uses: fields in `?s` replace fields of the same name in `?r`.
 Joins use `joinOverlay`, whose collision rule is the opposite one — it retains both
 columns. Neither row computation is itself an operation on queries.
 
-`mapValue` is the exception: the prelude exposes it as a stage, so
-`q & mapValue "nullable"` and `q & mapValue "list"` are writable and lower
-through `Builder::rewrite`. Widening a field to `maybe` (or applying `"id"`)
-needs no SQL. `"list"` projects a singleton list for **each field of each row**;
-a NULL field produces a one-element list containing NULL, not a missing list.
-Targets without list support refuse this projection.
+`mapValue ?w ?r` is a **type** former only: `select`/`update`/`agg` take a row of
+`expr` values, and a join widens its nullable side with `mapValue (AsNullable) ?s`.
+There is no query stage that applies a wrapper to a finished row; a query that
+needs new types says so through the stage that produces them.
 
 The user-facing spelling of `keyMap` is `prefix` / `suffix` / `rename`, and the
 spelling of the *row former* `merge` is `update` — all of them are stages;
@@ -176,8 +182,8 @@ to expect from these stages is `omit`'s missing column. Open rows defer the
 operation until their tail is known; no guessed columns are introduced.
 
 The user-facing row operations are documented in [`LEARN.md`](LEARN.md) —
-`prefix`, `suffix`, `rename` and `update` cover what `keyMap` and `merge` do, and
-`mapValue` is written as itself (`mapValue "nullable"`). The type
+`prefix`, `suffix`, `rename` and `update` cover what `keyMap` and `merge` do; the
+`mapValue` former appears only inside a stage signature. The type
 implementation lives in `crates/cagara-hir/src/check/`: `row.rs` owns the row
 algebra and its single reducer, `stage.rs` the typed stage nodes, `infer.rs` the
 operations, `reduce.rs` the kind rules and the first-order reducers, and `ty.rs`

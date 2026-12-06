@@ -57,17 +57,19 @@ _&&_ : expr ?g ?r bool -> expr ?g ?r bool -> expr ?g ?r bool = sql "$1 AND $2"
 --- Boolean OR. Non-null `bool` on both sides, like `&&`.
 _||_ : expr ?g ?r bool -> expr ?g ?r bool -> expr ?g ?r bool = sql "$1 OR $2"
 
--- Arithmetic is overloaded on int and float (no implicit conversions). On
--- ints, `/` truncates toward zero and `%` keeps the dividend's sign, in every
--- dialect.
+-- Arithmetic is overloaded on int, float and decimal p s (no implicit
+-- conversions). On ints, `/` truncates toward zero and `%` keeps the
+-- dividend's sign, in every dialect; decimals add, subtract and multiply only
+-- at the same `(p,s)`.
 
 --- Addition, overloaded on `int`, `float` and `decimal p s`.
 ---
 --- Two decimals add only when they are the *same* `(p,s)` — no implicit conversion
 --- between them — and the result is that type: money keeps its scale, and the width
---- is the declaration's promise about how large a value can be. A product is absent
---- on purpose: its scale is the sum of the operands', which a signature cannot
---- state (see `docs/PLAN.md`).
+--- is the declaration's promise about how large a value can be. A product keeps
+--- the operand type too: its true scale is the sum of the operands', which a
+--- signature cannot state, so `toDecimal` is how a computed value returns (see
+--- `docs/PLAN.md`).
 _+_ : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) =
   sql "$1 + $2"
 

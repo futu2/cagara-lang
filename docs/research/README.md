@@ -28,6 +28,7 @@ is right (and the record is kept unedited as evidence of what was believed earli
 |---|---|
 | [`EFFECT-SYSTEM.md`](EFFECT-SYSTEM.md) | the calculus itself: kinds, the applicative/pointwise effect-indexed calculus over `Expr`, `Phase` as an effect grade with its subeffecting order, the four families of implicit coercion, rows as a closed function set, qualified types |
 | [`TYPE-SYSTEM-SPEC.md`](TYPE-SYSTEM-SPEC.md) | how the implementation realises it: every rule traced to a line, plus where the two diverge |
+| [`../MINIMALITY.md`](../MINIMALITY.md) | the test a feature has to pass, the surface budget, and what has been removed under it |
 
 When the two specifications disagree, `EFFECT-SYSTEM.md` is the definition and
 `TYPE-SYSTEM-SPEC.md` §13 lists the places where the implementation has not caught up.

@@ -90,8 +90,8 @@ const INLINE_PROGRAMS: &[(&str, &str)] = &[
     ),
     ("piped join", "q = users ?< orders (.<id == .>user_id)\n"),
     ("set operation", "q = users & union admins\n"),
-    ("infix set", "q = users &| admins\n"),
-    ("except", "q = users &~ admins\n"),
+    ("named set", "q = users & union admins\n"),
+    ("except", "q = users & except admins\n"),
     (
         "aggregate",
         "q = users & agg { a = group .age, n = count }\n",
@@ -118,16 +118,11 @@ const INLINE_PROGRAMS: &[(&str, &str)] = &[
         "q = users & prefix \"u_\" & suffix \"_v2\"\n",
     ),
     ("omit", "q = users & omit \"age\"\n"),
-    ("mapValue", "q = users & mapValue \"nullable\"\n"),
     ("distinct", "q = users & distinct\n"),
     ("update", "q = users & update { older = .age + 1 }\n"),
     (
         "helper with two stages",
         "two = p => q => q & prefix p & prefix p\nq = users & two \"x_\"\n",
-    ),
-    (
-        "helper with a wrapper parameter",
-        "w = m => q => q & mapValue m\nq = users & w \"nullable\"\n",
     ),
     ("recursive query", "a = b\nb = a\nq = a\n"),
     (

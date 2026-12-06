@@ -37,21 +37,20 @@ ORDER BY COALESCE(SUM(amount), 0.0) DESC NULLS LAST;
 
 The repository's [`examples/report.cagara`](examples/report.cagara) uses its
 aggregate report as `main`; inspect one of its other named queries with, for
-example, `cagara examples/report.cagara --only adults`. Compare it with
-`--only adults_short` to see the same SQL from the shorthand spelling.
+example, `cagara examples/report.cagara --only adults`.
 
 ## Features
 
 - Pipelines with `&`: `where`, `select`, `agg`, `order`, `limit`, joins, window functions.
-- Aggregates as values, modified by three combinators: `filtered p (sum .amount)`, `distinctAgg (count .id)` and `over spec (sum .amount)`. A filtered aggregate compiles to a portable `CASE` equivalent of SQL's `FILTER (WHERE ...)`.
+- Aggregates as values, modified by three combinators: `filtered p (sum .amount)`, `distinctAgg (count .id)` and `over spec (sum .amount)`. A filtered aggregate uses SQL's `FILTER (WHERE ...)` where the target has it and a portable `SUM(CASE ...)` equivalent where it does not.
 - Nullable aggregates: `sum`/`avg`/`min`/`max` accept a `maybe` column under the same name and pass it to SQL's null-skipping aggregate without a semantics-changing `coalesce`; `countOfMaybe` is `COUNT(x)`.
 - Math helpers: `abs`, `round`, `roundTo`, `floor`, `ceil`, `sqrt`, `power`, `sign`, `greatest`, `least`.
 - Hindley–Milner type inference with extensible records, so column types flow through the pipeline.
 - Local `let name = value in body` bindings for intermediate expressions.
 - Explicit nulls: `nothing` is SQL NULL, `just` lifts a non-null value, and the right side of a left join and aggregates like `sum` are `maybe`.
 - Multi-way conditionals: `case { cond => value; ...; true => default }`, which compiles to one searched `CASE`.
-- `list a` as a column type: `arrayAgg` collects a group's values, `[1, 2, 3]` is a literal, and `<>` concatenates two — on the dialects that have an array type (PostgreSQL, DuckDB).
-- Modules via `import "file.cagara"`, plus a Cagara prelude written by topic and compiled as one module: a small functional base ([`prelude/core.cagara`](prelude/core.cagara)) followed by the SQL/query library ([`prelude/query.cagara`](prelude/query.cagara), [`join.cagara`](prelude/join.cagara), [`aggregate.cagara`](prelude/aggregate.cagara), [`scalar.cagara`](prelude/scalar.cagara), [`text.cagara`](prelude/text.cagara), [`math.cagara`](prelude/math.cagara), [`cast.cagara`](prelude/cast.cagara), [`date.cagara`](prelude/date.cagara) and [`shorthand.cagara`](prelude/shorthand.cagara)).
+- `list a` as a column type: `arrayAgg` collects a group's values, `[1, 2, 3]` is a literal, and `<>` concatenates two — on the dialects that have an array type (ANSI, PostgreSQL, DuckDB, Materialize, RisingWave).
+- Modules via `import "file.cagara"`, plus a Cagara prelude written by topic and compiled as one module: a small functional base ([`prelude/core.cagara`](prelude/core.cagara)) followed by the SQL/query library ([`prelude/query.cagara`](prelude/query.cagara), [`join.cagara`](prelude/join.cagara), [`aggregate.cagara`](prelude/aggregate.cagara), [`scalar.cagara`](prelude/scalar.cagara), [`text.cagara`](prelude/text.cagara), [`math.cagara`](prelude/math.cagara), [`cast.cagara`](prelude/cast.cagara) and [`date.cagara`](prelude/date.cagara)).
 - ANSI SQL by default, with dialect support and test coverage described in [`docs/SQL-DIALECTS.md`](docs/SQL-DIALECTS.md).
 - A file's entry point is the definition named `main`, which must be a query and is the one statement `cagara` prints; a file without one is a library and prints nothing.
 - A formatter (`cagara fmt`) and a language server (`cagara lsp`) with diagnostics, hover, go-to-definition, references, highlights, symbols, completion, formatting, quick fixes for the two diagnostic kinds that are mechanical to fix (a bare sort key, a name a "did you mean" resolved) and inlay hints for the inferred type of a definition that does not write one.
@@ -80,16 +79,20 @@ cargo build --release    # -> target/release/cagara
 The Rust toolchain is pinned in `rust-toolchain.toml`, so a build uses the same
 compiler CI does — a locally installed `cargo` on a different `stable` can pass
 `cargo clippy` on code CI rejects, which is what a `stable` channel does the day
-a new lint ships. `cargo nextest run` runs the differential suite on SQLite, DuckDB
-and PostgreSQL when those are installed and skips the ones that are not.
+a new lint ships. `cargo nextest run` runs the differential suite on SQLite, DuckDB,
+PostgreSQL (PGlite), Trino and MariaDB when those are available and skips the
+ones that are not.
 
 ## Usage
 
 ```sh
 cagara file.cagara [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]...
+                    [--param NAME[=VALUE]|NAME:TYPE=VALUE]...
                     [--pretty] [--optimize] [--types] [--list]
 cagara -              # read the source from stdin
 cagara fmt [--check] <files...>
+cagara doc <files...|-> [--json] | --prelude | --check
+cagara check [--json] <path>...
 cagara lsp
 cagara --version
 ```

@@ -1513,7 +1513,7 @@ fn optimizer_keeps_stage_boundaries() {
 #[test]
 fn validator_errors_point_at_the_stage() {
     // The checker carries the projected row through the definition and
-    // reports the missing column at the complete stage expression.
+    // reports the missing column at the reference that reads it.
     let src = format!("{USERS}u = users & select {{.id, .name}}\nq = u\n  & where (.nope > 1)\nb = table \"s\" \"t\" & select {{ x = .x }}\n");
     let ws = Workspace::from_source(&src);
     let out = root_queries(&ws);
@@ -1528,7 +1528,7 @@ fn validator_errors_point_at_the_stage() {
     let d = get("q");
     assert!(d.message.contains("no column `nope`"), "{d}");
     assert_eq!(d.source.trim(), "& where (.nope > 1)", "{d}");
-    assert_eq!((d.col, d.width), (5, "where (.nope > 1)".len()), "{d}");
+    assert_eq!((d.col, d.width), (12, ".nope".len()), "{d}");
     let d = get("b");
     // The field record identifies `x`, but cannot assign its physical SQL type.
     assert!(d.message.contains("needs a concrete SQL value type"), "{d}");
@@ -1897,7 +1897,7 @@ fn coalesce_operator_types() {
 }
 
 #[test]
-fn shorthand_errors_point_at_the_stage() {
+fn stage_errors_point_at_the_stage() {
     let src = format!("{USERS}q = users\n  & where (.salary > 1)\n");
     let ws = Workspace::from_source(&src);
     let d = root_queries(&ws)
@@ -3986,58 +3986,12 @@ fn the_six_wrong_number_bugs_stay_fixed() {
     assert!(e.contains("placeholder") || e.contains("signature"), "{e}");
 }
 
-/// Every stage shorthand writes the **same SQL** as the stage it spells.
+/// `$`, `<<<` and `<>` are syntax: the value they produce is the same value.
 ///
-/// A shorthand is a wrapper in the prelude, not a second implementation, so this
-/// is the property that keeps it honest: if `&?` ever stopped meaning `where` —
-/// a different nullability, a lost `ORDER BY`, a wrong join kind — the two
-/// compiled statements would differ here. The named form is the reference, and
-/// the assertion is equality, not "looks similar".
+/// `$` is application, `<<<` reversed composition, and `<>` the combining
+/// operator — none of them changes the SQL, so each pair compiles alike.
 #[test]
-fn every_stage_shorthand_writes_the_same_sql() {
-    let pairs: &[(&str, &str)] = &[
-        ("&?", "& where (.active)"),
-        ("&=", "& select {.id, .name}"),
-        ("&+", "& update {n = .age + 1}"),
-        ("&*", "& agg {n = count}"),
-        ("&.", "& order [asc .age]"),
-        ("&-", "& limit 5"),
-        // Set operations need a second input of the same row.
-        ("&|", "& union (users & where (.active))"),
-        ("&!", "& unionAll (users & where (.active))"),
-        ("&^", "& intersect (users & where (.active))"),
-        ("&~", "& except (users & where (.active))"),
-    ];
-    for (op, named) in pairs {
-        // The shorthand applies to the same subject the named form does.
-        let short = format!("q = users {op} {}\n", shorthand_arg(named));
-        let long = format!("q = users {named}\n");
-        let a = sql(&short, "q");
-        let b = sql(&long, "q");
-        assert_eq!(a, b, "`{op}` and `{named}` must compile alike");
-    }
-
-    // The join shorthands: the piped query is the *left* side of the join in
-    // both spellings, which is what the operator's own level is for.
-    let joins: &[(&str, &str)] = &[
-        ("?", "innerJoin"),
-        ("<?", "leftJoin"),
-        ("?>", "rightJoin"),
-        ("<?>", "fullJoin"),
-    ];
-    for (op, named) in joins {
-        let src = "o = orders & select { user_id = .user_id, amount = .amount }\n";
-        let a = sql(
-            &format!("{src}q = users & o {op} (.<id == .>user_id)\n"),
-            "q",
-        );
-        let b = sql(
-            &format!("{src}q = users & {named} o (.<id == .>user_id)\n"),
-            "q",
-        );
-        assert_eq!(a, b, "`{op}` and `{named}` must compile alike");
-    }
-
+fn application_composition_and_combine_are_transparent() {
     // `$` is application and `<<<` is reversed composition: both are pure
     // syntax, so the value they produce is the same value.
     assert_eq!(
@@ -4053,19 +4007,6 @@ fn every_stage_shorthand_writes_the_same_sql() {
         sql("q = users & select { x = .name <> \"!\" }\n", "q"),
         sql("q = users & select { x = .name ++ \"!\" }\n", "q")
     );
-}
-
-/// The argument a shorthand takes, from the named form it stands for: `&? ` keeps
-/// everything after the stage's name.
-fn shorthand_arg(named: &str) -> &str {
-    let rest = named
-        .strip_prefix("& ")
-        .unwrap_or_else(|| panic!("`{named}` is not a piped stage"));
-    // `where (.active)` -> `(.active)`
-    match rest.split_once(' ') {
-        Some((_, a)) => a,
-        None => panic!("`{named}` has no argument"),
-    }
 }
 
 /// `<>` is the combining operator, not a second spelling of `++`.
@@ -4193,7 +4134,7 @@ fn a_list_can_be_measured_and_searched() {
     for d in ["sqlite", "mysql", "tsql"] {
         let e = dialect(src, "a", d).unwrap_err();
         assert!(e.contains("`listLength`"), "{d}: {e}");
-        assert!(e.contains("PostgreSQL and DuckDB"), "{d}: {e}");
+        assert!(e.contains("array type"), "{d}: {e}");
         let e = dialect(src, "b", d).unwrap_err();
         assert!(e.contains("`listContains`"), "{d}: {e}");
     }
@@ -4202,7 +4143,8 @@ fn a_list_can_be_measured_and_searched() {
 /// `list` is a value type: an aggregate builds one, a literal is one, and `<>`
 /// combines two — each spelled by the dialect that can hold it.
 ///
-/// PostgreSQL and DuckDB have arrays; the dialects that do not refuse the query
+/// ANSI, PostgreSQL, DuckDB, Materialize and RisingWave have arrays; the dialects
+/// that do not refuse the query
 /// at compile time, because a fallback would change the type silently.
 #[test]
 fn a_list_value_is_a_column_an_aggregate_and_a_literal() {
@@ -4241,7 +4183,7 @@ fn a_list_value_is_a_column_an_aggregate_and_a_literal() {
     for d in ["sqlite", "mysql", "tsql"] {
         let e = dialect(src, "a", d).unwrap_err();
         assert!(e.contains("needs a dialect with an array type"), "{d}: {e}");
-        assert!(e.contains("PostgreSQL and DuckDB"), "{d}: {e}");
+        assert!(e.contains("array type"), "{d}: {e}");
     }
     let e = dialect(src, "b", "sqlite").unwrap_err();
     assert!(e.contains("a list literal"), "{e}");
@@ -4357,4 +4299,35 @@ fn a_long_chain_of_sql_replacements_compiles_quickly() {
         elapsed < std::time::Duration::from_secs(2),
         "52 nested sql REPLACEs must compile in well under a second; took {elapsed:?}"
     );
+}
+
+/// The published name list and the parser agree, with no duplicates.
+///
+/// `DIALECT_NAMES` exists because `sqlglot_rust::Dialect` has no iterator, and
+/// the CLI's usage error and the engine-verification table both need to *list*
+/// the targets. A name that is in the list but not accepted would print an
+/// unusable suggestion; a duplicate would print one twice.
+#[test]
+fn the_published_dialect_names_all_parse() {
+    let mut seen = std::collections::HashSet::new();
+    for name in crate::DIALECT_NAMES {
+        assert!(
+            crate::dialect(name).is_some(),
+            "`{name}` is listed but `dialect()` does not accept it"
+        );
+        assert!(seen.insert(*name), "`{name}` is listed twice");
+    }
+    // The aliases upstream accepts map to the listed spelling, so a suggestion
+    // and a successful parse never name the same target differently.
+    for (alias, listed) in [
+        ("postgresql", "postgres"),
+        ("mssql", "tsql"),
+        ("sqlserver", "tsql"),
+    ] {
+        assert_eq!(
+            crate::dialect(alias),
+            crate::dialect(listed),
+            "`{alias}` should mean `{listed}`"
+        );
+    }
 }

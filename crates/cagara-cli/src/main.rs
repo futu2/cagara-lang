@@ -76,6 +76,20 @@ const ENTRY_POINT: &str = "main";
 /// The definition `--arg` builds: the selected definition applied to literals.
 const ARG_ENTRY: &str = "__cagara_args";
 
+/// Write a line to stderr without panicking when the stream is closed or full.
+///
+/// `eprintln!` panics on a write error, so `cagara q.cagara 2>/dev/full` and
+/// `cagara q.cagara 2>&1 | head -0` both reported an internal compiler error
+/// (exit 101) for a condition the exit status already covers. A diagnostic
+/// nobody can receive is not a bug in the compiler.
+macro_rules! eprint {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+pub(crate) use eprint;
+
 fn main() -> ExitCode {
     match main_inner() {
         Ok(code) => code,
@@ -83,7 +97,7 @@ fn main() -> ExitCode {
         // the exit status.
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("cagara: {e}");
+            eprint!("cagara: {e}");
             ExitCode::FAILURE
         }
     }
@@ -126,7 +140,7 @@ fn main_inner() -> std::io::Result<ExitCode> {
         return match cagara_lsp::run(BUILD) {
             Ok(()) => Ok(ExitCode::SUCCESS),
             Err(e) => {
-                eprintln!("cagara lsp: {e}");
+                eprint!("cagara lsp: {e}");
                 Ok(ExitCode::FAILURE)
             }
         };
@@ -182,6 +196,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
     let mut list = false;
     let mut values: Vec<String> = Vec::new();
     let mut params: Vec<String> = Vec::new();
+    let mut param_names: HashSet<String> = HashSet::new();
 
     while let Some(a) = args.next() {
         match a.to_str() {
@@ -224,6 +239,18 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
             Some("--param") => match args.next() {
                 Some(d) => match d.into_string() {
                     Ok(d) => match parse_param(&d) {
+                        // One value per name. Two edits for the same definition were
+                        // collected in one list and applied to each other's stale
+                        // offsets: the run either panicked (`range end index out of
+                        // range`) or, worse, silently emitted a wrong value —
+                        // `--param n=12345 --param n=2` became `LIMIT 245`. Refusing
+                        // the repeat is the only answer that cannot be a wrong query.
+                        Ok((name, _, _)) if !param_names.insert(name.clone()) => {
+                            return Parsed::Usage(format!(
+                                "`--param {name}` is given more than once; a parameter takes \
+                                 one value"
+                            ))
+                        }
                         Ok(_) => params.push(d),
                         Err(e) => return Parsed::Usage(e),
                     },
@@ -259,7 +286,10 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
         file
     };
     let Some(dialect) = cagara_sql::dialect(&dialect_name) else {
-        return Parsed::Usage(format!("unknown dialect `{dialect_name}`"));
+        return Parsed::Usage(format!(
+            "unknown dialect `{dialect_name}`; the targets are {}",
+            cagara_sql::DIALECT_NAMES.join(", ")
+        ));
     };
     Parsed::Options(Options {
         file,
@@ -301,14 +331,23 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
             Err(e) => return Ok(usage(&e)),
         }
     }
-    if !opts.values.is_empty() || !opts.params.is_empty() || qualified.contains('.') {
-        let body = call_with_literals(&qualified, &opts.values);
-        opts.only = Some(ARG_ENTRY.to_string());
-        opts.label = Some(qualified);
-        let ws = match open_with_wrapper(&opts.file, &body, &params) {
+    // Only `--arg` and a dotted `--only` need the wrapper: they name a *call*
+    // that is not written anywhere. `--param` alone supplies definitions the file
+    // already reads, so appending them is enough and the selected definition stays
+    // the file's own `main`. Making the wrapper unconditional turned a library
+    // with an unused parameter into "unknown name `main`" and made a scalar `main`
+    // pass because the wrapper hid the entry-point check.
+    let needs_wrapper = !opts.values.is_empty() || qualified.contains('.');
+    if !opts.params.is_empty() || needs_wrapper {
+        let body = needs_wrapper.then(|| call_with_literals(&qualified, &opts.values));
+        if needs_wrapper {
+            opts.only = Some(ARG_ENTRY.to_string());
+            opts.label = Some(qualified);
+        }
+        let ws = match open_with_injection(&opts.file, body.as_deref(), &params) {
             Ok(ws) => ws,
             Err(e) => {
-                eprintln!("{STDIN_PATH}: {e}");
+                eprint!("{}: {e}", source_name(&opts.file));
                 return Ok(ExitCode::FAILURE);
             }
         };
@@ -317,7 +356,7 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
     let ws = match open_source(&opts.file) {
         Ok(ws) => ws,
         Err(e) => {
-            eprintln!("{STDIN_PATH}: {e}");
+            eprint!("{}: {e}", source_name(&opts.file));
             return Ok(ExitCode::FAILURE);
         }
     };
@@ -327,9 +366,17 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
 /// Check and report a loaded workspace. Shared by the plain path and the
 /// `--arg` path, so the two cannot drift.
 fn run(ws: &Workspace, opts: &Options) -> std::io::Result<ExitCode> {
+    // Diagnostics are rendered against the path the user typed, not the canonical
+    // one the workspace loaded under. The SQL report already did this; the syntax,
+    // warning and `--types` paths did not, so the same file was named two ways
+    // depending on what was wrong with it (and a symlink was reported as its
+    // target). One `render` here keeps every diagnostic on the same name.
+    let shown = opts.file.display().to_string();
+    let loaded = ws.modules[ws.root].path.display().to_string();
+    let render = |d: &cagara_hir::workspace::Diag| rebase_path(d, &loaded, &shown);
     if !ws.diags.is_empty() {
         for d in &ws.diags {
-            eprintln!("{d}");
+            eprint!("{}", render(d));
         }
         return Ok(ExitCode::FAILURE);
     }
@@ -341,10 +388,10 @@ fn run(ws: &Workspace, opts: &Options) -> std::io::Result<ExitCode> {
     // Warnings first, so a file that has both reads top-down: they do not fail
     // the run, and their position in the output is the only thing that says so.
     for w in tc.warnings() {
-        eprintln!("{}", w.diag);
+        eprint!("{}", render(&w.diag));
     }
     for e in tc.errors().iter().filter(|e| e.module != ws.root) {
-        eprintln!("{}", e.diag);
+        eprint!("{}", render(&e.diag));
         failed = true;
     }
     // A parameter that does not check is the *flag's* problem, not the file's:
@@ -363,7 +410,7 @@ fn run(ws: &Workspace, opts: &Options) -> std::io::Result<ExitCode> {
             continue;
         };
         if let Some(e) = tc.error_for(ws.root, i) {
-            eprintln!("error: `--param {flag}`: {}", e.message);
+            eprint!("error: `--param {flag}`: {}", e.message);
             failed = true;
         }
     }
@@ -389,19 +436,39 @@ pub(crate) fn open_source(path: &Path) -> std::io::Result<Workspace> {
     Ok(Workspace::open_with(path, text))
 }
 
-/// Open `path` with one more definition that applies `selected` to `values`.
+/// The name a source is reported under: the path the user typed, or `<stdin>`.
+fn source_name(path: &Path) -> String {
+    if path == Path::new(STDIN_PATH) {
+        STDIN_PATH.to_string()
+    } else {
+        path.display().to_string()
+    }
+}
+
+/// Open `path` with extra definitions: the `--param` values, and the wrapper
+/// that applies a definition to `--arg` values when there is one.
 ///
 /// Each value is written as the literal it looks like — a number, a `true`/
 /// `false`, otherwise a quoted string — because a definition's parameters are
 /// ordinary values and the checker decides what fits (`date` accepts a string
 /// literal, `string` accepts a string).
-fn open_with_wrapper(path: &Path, body: &str, params: &str) -> std::io::Result<Workspace> {
+fn open_with_injection(
+    path: &Path,
+    body: Option<&str>,
+    params: &str,
+) -> std::io::Result<Workspace> {
     let mut text = String::new();
     if path == Path::new(STDIN_PATH) {
         std::io::stdin().read_to_string(&mut text)?;
     } else {
         text = std::fs::read_to_string(path)?;
     }
+    // A BOM is transport metadata everywhere else in the tool (the workspace strips
+    // it on load, `fmt` formats the body and puts it back), but `declared_span`
+    // parses this text directly. Left in place, a declared parameter was not found
+    // and the flag appended a second definition — "defined more than once" for a
+    // file that declares it once.
+    text = cagara_syntax::strip_bom(&text).to_string();
     // A `--param` naming a definition the *file* declares overrides that
     // definition's value, keeping its type.
     //
@@ -441,7 +508,9 @@ fn open_with_wrapper(path: &Path, body: &str, params: &str) -> std::io::Result<W
     // Parameters first: the wrapper calls a definition, and that definition may
     // read one. Cagara resolves forward references, so the order is for reading.
     text.push_str(&appended);
-    text.push_str(&format!("\n{ARG_ENTRY} = {body}\n"));
+    if let Some(body) = body {
+        text.push_str(&format!("\n{ARG_ENTRY} = {body}\n"));
+    }
     Ok(Workspace::open_with(path, text))
 }
 
@@ -626,11 +695,15 @@ fn report_types(
     //
     // The types are printed either way: they are correct, and a reader fixing the
     // erasure error still wants to see them.
-    let erasure_errors: HashSet<String> = compile_checked(ws, tc)
-        .queries
-        .iter()
-        .filter_map(|q| q.result.as_ref().err().map(|d| format!("{d}")))
-        .collect();
+    let shown = opts.file.display().to_string();
+    let loaded = ws.modules[ws.root].path.display().to_string();
+    let render = |d: &cagara_hir::workspace::Diag| rebase_path(d, &loaded, &shown);
+    // One diagnostic, once, in the order the definitions appear. A `HashSet` of
+    // rendered messages made the order depend on the hasher, so two identical runs
+    // could print the same findings in different orders; it also printed an error
+    // the checker had already reported. The vector keeps first-seen order and the
+    // set answers "was it already said", which are the two questions.
+    let mut seen: HashSet<String> = HashSet::new();
     let mut selected = false;
     for (i, d) in ws.modules[ws.root].module.defs.iter().enumerate() {
         if opts.only.as_deref().is_some_and(|o| o != d.name) {
@@ -639,7 +712,9 @@ fn report_types(
         selected = true;
         match (tc.error_for(ws.root, i), tc.type_of(ws.root, i)) {
             (Some(e), _) => {
-                eprintln!("{e}");
+                let e = render(e);
+                seen.insert(e.clone());
+                eprint!("{e}");
                 failed = true;
             }
             (None, Some(t)) => {
@@ -652,12 +727,17 @@ fn report_types(
             }
         }
     }
-    for e in &erasure_errors {
-        eprintln!("{e}");
+    for e in compile_checked(ws, tc)
+        .queries
+        .iter()
+        .filter_map(|q| q.result.as_ref().err().map(&render))
+        .filter(|e| seen.insert(e.clone()))
+    {
+        eprint!("{e}");
         failed = true;
     }
     if opts.only.is_some() && !selected {
-        eprintln!(
+        eprint!(
             "no definition named `{}`",
             opts.only.as_deref().unwrap_or_default()
         );
@@ -706,7 +786,7 @@ fn report_sql(
     // inspect a scalar helper in such a file.
     if opts.only.is_none() && !opts.list {
         if let Some(ty) = main_that_is_not_a_query(ws, tc) {
-            eprintln!(
+            eprint!(
                 "{shown}: error: `main` must be a query, found `{ty}`; a file without a query \
                  entry point should omit `main` to be a library"
             );
@@ -727,7 +807,7 @@ fn report_sql(
             };
             failed = true;
             if seen.insert(e.clone()) {
-                eprintln!("{e}");
+                eprint!("{e}");
             }
         }
     }
@@ -782,7 +862,7 @@ fn report_sql(
             Err(e) => {
                 failed = true;
                 if seen.insert(e.clone()) {
-                    eprintln!("{e}");
+                    eprint!("{e}");
                 }
             }
         }
@@ -825,15 +905,15 @@ fn report_sql(
                 .map(|t| t.matches("->").count())
                 .unwrap_or(0);
             if arity > 0 {
-                eprintln!(
+                eprint!(
                     "`{name}` is a function of {arity} argument(s), so it is not a query: pass \
                      them with `--arg VALUE` (repeatable)"
                 );
             } else {
-                eprintln!("`{name}` is not a query");
+                eprint!("`{name}` is not a query");
             }
         } else {
-            eprintln!("no query definition named `{o}`");
+            eprint!("no query definition named `{o}`");
         }
         failed = true;
     }
@@ -841,7 +921,7 @@ fn report_sql(
 }
 
 fn usage(msg: &str) -> ExitCode {
-    eprintln!("error: {msg}\n{USAGE}");
+    eprint!("error: {msg}\n{USAGE}");
     ExitCode::from(2)
 }
 
@@ -868,10 +948,31 @@ fn display(s: &OsStr) -> String {
 /// One line to stdout. Errors — a closed reader (`| head`) included —
 /// propagate to `main`, which turns `BrokenPipe` into a clean exit.
 pub(crate) fn out(s: &str) -> std::io::Result<()> {
+    // A closed reader (`cagara check . | head`) ends the output, not the verdict.
+    // Propagating `BrokenPipe` to `main` turned every command into exit 0 — a
+    // formatter or checker piped into `head`/`grep` reported a clean run even
+    // though it had already found a failure. The write is dropped and the command
+    // finishes, so the exit code still answers the question that was asked.
+    if STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
     let mut o = std::io::stdout().lock();
-    o.write_all(s.as_bytes())?;
-    o.write_all(b"\n")
+    let mut write = || -> std::io::Result<()> {
+        o.write_all(s.as_bytes())?;
+        o.write_all(b"\n")
+    };
+    match write() {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+            STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+        other => other,
+    }
 }
+
+/// Set once a write to stdout saw `EPIPE`; later writes are skipped rather than
+/// retried, and the command's own result decides the exit status.
+static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn done(failed: bool) -> ExitCode {
     if failed {

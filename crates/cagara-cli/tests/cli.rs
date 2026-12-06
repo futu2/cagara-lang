@@ -1315,6 +1315,164 @@ fn param_supplies_a_definition_the_file_leaves_open() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 }
 
+/// Two values for one `--param` name are a usage error, not a corrupted query.
+///
+/// The override edits were collected per flag and applied from the end without
+/// coalescing equal spans, so a repeated name either panicked (`range end index
+/// 13 out of range for slice of length 11`) or, worse, wrote the second value into
+/// the first one's span: `--param n=12345 --param n=2` emitted `LIMIT 245`. One
+/// value per name is the only answer that cannot be a wrong query.
+#[test]
+fn a_repeated_param_is_a_usage_error() {
+    let dir = TempDir::new("param-repeat");
+    let path = dir.write(
+        "q.cagara",
+        "n : int = 100\nt : query { a = int } = table \"s\" \"t\"\nmain = t & limit n\n",
+    );
+    let out = run_with(&path, &["--param", "n=1", "--param", "n=2"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("is given more than once"),
+        "{}",
+        stderr(&out)
+    );
+    // The same value twice is still a repeat, and no SQL is printed.
+    let out = run_with(&path, &["--param", "n=1", "--param", "n=1"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stdout(&out).is_empty(), "{}", stdout(&out));
+}
+
+/// A BOM is transport metadata for `--param` too.
+///
+/// `open_with_wrapper` parsed the raw bytes while the workspace strips the BOM,
+/// so a declared parameter was not found and the flag appended a second
+/// definition — "`n` is defined more than once" for a file that declares it once.
+#[test]
+fn param_overrides_a_definition_in_a_bom_file() {
+    let dir = TempDir::new("param-bom");
+    let path = dir.write(
+        "q.cagara",
+        "\u{feff}n : int = 100\nt : query { a = int } = table \"s\" \"t\"\nmain = t & limit n\n",
+    );
+    let out = run_with(&path, &["--param", "n=2"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("LIMIT 2"), "{}", stdout(&out));
+}
+
+/// `--param` supplies definitions; it is not a request to call `main`.
+///
+/// The wrapper was used for any `--param`, so a library with an unused parameter
+/// failed with "unknown name `main`" and a scalar `main` passed because the
+/// wrapper hid the entry-point check.
+#[test]
+fn param_alone_does_not_turn_a_library_into_a_program() {
+    let dir = TempDir::new("param-only");
+    let library = dir.write("lib.cagara", "x : int = 42\n");
+    let out = run_with(&library, &["--param", "n=1"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty(), "{}", stdout(&out));
+
+    let scalar = dir.write("scalar.cagara", "main : int = 42\n");
+    let out = run_with(&scalar, &["--param", "n=1"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("`main` must be a query"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// An unreadable directory fails the walk instead of passing an empty one.
+///
+/// The `ignore` walk's errors were all discarded, so `cagara check dir/` reported
+/// success for a tree it never read — the one answer a pre-commit gate must not
+/// give.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_is_not_a_clean_check() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("check-locked");
+    let locked = dir.0.path().join("locked");
+    std::fs::create_dir_all(&locked).expect("locked dir");
+    std::fs::write(locked.join("bad.cagara"), "main = nope\n").expect("write");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    // Running as root can read it regardless; the assertion would be meaningless.
+    if std::fs::read_dir(&locked).is_ok() {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        return;
+    }
+    let out = cagara([std::ffi::OsString::from("check"), locked.clone().into()]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).to_lowercase().contains("permission denied"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// A closed stdout keeps the exit status the command computed.
+///
+/// `BrokenPipe` was mapped to success in `main`, so `cagara fmt --check . | head`
+/// and `cagara check --json . | grep` exited 0 even when they had found a
+/// failure — a CI pipeline reported a clean tree.
+#[test]
+fn a_broken_pipe_keeps_the_failure_status() {
+    use std::process::Stdio;
+    let dir = TempDir::new("broken-pipe");
+    let path = dir.write("unformatted.cagara", "q   = 1\n");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cagara"))
+        .args(["fmt", "--check"])
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn");
+    // Close the reader while the child may still be writing.
+    drop(child.stdout.take());
+    let status = child.wait().expect("wait");
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "the unformatted file is still a failure"
+    );
+
+    let broken = dir.write("broken.cagara", "main = nope\n");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cagara"))
+        .args([
+            OsStr::new("check"),
+            OsStr::new("--json"),
+            broken.as_os_str(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn");
+    drop(child.stdout.take());
+    let status = child.wait().expect("wait");
+    assert_eq!(status.code(), Some(1), "the diagnostic is still a failure");
+}
+
+/// A failed stderr write is not an internal compiler error.
+///
+/// `eprintln!` panics on a write error, so a full or closed stderr turned an
+/// ordinary diagnostic into exit 101 and a panic message nobody could see.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_stderr_does_not_panic() {
+    use std::process::Stdio;
+    let dir = TempDir::new("dev-full");
+    let path = dir.write("broken.cagara", "main = nope\n");
+    let full = std::fs::File::create("/dev/full").expect("/dev/full");
+    let status = Command::new(env!("CARGO_BIN_EXE_cagara"))
+        .arg(&path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(full))
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(1), "a diagnostic with nowhere to go");
+}
+
 /// The editor and the command line report the same thing, in the same place.
 ///
 /// Both read `compile_diagnostics`, but the two paths differ after it: the CLI

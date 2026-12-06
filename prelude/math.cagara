@@ -6,7 +6,7 @@
 
 -- Math is scalar and non-null.
 
---- Absolute value, overloaded on `int` and `float`.
+--- Absolute value, overloaded on `int`, `float` and `decimal p s`.
 abs : expr ?g ?r int -> expr ?g ?r int = sql "ABS($1)"
 
 abs : expr ?g ?r float -> expr ?g ?r float = sql "ABS($1)"
@@ -15,9 +15,9 @@ abs : expr ?g ?r float -> expr ?g ?r float = sql "ABS($1)"
 --- same units with the sign dropped.
 abs : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "ABS($1)"
 
---- Round to the nearest integer, keeping the `float` type. Engines round ties
---- differently; this leaves that to the target rather than pretending one rule
---- is universal.
+--- Round to the nearest integer, keeping the subject's type (`float` or
+--- `decimal p s`). Engines round ties differently; this leaves that to the
+--- target rather than pretending one rule is universal.
 round : expr ?g ?r float -> expr ?g ?r float = sql "ROUND($1)"
 
 round : expr ?g ?r (decimal ?p ?s) -> expr ?g ?r (decimal ?p ?s) = sql "ROUND($1)"
@@ -114,7 +114,7 @@ radians : expr ?g ?r float -> expr ?g ?r float = sql "RADIANS($1)"
 --- draws write `select { a = random, b = random }`; distinct draws need not be unequal.
 random : expr ?g ?r float = sql "CAGARA_RANDOM()"
 
---- Arithmetic negation, overloaded on `int` and `float`.
+--- Arithmetic negation, overloaded on `int`, `float` and `decimal p s`.
 negate : expr ?g ?r int -> expr ?g ?r int = sql "-$1"
 
 negate : expr ?g ?r float -> expr ?g ?r float = sql "-$1"

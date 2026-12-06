@@ -5,7 +5,7 @@
 //! to stdout (echoing it on failure, so editor filters never lose text). Output
 //! uses LF line endings; a leading UTF-8 BOM is preserved.
 
-use crate::{display, done, out, usage, USAGE};
+use crate::{display, done, eprint, out, usage, USAGE};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -55,11 +55,11 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
                 // A directory with no `.cagara` files under it. Not an error: a tree
                 // that has been cleaned, or one whose sources are elsewhere, is a
                 // normal thing to point at.
-                eprintln!("{}: no `.cagara` files under it", display(&file));
+                eprint!("{}: no `.cagara` files under it", display(&file));
             }
             Ok(found) => expanded.extend(found.into_iter().map(PathBuf::into_os_string)),
             Err(e) => {
-                eprintln!("{}: {e}", display(&file));
+                eprint!("{}: {e}", display(&file));
                 failed_before = true;
             }
         }
@@ -78,7 +78,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
         let src = match read {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("{name}: {e}");
+                eprint!("{name}: {e}");
                 failed = true;
                 continue;
             }
@@ -97,7 +97,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
             Ok(f) => {
                 for e in &f.errors {
                     let (line, col) = cagara_fmt::line_col(body, e.offset);
-                    eprintln!(
+                    eprint!(
                         "{name}:{line}:{col}: error: {} (file not formatted)",
                         e.message
                     );
@@ -105,7 +105,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
                 None
             }
             Err(e) => {
-                eprintln!("{name}: {e}");
+                eprint!("{name}: {e}");
                 None
             }
         };
@@ -129,7 +129,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
             failed = true;
         } else if !stdin {
             if let Err(e) = write_atomic(Path::new(file), formatted.as_bytes()) {
-                eprintln!("{name}: {e}");
+                eprint!("{name}: {e}");
                 failed = true;
             }
         }

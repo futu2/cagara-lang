@@ -81,9 +81,12 @@ fn end_position(lines: &[&str]) -> (u32, u32) {
     match lines.last() {
         None => (0, 0),
         Some(last) if last.ends_with('\n') => (lines.len() as u32, 0),
-        // Characters, not bytes: a range in the middle of a multi-byte
-        // character is not a position any client will accept.
-        Some(last) => ((lines.len() - 1) as u32, last.chars().count() as u32),
+        // UTF-16 code units, not characters or bytes: the protocol counts in
+        // UTF-16, so an astral character at the end of the last line is two
+        // columns. Counting `chars()` put the range one unit short of the end,
+        // and a client that applies the edit in UTF-16 units left the final
+        // character's low surrogate behind — a corrupted file.
+        Some(last) => ((lines.len() - 1) as u32, last.encode_utf16().count() as u32),
     }
 }
 

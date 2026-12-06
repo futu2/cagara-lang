@@ -332,9 +332,6 @@ pub(crate) const CONS: &[(&str, usize)] = &[
     // application, where the literal still is, so its parameter carries a
     // marker instead of a value type; `key_stage` recognises it and records the
     // literal in the stage's constraint or witness.
-    // `valueLabel ?w` — the witness `mapValue` takes, carried as a label so the
-    // operation travels in the type.
-    ("valueLabel", 1),
     // `merge ?r ?s` — right-biased union, the row former `update` produces.
     ("merge", 2),
     // `joinOverlay ?l ?r` — the row a join produces: a name both sides have is

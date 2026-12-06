@@ -37,9 +37,10 @@
 //!   still return `maybe`.
 //!
 //! Row operations keep column names and wrappers in first-order row terms.
-//! `omit` is solved as a row equation; `prefix`, `suffix`, and `mapValue`
-//! reduce `keyMap` / `mapValue` terms when their inputs are known. The same
-//! schema helpers are used by IR validation (see `docs/ROW-TYPES.md`).
+//! `omit` is solved as a row equation; `prefix` and `suffix` reduce `keyMap`
+//! terms, and a join's null-extended side reduces its `mapValue` term, when
+//! their inputs are known. The same schema helpers are used by IR validation
+//! (see `docs/ROW-TYPES.md`).
 //!
 //! The implementation is split by concern; see each module for its part:
 //! `ty`, `reduce`, `unify`, `overload`, `infer`, and `print`.
@@ -99,7 +100,7 @@ pub(crate) use crate::core::ScalarType;
 pub(crate) use crate::db::ModuleInput;
 pub(crate) use crate::ir::{JoinKind, Phase};
 pub(crate) use crate::lower::parse_module;
-pub(crate) use crate::primitive::Prim;
+pub(crate) use crate::primitive::{Contract, Prim};
 pub(crate) use crate::resolve::{module_own, module_scope};
 pub(crate) use crate::rules::{self};
 pub(crate) use crate::workspace::{Binding, Diag, Workspace};

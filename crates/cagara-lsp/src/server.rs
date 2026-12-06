@@ -134,6 +134,25 @@ impl State {
             .get(key)
             .is_some_and(|d| self.ws.set_root_path(&d.path))
     }
+
+    /// Every module an open document names, plus whatever the last `select` made
+    /// the root.
+    ///
+    /// A workspace has one root, but the editor has as many as it has tabs. A
+    /// project-wide question — find references, rename, go to symbol — has to see
+    /// the whole set: a library does not import the files that use it, so from the
+    /// library's own root the users are not reachable at all.
+    fn open_roots(&self) -> Vec<usize> {
+        let mut roots = vec![self.ws.root];
+        for doc in self.docs.values() {
+            if let Some(m) = self.ws.module_for_path(&doc.path) {
+                if !roots.contains(&m) {
+                    roots.push(m);
+                }
+            }
+        }
+        roots
+    }
 }
 
 /// Why a request got no result.
@@ -449,6 +468,12 @@ struct Cancellations {
     /// can be told from one for a request that never will, and so a shutdown
     /// can answer every request the client is still waiting on.
     in_flight: Mutex<HashSet<RequestId>>,
+    /// The recently answered ids. JSON-RPC ids are the client's to reuse, and a
+    /// cancel that arrives *after* its answer (it raced the response) must not be
+    /// remembered as an early cancel and cancel the next request that reuses the
+    /// id. A bounded deque for the same reason as `cancelled`: only the recent
+    /// past is worth knowing.
+    answered: Mutex<std::collections::VecDeque<RequestId>>,
 }
 
 impl Cancellations {
@@ -470,7 +495,23 @@ impl Cancellations {
     }
 
     /// The router: the client asked for `id` to be cancelled.
+    ///
+    /// A cancel that arrives *after* the answer is not about anything: the id was
+    /// answered and removed, and remembering it would cancel the next request
+    /// that reuses the id — JSON-RPC ids are the client's to reuse. A cancel for
+    /// an id that has neither been answered nor queued is the opposite case: it
+    /// raced ahead of its request (the shipped test drives exactly that order),
+    /// so it is remembered and the request is stopped as soon as it arrives.
     fn cancel(&self, id: RequestId) {
+        let in_flight = self.in_flight().contains(&id);
+        let answered = self
+            .answered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&id);
+        if answered && !in_flight {
+            return;
+        }
         let mut cancelled = self.cancelled();
         cancelled.retain(|known| known != &id);
         cancelled.push_back(id);
@@ -488,6 +529,12 @@ impl Cancellations {
     fn answered(&self, id: &RequestId) {
         self.cancelled().retain(|known| known != id);
         self.in_flight().remove(id);
+        let mut answered = self.answered.lock().unwrap_or_else(|e| e.into_inner());
+        answered.retain(|known| known != id);
+        answered.push_back(id.clone());
+        if answered.len() > REMEMBERED_CANCELS {
+            answered.pop_front();
+        }
     }
 
     /// The router, once the analysis thread has ended: the ids it never
@@ -754,29 +801,38 @@ fn doc_key(uri: &Uri) -> String {
 /// about the version — replaces nothing rather than panicking: the next
 /// `didOpen` (or a full-document change) resynchronises, and an editor must not
 /// be able to end the session with a stale offset.
-fn apply_change(text: &str, range: lsp_types::Range, replacement: &str) -> String {
+/// Apply one incremental edit, or `None` when the range cannot name a place in
+/// `text`.
+///
+/// A character past the end of its line is **clamped** to the line's end, as the
+/// protocol requires: some clients send a column past the text for "end of
+/// line", and dropping that edit left the document permanently one edit behind
+/// while the version advanced. A line that does not exist, or a column inside a
+/// UTF-16 surrogate pair, is still refused — there is no place it could mean.
+fn apply_change(text: &str, range: lsp_types::Range, replacement: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
     let offset = |p: lsp_types::Position| -> Option<usize> {
-        let line_start = text
-            .split('\n')
+        let line = *lines.get(p.line as usize)?;
+        let line_start = lines
+            .iter()
             .take(p.line as usize)
             .map(|l| l.len() + 1)
             .sum::<usize>();
-        if p.line as usize > text.split('\n').count() {
-            return None;
-        }
-        let line = text.split('\n').nth(p.line as usize)?;
         let mut units = 0u32;
         for (i, c) in line.char_indices() {
             if units == p.character {
                 return Some(line_start + i);
             }
-            units += c.len_utf16() as u32;
-            if units > p.character {
-                // The position points inside a character.
+            let next = units + c.len_utf16() as u32;
+            if next > p.character {
+                // The column is between the halves of a surrogate pair: no
+                // offset can land there.
                 return None;
             }
+            units = next;
         }
-        (units == p.character).then_some(line_start + line.len())
+        // Past the last character (or exactly at the end): the end of the line.
+        Some(line_start + line.len())
     };
     match (offset(range.start), offset(range.end)) {
         (Some(a), Some(b)) if a <= b && b <= text.len() => {
@@ -784,9 +840,9 @@ fn apply_change(text: &str, range: lsp_types::Range, replacement: &str) -> Strin
             out.push_str(&text[..a]);
             out.push_str(replacement);
             out.push_str(&text[b..]);
-            out
+            Some(out)
         }
-        _ => text.to_string(),
+        _ => None,
     }
 }
 
@@ -840,16 +896,26 @@ fn request(
             // Each reference carries its own path: a use can be in a file that
             // imports the definition, and a `Location` naming the requesting document
             // would open the wrong file at a plausible position.
-            let locs: Option<Vec<Location>> = state.select(&key).then(|| {
-                analysis::references(&state.ws, tp.position, p.context.include_declaration)
-                    .into_iter()
-                    .filter_map(|(path, range)| {
-                        Some(Location {
-                            uri: uri::from_path(&path)?,
-                            range,
-                        })
+            let selected = state.select(&key);
+            // Every open document is a root: from the definition's file, the files
+            // that import it are not reachable, so a single-root search listed the
+            // declaration and none of its uses.
+            let roots = state.open_roots();
+            let locs: Option<Vec<Location>> = selected.then(|| {
+                analysis::references_across(
+                    &state.ws,
+                    &roots,
+                    tp.position,
+                    p.context.include_declaration,
+                )
+                .into_iter()
+                .filter_map(|(path, range)| {
+                    Some(Location {
+                        uri: uri::from_path(&path)?,
+                        range,
                     })
-                    .collect()
+                })
+                .collect()
             });
             json(serde_json::to_value(locs))
         }
@@ -870,8 +936,15 @@ fn request(
         Rename::METHOD => {
             let p: RenameParams = serde_json::from_value(params).map_err(bad_params)?;
             let key = doc_key(&p.text_document_position.text_document.uri);
-            let outcome = if state.select(&key) {
-                analysis::rename(&state.ws, p.text_document_position.position, &p.new_name)
+            let selected = state.select(&key);
+            let roots = state.open_roots();
+            let outcome = if selected {
+                analysis::rename_across(
+                    &state.ws,
+                    &roots,
+                    p.text_document_position.position,
+                    &p.new_name,
+                )
             } else {
                 // A document the server was never told about: nothing to rename, and
                 // an empty edit set says that without pretending to have looked.
@@ -934,7 +1007,11 @@ fn request(
             // runs once over it rather than once per document. The root is whichever
             // was selected last, and every open buffer is in the graph, so the answer
             // covers them all.
-            let found = analysis::workspace_symbols(&state.ws);
+            // Every open document, for the reason `references` and `rename` use the
+            // same set: "go to symbol" is project-wide, and the workspace's one root
+            // is whichever tab was last selected.
+            let roots = state.open_roots();
+            let found = analysis::workspace_symbols_across(&state.ws, &roots);
             let mut syms: Vec<SymbolInformation> = found
                 .into_iter()
                 .filter_map(|(path, range, name, kind)| {
@@ -1124,27 +1201,55 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
         DidChangeTextDocument::METHOD => {
             let p: lsp_types::DidChangeTextDocumentParams = serde_json::from_value(n.params)?;
             let key = doc_key(&p.text_document.uri);
-            let Some(doc) = state.docs.get_mut(&key) else {
+            let Some(doc) = state.docs.get(&key) else {
                 return Ok(());
             };
-            doc.version = Some(p.text_document.version);
             // The client sends each change against the text *it* has already
             // applied, so they are applied in order to the text we have. A
             // change with no range is a whole-document replacement, which is
             // what a client that ignores the incremental capability sends.
+            //
+            // The burst is built beside the document, not in it: if a change
+            // cannot be placed, applying the rest to a document that no longer
+            // matches would corrupt it further, and advancing the version would
+            // claim a text the server does not have. Nothing is committed and the
+            // client is told to reopen — the alternative is a silent desync that
+            // only a restart clears.
+            let mut text = doc.text.clone();
             for change in p.content_changes {
-                doc.text = match change.range {
+                text = match change.range {
                     None => change.text,
-                    Some(range) => apply_change(&doc.text, range, &change.text),
+                    Some(range) => match apply_change(&text, range, &change.text) {
+                        Some(next) => next,
+                        None => {
+                            let _ = sender.send(Message::Notification(Notification::new(
+                                LogMessage::METHOD.to_string(),
+                                serde_json::to_value(LogMessageParams {
+                                    typ: MessageType::WARNING,
+                                    message: "cagara: a textDocument/didChange range did not fit \
+                                              the document, so the whole change was dropped — \
+                                              reopen the file to resynchronise"
+                                        .into(),
+                                })?,
+                            )));
+                            return Ok(());
+                        }
+                    },
                 };
             }
+            let path = doc.path.clone();
+            let doc = state
+                .docs
+                .get_mut(&key)
+                .expect("the document was just read");
+            doc.text = text.clone();
+            doc.version = Some(p.text_document.version);
             // A keystroke usually does not change imports: patch that module
             // in place so salsa's memoized checks survive, and rebuild the
             // whole graph from disk only when they do.
-            let text = doc.text.clone();
             let patched = state
                 .ws
-                .module_for_path(&doc.path)
+                .module_for_path(&path)
                 .is_some_and(|m| state.ws.set_source(m, text));
             if !patched {
                 state.rebuild();
@@ -1250,11 +1355,24 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
             Ok(())
         }
         DidChangeWatchedFiles::METHOD => {
-            let _: lsp_types::DidChangeWatchedFilesParams = serde_json::from_value(n.params)?;
+            let p: lsp_types::DidChangeWatchedFilesParams = serde_json::from_value(n.params)?;
             // Same as a save, and for the same reason: a watcher event is one
-            // file changing, and the roots that read it are the ones to
-            // publish.
-            if !state.ws.reload_from_disk() {
+            // file changing, and the roots that read it are the ones to publish.
+            //
+            // A created file is different: if it is not in the graph, `reload_from_disk`
+            // cannot add it (it only re-reads modules that are already loaded), so a
+            // library created outside the editor left the importer's "cannot import"
+            // error on screen until the import line was touched. One rebuild adds the
+            // module, and the rebuilder reads overlays first, so an unsaved buffer
+            // satisfies the import as well.
+            let adds_a_module = p.changes.iter().any(|change| {
+                let Some(path) = uri::to_path(&change.uri) else {
+                    return false;
+                };
+                let path = path.canonicalize().unwrap_or(path);
+                path.is_file() && state.ws.module_for_path(&path).is_none()
+            });
+            if adds_a_module || !state.ws.reload_from_disk() {
                 state.rebuild();
             }
             Ok(())
@@ -1913,6 +2031,206 @@ mod tests {
         ed.close();
     }
 
+    /// A document opened with a parse error or a missing import publishes that
+    /// diagnostic on the *first* publish.
+    ///
+    /// `Workspace::add_buffer` loads a new module through `add`, which records the
+    /// parse and import diagnostics but does not fold them into `ws.diags` — only
+    /// the constructors and `set_source` do. The editor therefore showed a clean
+    /// file until the first keystroke, while `cagara check` rejected it: the
+    /// green-editor, red-CI failure that a language server exists to prevent.
+    #[test]
+    fn a_broken_document_is_reported_when_it_opens() {
+        let mut ed = Editor::start();
+        ed.open(URI, "main = (\n");
+        let ds = ed.published(URI, SERVER_BUDGET);
+        assert!(
+            ds.iter().any(|d| d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("syntax error"))),
+            "the first publish carries the syntax error: {ds:?}"
+        );
+        ed.close();
+
+        let mut ed = Editor::start();
+        ed.open(URI, "import \"no-such-file.cagara\"\nq = 1\n");
+        let ds = ed.published(URI, SERVER_BUDGET);
+        assert!(
+            ds.iter().any(|d| d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("cannot import"))),
+            "the first publish carries the import failure: {ds:?}"
+        );
+        ed.close();
+    }
+
+    /// Renaming a definition from the library's own tab edits the open file that
+    /// imports it.
+    ///
+    /// The handler used to search only what the cursor's file reaches. A library does
+    /// not import its users, so the answer carried the declaration and no use — a
+    /// rename that looked complete and broke the project. The server now treats every
+    /// open document as a root for the project-wide questions.
+    #[test]
+    fn rename_from_the_defining_tab_edits_its_importers() {
+        let dir = std::env::temp_dir().join("cagara-lsp-rename-tabs");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = dir.join("lib.cagara");
+        let main = dir.join("main.cagara");
+        std::fs::write(&lib, "helper = 1\n").unwrap();
+        let main_src = "import \"lib.cagara\" as lib\nq = lib.helper\n";
+        std::fs::write(&main, main_src).unwrap();
+        let uri = |p: &std::path::Path| format!("file://{}", p.display());
+
+        let mut ed = Editor::start();
+        ed.open(&uri(&main), main_src);
+        let _ = ed.published(&uri(&main), SERVER_BUDGET);
+        // Opening the library makes it a root of its own, which is the tab the user
+        // would start the rename from.
+        ed.open(&uri(&lib), "helper = 1\n");
+        let _ = ed.published(&uri(&lib), SERVER_BUDGET);
+        let edit = ed.ask(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": uri(&lib) },
+                "position": { "line": 0, "character": 0 },
+                "newName": "aid"
+            }),
+        );
+        let changes = edit["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("a workspace edit: {edit}"));
+        assert!(
+            changes.keys().any(|u| u.ends_with("lib.cagara")),
+            "the declaration: {edit}"
+        );
+        assert!(
+            changes.keys().any(|u| u.ends_with("main.cagara")),
+            "the use in the open importer: {edit}"
+        );
+        for edits in changes.values() {
+            for edit in edits.as_array().into_iter().flatten() {
+                assert_eq!(edit["newText"], json!("aid"), "{edit}");
+            }
+        }
+        ed.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `workspace/symbol` covers every open document, not only the selected tab's
+    /// import graph.
+    ///
+    /// The handler comment promised every open buffer; the analysis filtered on
+    /// `modules_reachable_from(ws.root)`, which is the last-selected tab and what it
+    /// imports. With two unrelated files open, the first one's names could not be
+    /// found at all — no error, just a short list.
+    #[test]
+    fn workspace_symbols_cover_every_open_document() {
+        let dir = std::env::temp_dir().join("cagara-lsp-symbol-tabs");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.cagara");
+        let b = dir.join("b.cagara");
+        std::fs::write(&a, "alpha = 1\n").unwrap();
+        std::fs::write(&b, "beta = 2\n").unwrap();
+        let uri = |p: &std::path::Path| format!("file://{}", p.display());
+        let mut ed = Editor::start();
+        ed.open(&uri(&a), "alpha = 1\n");
+        let _ = ed.published(&uri(&a), SERVER_BUDGET);
+        ed.open(&uri(&b), "beta = 2\n");
+        let _ = ed.published(&uri(&b), SERVER_BUDGET);
+        let syms = ed.ask("workspace/symbol", json!({ "query": "" }));
+        let names: Vec<&str> = syms
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["name"].as_str())
+            .collect();
+        assert!(names.contains(&"alpha"), "the first tab: {syms}");
+        assert!(names.contains(&"beta"), "the second tab: {syms}");
+        ed.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Creating the library an open file imports clears the importer's error.
+    ///
+    /// Imports are linked when a module is added, and a failed one was permanent:
+    /// `reload_from_disk` only re-reads modules already loaded, and `set_source`
+    /// changes text rather than links. Opening the library (or creating it and
+    /// letting the watcher say so) was not enough, so the "unknown name" stayed on
+    /// screen for a file that now exists.
+    #[test]
+    fn a_later_library_clears_the_import_error() {
+        let dir = std::env::temp_dir().join("cagara-lsp-relink");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("main.cagara");
+        let lib = dir.join("lib.cagara");
+        let main_src = "import \"lib.cagara\"\nq = helper\n";
+        std::fs::write(&main, main_src).unwrap();
+        let uri = |p: &std::path::Path| format!("file://{}", p.display());
+
+        let mut ed = Editor::start();
+        ed.open(&uri(&main), main_src);
+        let ds = ed.published(&uri(&main), SERVER_BUDGET);
+        assert!(
+            ds.iter().any(|d| d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("cannot import"))),
+            "the missing library is reported first: {ds:?}"
+        );
+
+        // Open the library as an unsaved buffer: no file on disk yet.
+        ed.open(&uri(&lib), "helper = 1\n");
+        let ds = ed.published(&uri(&main), SERVER_BUDGET);
+        assert!(
+            !ds.iter().any(|d| d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("cannot import") || m.contains("unknown name"))),
+            "the import resolves from the open buffer: {ds:?}"
+        );
+        ed.close();
+
+        // And the same from a file created outside the editor, which arrives as a
+        // watcher event rather than as a document.
+        let dir2 = std::env::temp_dir().join("cagara-lsp-relink-watch");
+        let _ = std::fs::remove_dir_all(&dir2);
+        std::fs::create_dir_all(&dir2).unwrap();
+        let main2 = dir2.join("main.cagara");
+        let lib2 = dir2.join("lib.cagara");
+        std::fs::write(&main2, main_src).unwrap();
+        let mut ed = Editor::start();
+        ed.open(&uri(&main2), main_src);
+        let ds = ed.published(&uri(&main2), SERVER_BUDGET);
+        assert!(
+            ds.iter().any(|d| d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("cannot import"))),
+            "the missing library is reported first: {ds:?}"
+        );
+        std::fs::write(&lib2, "helper = 1\n").unwrap();
+        ed.client
+            .sender
+            .send(notify(
+                "workspace/didChangeWatchedFiles",
+                json!({ "changes": [ {
+                    "uri": uri(&lib2), "type": 1
+                } ] }),
+            ))
+            .unwrap();
+        let ds = ed.published(&uri(&main2), SERVER_BUDGET);
+        assert!(
+            !ds.iter().any(|d| d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("cannot import") || m.contains("unknown name"))),
+            "the created file resolves the import: {ds:?}"
+        );
+        ed.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir2).unwrap();
+    }
+
     /// A target-specific refusal is *not* published, because the editor has no target.
     ///
     /// `fullJoin` is refused on MySQL and fine on ANSI. Publishing it would put a
@@ -2378,7 +2696,7 @@ mod tests {
         for change in params.content_changes {
             text = match change.range {
                 None => change.text,
-                Some(range) => apply_change(&text, range, &change.text),
+                Some(range) => apply_change(&text, range, &change.text).expect("a valid range"),
             };
         }
         assert_eq!(text, "alphabet = 42\nzeta = 2\n", "every edit, in order");
@@ -2515,6 +2833,36 @@ mod tests {
             diagnostics, fresh_diagnostics,
             "and the same diagnostics: the burst was checked as the final text"
         );
+    }
+
+    /// A cancel that arrives after the answer does not cancel the *next* request.
+    ///
+    /// JSON-RPC ids are the client's to reuse. A cancel read after its request was
+    /// answered used to be remembered as if it were early, so the next request
+    /// that reused the id came back `RequestCanceled` — a hover that silently never
+    /// arrives. An early cancel (read before its request) must still work; the
+    /// protocol test below covers that direction.
+    #[test]
+    fn a_late_cancel_does_not_cancel_a_reused_id() {
+        let c = Cancellations::default();
+        let id = RequestId::from(7);
+        // A late cancel: the request was queued, answered, then the cancel read.
+        c.queued(&id);
+        c.answered(&id);
+        c.cancel(id.clone());
+        assert!(
+            !c.is_cancelled(&id),
+            "the late cancel names an answered request"
+        );
+        // Reusing the id is a new request, and it is not cancelled.
+        c.queued(&id);
+        assert!(!c.is_cancelled(&id), "the reused id is a different request");
+        c.answered(&id);
+        // An early cancel still cancels the request that follows it.
+        let next = RequestId::from(8);
+        c.cancel(next.clone());
+        c.queued(&next);
+        assert!(c.is_cancelled(&next), "an early cancel is remembered");
     }
 
     /// A request the client cancels is answered `RequestCancelled`, not with a
@@ -3271,18 +3619,18 @@ mod incremental_tests {
     fn a_range_edit_replaces_what_it_covers() {
         let text = "q = users & where (.age > 18)\n";
         // `users` -> `people`.
-        let out = apply_change(text, range(0, 4, 0, 9), "people");
+        let out = apply_change(text, range(0, 4, 0, 9), "people").expect("a valid range");
         assert_eq!(out, "q = people & where (.age > 18)\n");
         // An insertion (empty range) at the end of a line: after `)`.
-        let out = apply_change(text, range(0, 29, 0, 29), " & limit 1");
+        let out = apply_change(text, range(0, 29, 0, 29), " & limit 1").expect("a valid range");
         assert_eq!(out, "q = users & where (.age > 18) & limit 1\n");
         // A deletion.
-        let out = apply_change(text, range(0, 3, 0, 9), "");
+        let out = apply_change(text, range(0, 3, 0, 9), "").expect("a valid range");
         assert_eq!(out, "q = & where (.age > 18)\n");
         // Across lines: everything from the end of the first line to the end
         // of the second is one range, and replacing it joins the text.
         let text = "a = 1\nb = 2\n";
-        let out = apply_change(text, range(0, 5, 1, 5), " & 1");
+        let out = apply_change(text, range(0, 5, 1, 5), " & 1").expect("a valid range");
         assert_eq!(out, "a = 1 & 1\n");
     }
 
@@ -3292,20 +3640,28 @@ mod incremental_tests {
     fn columns_count_utf16_units() {
         let text = "s = \"🎉\" & upper \"x\"\n";
         // `upper` starts at column 11 (the emoji counts as two).
-        let out = apply_change(text, range(0, 11, 0, 16), "lower");
+        let out = apply_change(text, range(0, 11, 0, 16), "lower").expect("a valid range");
         assert_eq!(out, "s = \"🎉\" & lower \"x\"\n");
     }
 
-    /// A position that does not fit the text leaves it alone rather than
-    /// panicking or slicing inside a character: a client and server that
-    /// disagree about the version must not end the session.
+    /// A character past the end of a line is clamped to the end, as the protocol
+    /// says; a line that does not exist or a column inside a surrogate pair is
+    /// refused rather than guessed.
+    ///
+    /// Clamping matters for the common "insert at end of line" edit from a client
+    /// that counts one column too far: dropping it left the server one edit behind
+    /// while the version advanced, which is a desync nobody sees until the file is
+    /// saved.
     #[test]
-    fn a_stale_range_changes_nothing() {
+    fn a_position_past_a_line_is_clamped_but_a_missing_line_is_not_guessed() {
         let text = "q = 1\n";
-        assert_eq!(apply_change(text, range(9, 0, 9, 3), "x"), text);
-        assert_eq!(apply_change(text, range(0, 10, 0, 12), "x"), text);
-        // Inside the emoji: column 5 is the low half of the surrogate pair.
+        // Past the end of line 0: the end of the line is the place meant.
+        let out = apply_change(text, range(0, 10, 0, 12), "x").expect("clamped");
+        assert_eq!(out, "q = 1x\n");
+        // A line the document does not have has no place to clamp to.
+        assert_eq!(apply_change(text, range(9, 0, 9, 3), "x"), None);
+        // Inside the emoji: column 6 is the low half of the surrogate pair.
         let text = "s = \"🎉\"\n";
-        assert_eq!(apply_change(text, range(0, 6, 0, 7), "x"), text);
+        assert_eq!(apply_change(text, range(0, 6, 0, 7), "x"), None);
     }
 }

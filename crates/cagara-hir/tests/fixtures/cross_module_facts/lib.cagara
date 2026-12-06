@@ -50,8 +50,8 @@ edw_corporate_deposit_assets =
   deposit_assets_of
     (
       deposit.edw_corporate_current_deposit_balances
-        &! deposit.edw_corporate_margin_deposit_balances
-        &! deposit.edw_corporate_time_deposit_balances
+        & unionAll deposit.edw_corporate_margin_deposit_balances
+        & unionAll deposit.edw_corporate_time_deposit_balances
     )
 
 --- `wealth_assets_of balances`: the wealth holdings summed per customer —
@@ -208,4 +208,3 @@ edw_corporate_asset_snapshot =
     edw_corporate_card_assets
     edw_corporate_middle_business_assets
     edw_corporate_loan_assets
-

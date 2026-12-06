@@ -77,7 +77,6 @@ pub(crate) enum QueryNodeKind {
     Prefix,
     Suffix,
     Omit,
-    MapValue,
     /// `rename "to" "from"`. It has no IR node of its own: it desugars to an
     /// `Update` of one field and an `Omit` of the old name, which is exactly what
     /// the two stages mean and what the SQL already knows how to emit.
@@ -121,8 +120,6 @@ pub(crate) enum Payload {
     Affix { affix: String, prefix: bool },
     /// `omit "k"`.
     Key(String),
-    /// `mapValue "w"`.
-    Wrapper(String),
     /// `limit n` / `offset n`.
     Count(i64),
     /// A join's `on`, and `markExists`'s predicate: the same shape, over the
@@ -214,11 +211,11 @@ impl Builder {
         }))
     }
 
-    /// A **row rewrite**: `prefix`, `suffix`, `omit`, `mapValue`.
+    /// A **row rewrite**: `prefix`, `suffix`, `omit`.
     ///
     /// The output row is the operation's own rule applied to the input row, so
     /// it is computed here, once. A rewrite that cannot apply — no such
-    /// column, an unknown wrapper — is refused with the program's wording.
+    /// column — is refused with the program's wording.
     pub(crate) fn rewrite(
         &mut self,
         site: NodeRef,
@@ -248,48 +245,6 @@ impl Builder {
                 }
                 let row = input_row.omit(&key);
                 (QueryNodeKind::Omit, Payload::Key(key), row)
-            }
-            Rewrite::MapValue(wrapper) => {
-                // The wrapper's name is decoded by the checker's one table
-                // (`check::reduce::value_map_of`), which the type-level reducer
-                // reads too. A second match here is what let `mapValue "id"`
-                // type-check as a stage and then fail at lowering.
-                let Some(map) = crate::check::value_map_of(&wrapper) else {
-                    // The checker's `MapValue` constraint reports an unknown
-                    // wrapper at the use site, through this same table. Reaching
-                    // here means the two readings disagreed, which is a
-                    // compiler fault rather than the program's.
-                    return Err(
-                        Error::unsupported(format!("unknown value wrapper `{wrapper}`")).at(origin),
-                    );
-                };
-                let row = match map {
-                    crate::check::ValueMap::Id => input_row.clone(),
-                    crate::check::ValueMap::AsNullable => input_row.map_value_nullable(),
-                    crate::check::ValueMap::AsList => {
-                        let fields = input_row
-                            .columns()
-                            .iter()
-                            .map(|(name, ty)| {
-                                let col = CheckedExpr::column(
-                                    cagara_syntax::ast::Side::Single,
-                                    name,
-                                    ty.clone(),
-                                    origin,
-                                );
-                                let singleton = CheckedExpr::template(
-                                    "CAGARA_LIST($1)",
-                                    vec![col],
-                                    ScalarType::List(Box::new(ty.clone())),
-                                    origin,
-                                )?;
-                                Ok((name.clone(), singleton))
-                            })
-                            .collect::<Result<_, Error>>()?;
-                        return self.project(site, origin, input, Projection::Select, fields);
-                    }
-                };
-                (QueryNodeKind::MapValue, Payload::Wrapper(wrapper), row)
             }
         };
         Ok(self.push(RelNode {
@@ -667,7 +622,6 @@ impl Builder {
 pub(crate) enum Rewrite {
     Rename { affix: String, prefix: bool },
     Omit(String),
-    MapValue(String),
 }
 
 /// Which row-preserving stage a [`Builder::keep_row`] builds.
@@ -789,10 +743,6 @@ impl CompiledQuery {
                 }
             }
             (Payload::Key(key), _) => crate::ir::Rel::Omit(child(0)?, key.clone()),
-            // Only identity and nullable widening reach here; list wrapping is a projection.
-            (Payload::Wrapper(_), _) => {
-                return self.erase_at(node.inputs[0]);
-            }
             (Payload::Count(n), QueryNodeKind::Limit) => crate::ir::Rel::Limit(child(0)?, *n),
             (Payload::Count(n), QueryNodeKind::Offset) => crate::ir::Rel::Offset(child(0)?, *n),
             (Payload::None, QueryNodeKind::Distinct) => crate::ir::Rel::Distinct(child(0)?),

@@ -54,9 +54,7 @@ pub const PRELUDE_SRC: &str = concat!(
     "\n",
     include_str!("../../../prelude/cast.cagara"),
     "\n",
-    include_str!("../../../prelude/date.cagara"),
-    "\n",
-    include_str!("../../../prelude/shorthand.cagara")
+    include_str!("../../../prelude/date.cagara")
 );
 
 /// Strip a leading UTF-8 byte-order mark.

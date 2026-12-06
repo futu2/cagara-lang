@@ -840,10 +840,7 @@ impl<'a> Normalizer<'a, 'a> {
                 self.builder
                     .rewrite(site, origin, updated, Rewrite::Omit(from))
             }
-            QueryNodeKind::Prefix
-            | QueryNodeKind::Suffix
-            | QueryNodeKind::Omit
-            | QueryNodeKind::MapValue => {
+            QueryNodeKind::Prefix | QueryNodeKind::Suffix | QueryNodeKind::Omit => {
                 let Some(Value::Label(label)) = arguments.first() else {
                     return Err(Control::unsupported(
                         origin,
@@ -860,7 +857,7 @@ impl<'a> Normalizer<'a, 'a> {
                         prefix: false,
                     },
                     QueryNodeKind::Omit => Rewrite::Omit(label.text.clone()),
-                    _ => Rewrite::MapValue(label.text.clone()),
+                    _ => unreachable!("the match above admits only the three rewrites"),
                 };
                 self.builder.rewrite(site, origin, input, rewrite)
             }
@@ -971,7 +968,8 @@ impl<'a> Normalizer<'a, 'a> {
     ///
     /// The list is written as an intrinsic rather than as a SQL literal here,
     /// because its spelling is the target's business: `ARRAY[1, 2]` on
-    /// PostgreSQL and DuckDB, and a refusal on a dialect that has no array
+    /// ANSI, PostgreSQL, DuckDB, Materialize and RisingWave, and a refusal on a
+    /// dialect that has no array
     /// type. `list` is a *value* type, so the element type comes from the
     /// checker and this node only orders the parts.
     fn list_expr(&self, items: &[Value<'a>], origin: Origin) -> Result<CheckedExpr, Control> {
@@ -1211,7 +1209,7 @@ impl<'a> Normalizer<'a, 'a> {
                 .input
                 .type_check()
                 .row_stages(site.module, site.def)
-                .find(|stage| stage.node == node && Self::kind_of_stage(stage.kind) == kind)
+                .find(|stage| stage.node == node && kind_of_stage(stage.kind) == kind)
             {
                 let tc = self.input.type_check();
                 // The span was recorded while checking the definition that
@@ -1247,7 +1245,7 @@ impl<'a> Normalizer<'a, 'a> {
                 .input
                 .type_check()
                 .row_stages(site.module, site.def)
-                .find(|stage| stage.site == site.id && Self::kind_of_stage(stage.kind) == kind);
+                .find(|stage| stage.site == site.id && kind_of_stage(stage.kind) == kind);
             if let Some(stage) = found {
                 let tc = self.input.type_check();
                 let shift = tc.def_shift(stage.node.definition_module, stage.node.definition);
@@ -1280,31 +1278,6 @@ impl<'a> Normalizer<'a, 'a> {
                 })
             })
             .copied()
-    }
-
-    /// The stage kind a recorded stage denotes.
-    ///
-    /// The checker's vocabulary (`RowStage`) and the arena's (`QueryNodeKind`)
-    /// name the same operations; `prefix`/`suffix` are one operation on each
-    /// side, spelled separately because their payloads differ.
-    fn kind_of_stage(stage: crate::check::RowStage) -> QueryNodeKind {
-        use crate::check::RowStage;
-        match stage {
-            RowStage::Where => QueryNodeKind::Where,
-            RowStage::Unnest => QueryNodeKind::Unnest,
-            RowStage::Select => QueryNodeKind::Select,
-            RowStage::Update => QueryNodeKind::Update,
-            RowStage::Omit => QueryNodeKind::Omit,
-            RowStage::Prefix => QueryNodeKind::Prefix,
-            RowStage::Suffix => QueryNodeKind::Suffix,
-            RowStage::MapValue => QueryNodeKind::MapValue,
-            RowStage::Rename => QueryNodeKind::Rename,
-            RowStage::Agg => QueryNodeKind::Agg,
-            RowStage::Order => QueryNodeKind::Order,
-            RowStage::Limit => QueryNodeKind::Limit,
-            RowStage::Offset => QueryNodeKind::Offset,
-            RowStage::Distinct => QueryNodeKind::Distinct,
-        }
     }
 
     // ── facts ───────────────────────────────────────────────────────────────
@@ -1667,14 +1640,14 @@ fn lit_of(lit: &Lit) -> crate::ir::Lit {
     }
 }
 
-/// The stage a primitive is, when it is a pipeline stage.
+/// The stage kind a recorded stage denotes.
 ///
-/// The mapping from a primitive to a stage is the checker's own
-/// (`RowStage::of_prim`), so an operation cannot be a stage for the checker and
-/// something else here.
-pub(crate) fn stage_spec(prim: crate::primitive::Prim) -> Option<StageSpec> {
+/// The checker's vocabulary (`RowStage`) and the arena's (`QueryNodeKind`)
+/// name the same operations; `prefix`/`suffix` are one operation on each
+/// side, spelled separately because their payloads differ.
+pub(crate) fn kind_of_stage(stage: crate::check::RowStage) -> QueryNodeKind {
     use crate::check::RowStage;
-    let kind = match RowStage::of_prim(prim)? {
+    match stage {
         RowStage::Where => QueryNodeKind::Where,
         RowStage::Unnest => QueryNodeKind::Unnest,
         RowStage::Select => QueryNodeKind::Select,
@@ -1682,16 +1655,23 @@ pub(crate) fn stage_spec(prim: crate::primitive::Prim) -> Option<StageSpec> {
         RowStage::Omit => QueryNodeKind::Omit,
         RowStage::Prefix => QueryNodeKind::Prefix,
         RowStage::Suffix => QueryNodeKind::Suffix,
-        RowStage::MapValue => QueryNodeKind::MapValue,
         RowStage::Rename => QueryNodeKind::Rename,
         RowStage::Agg => QueryNodeKind::Agg,
         RowStage::Order => QueryNodeKind::Order,
         RowStage::Limit => QueryNodeKind::Limit,
         RowStage::Offset => QueryNodeKind::Offset,
         RowStage::Distinct => QueryNodeKind::Distinct,
-    };
+    }
+}
+
+/// The stage a primitive is, when it is a pipeline stage.
+///
+/// The mapping from a primitive to a stage is the checker's own
+/// (`Prim::stage`), so an operation cannot be a stage for the checker and
+/// something else here.
+pub(crate) fn stage_spec(prim: crate::primitive::Prim) -> Option<StageSpec> {
     Some(StageSpec {
-        kind,
+        kind: kind_of_stage(prim.stage()?),
         arity: prim.arity(),
     })
 }

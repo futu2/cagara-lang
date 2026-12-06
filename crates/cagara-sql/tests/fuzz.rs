@@ -643,31 +643,6 @@ fn every_pair_of_stages_is_lowered() {
     });
 }
 
-/// The pipeline shorthands (`&?`, `&=`, `&*`, `&.`, `&-`) go through the same
-/// primitives as the long forms, and must lower to the same SQL.
-#[test]
-fn pipeline_shorthands_match_their_long_forms() {
-    let shorthands: &[(&str, &str)] = &[
-        ("q = users &? .age > 1\n", "q = users & where (.age > 1)\n"),
-        (
-            "q = users &= { x = .id }\n",
-            "q = users & select { x = .id }\n",
-        ),
-        (
-            "q = users &* { n = count }\n",
-            "q = users & agg { n = count }\n",
-        ),
-        ("q = users &. [asc .id]\n", "q = users & order [asc .id]\n"),
-        ("q = users &- 5\n", "q = users & limit 5\n"),
-    ];
-    for (short, long) in shorthands {
-        check_pipeline(short, 0);
-        let a = compile_one(short).unwrap_or_else(|| panic!("`{short}` did not compile"));
-        let b = compile_one(long).unwrap_or_else(|| panic!("`{long}` did not compile"));
-        assert_eq!(a, b, "{short:?} and {long:?} differ");
-    }
-}
-
 /// The generator must actually produce programs that reach SQL lowering; a
 /// fuzzer that only ever produces type errors tests nothing. This pins a floor
 /// on how many generated programs compile, so the generator cannot rot into

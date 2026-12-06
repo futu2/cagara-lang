@@ -3,7 +3,7 @@
 //! AST, so a lambda parameter shadows a top-level name of the same spelling.
 //! LSP positions count UTF-16 code units; the workspace uses byte offsets.
 
-use cagara_hir::check::{check_reachable, TypeCheck, PROBE_FIELD};
+use cagara_hir::check::{check, check_reachable, TypeCheck, PROBE_FIELD};
 use cagara_hir::compile_diagnostics;
 use cagara_hir::workspace::{Binding, Diag, DiagKind, Severity, Workspace};
 use cagara_syntax::ast::{Expr, ExprKind, Side, Span};
@@ -1308,6 +1308,23 @@ pub fn references(
     pos: Position,
     include_declaration: bool,
 ) -> Vec<(PathBuf, Range)> {
+    references_across(ws, &[ws.root], pos, include_declaration)
+}
+
+/// Every reference in any module reachable from any of `roots`.
+///
+/// The extra roots are the documents an editor has open. `references` above
+/// searches what the cursor's own file imports; a definition in a library does not
+/// import the files that use it, so from the definition's file that search cannot
+/// see a single use. The server passes every open document, which is the only set
+/// it knows about, and the union is what makes "find all references" answer for the
+/// project rather than for the tab.
+pub fn references_across(
+    ws: &Workspace,
+    roots: &[usize],
+    pos: Position,
+    include_declaration: bool,
+) -> Vec<(PathBuf, Range)> {
     let text = &ws.modules[ws.root].text;
     let p = Positions::new(text);
     let root_occs = occurrences(ws, ws.root);
@@ -1325,7 +1342,7 @@ pub fn references(
     // only place it can appear.
     let cross_file = matches!(target, Target::Global(_));
     let mut out = Vec::new();
-    for (m, reachable) in ws.modules_reachable_from(ws.root).into_iter().enumerate() {
+    for (m, reachable) in reachable_union(ws, roots).into_iter().enumerate() {
         if !reachable || (!cross_file && m != ws.root) {
             continue;
         }
@@ -1339,6 +1356,24 @@ pub fn references(
         }
     }
     out
+}
+
+/// The modules reachable from any one of `roots`, each once.
+///
+/// A union rather than a single traversal: every open document is a root, and a
+/// library is reachable from the documents that import it but not the other way
+/// round.
+fn reachable_union(ws: &Workspace, roots: &[usize]) -> Vec<bool> {
+    let mut seen = vec![false; ws.modules.len()];
+    for &r in roots {
+        if r >= ws.modules.len() {
+            continue;
+        }
+        for (i, ok) in ws.modules_reachable_from(r).into_iter().enumerate() {
+            seen[i] |= ok;
+        }
+    }
+    seen
 }
 
 /// What `textDocument/rename` would change, or why it will not.
@@ -1408,6 +1443,16 @@ fn check_renamable(target: &Target) -> Result<(), String> {
 /// the identity of a lambda parameter is a byte offset, and an offset is only
 /// meaningful in one text.
 pub fn rename(ws: &Workspace, pos: Position, new_name: &str) -> Rename {
+    rename_across(ws, &[ws.root], pos, new_name)
+}
+
+/// [`rename`] over every module reachable from any of `roots`.
+///
+/// The same reason as [`references_across`], and the same fix: renaming a
+/// definition from its own file used to rewrite the declaration and miss every
+/// importer, because the definition's file does not import its users. The edit set
+/// looked complete and stopped the project from resolving.
+pub fn rename_across(ws: &Workspace, roots: &[usize], pos: Position, new_name: &str) -> Rename {
     if let Err(why) = valid_new_name(new_name) {
         return Rename::Refused(why);
     }
@@ -1437,7 +1482,7 @@ pub fn rename(ws: &Workspace, pos: Position, new_name: &str) -> Rename {
     }
     let cross_file = matches!(target, Target::Global(_));
     let mut out: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
-    for (m, reachable) in ws.modules_reachable_from(ws.root).into_iter().enumerate() {
+    for (m, reachable) in reachable_union(ws, roots).into_iter().enumerate() {
         if !reachable || (!cross_file && m != ws.root) {
             continue;
         }
@@ -1630,9 +1675,25 @@ pub fn symbols(ws: &Workspace) -> Vec<DocumentSymbol> {
 /// user does not have, and a search for `sum` should not send them to `<prelude>:504`.
 /// The path is what says so, which is the same test `definition` uses.
 pub fn workspace_symbols(ws: &Workspace) -> Vec<(PathBuf, Range, String, SymbolKind)> {
-    let tc = check_reachable(ws);
+    workspace_symbols_across(ws, &[ws.root])
+}
+
+/// [`workspace_symbols`] over every module reachable from any of `roots`.
+///
+/// "Go to symbol" is a project-wide question, and the workspace has one root while
+/// the editor has one per tab. Searching the root's imports answered only the tab
+/// that was last selected: with `a.cagara` and an unrelated `b.cagara` open,
+/// `alpha` in `a` could not be found at all. `check` rather than
+/// `check_reachable` because the union of the roots is the set being asked about,
+/// and it is the set the server passes.
+pub fn workspace_symbols_across(
+    ws: &Workspace,
+    roots: &[usize],
+) -> Vec<(PathBuf, Range, String, SymbolKind)> {
+    let tc = check(ws);
+    let reachable = reachable_union(ws, roots);
     let mut out = Vec::new();
-    for (m, reachable) in ws.modules_reachable_from(ws.root).into_iter().enumerate() {
+    for (m, reachable) in reachable.into_iter().enumerate() {
         if !reachable {
             continue;
         }
@@ -2353,7 +2414,7 @@ mod tests {
         let h = one_line(hover(&ws, at("sum .age", 1)).unwrap());
         let (here, general) = h.split_once("defined as").unwrap();
         assert!(
-            here.contains("sum : expr col { age = int, id = int, name = string } int -> "),
+            here.contains("sum : expr col { id = int, name = string, age = int } int -> "),
             "{h}"
         );
         // Every signature of the set is listed: the numeric pair, the nullable
@@ -2839,6 +2900,70 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A rename asked for in the *defining* file reaches the open files that import
+    /// it.
+    ///
+    /// A library does not import its users, so searching only what the cursor's file
+    /// reaches listed the declaration and missed every use: the edit set looked
+    /// complete and left the project calling the old name. The server passes every
+    /// open document as a root; this is that set, built the way `didOpen` builds it.
+    #[test]
+    fn rename_from_the_defining_file_reaches_its_importers() {
+        let dir =
+            std::env::temp_dir().join(format!("cagara-lsp-rename-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib_path = dir.join("lib.cagara");
+        std::fs::write(
+            &lib_path,
+            "helper = 1
+other = 2
+",
+        )
+        .unwrap();
+        // The library is opened first, so its own root is the selected one.
+        let mut ws = Workspace::open(&lib_path);
+        let main_path = dir.join("main.cagara");
+        let main_src = "import \"lib.cagara\" as lib\nq = lib.helper\n";
+        assert!(ws.add_buffer(&main_path, main_src.to_string()));
+        let main = ws.module_for_path(&main_path).expect("the opened importer");
+        let roots = vec![ws.root, main];
+
+        // The declaration is at line 0, column 0, in the library's own text.
+        let pos = Position::new(0, 0);
+        let refs = references_across(&ws, &roots, pos, true);
+        let files: Vec<String> = refs
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            files.contains(&"lib.cagara".to_string()) && files.contains(&"main.cagara".to_string()),
+            "both the definition and its use: {files:?}"
+        );
+        // Without the importer as a root the search cannot see the use; that is the
+        // bug the extra roots exist for.
+        let local_only = references(&ws, pos, true);
+        assert!(
+            local_only.iter().all(|(p, _)| p.ends_with("lib.cagara")),
+            "the old single-root search is the short list: {local_only:?}"
+        );
+
+        let Rename::Edits(edits) = rename_across(&ws, &roots, pos, "aid") else {
+            panic!("renaming a library definition is allowed");
+        };
+        let mut names: Vec<String> = edits
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["lib.cagara".to_string(), "main.cagara".to_string()],
+            "both files are edited: {edits:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `Target::Local` is the byte offset where the parameter is bound, and an
     /// offset is only meaningful inside one text. Two files can bind a parameter at
     /// the same byte — this test builds them so they do — and without a guard the
@@ -3220,7 +3345,7 @@ mod tests {
         assert_eq!(fields(src, at(".age >= 18", 3)), ["id", "age"]);
         // The value half completes from the same row, in the order the arms
         // first named its columns.
-        assert_eq!(fields(src, at("18 => .id", 8)), ["age", "id"]);
+        assert_eq!(fields(src, at("18 => .id", 8)), ["id", "age"]);
     }
 
     #[test]
@@ -3308,7 +3433,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 labels,
-                ["lit_label", "lit_id", "lit_next_age", "lit_id2"],
+                ["lit_id", "lit_label", "lit_next_age", "lit_id2"],
                 "stages {stages:?}"
             );
         }

@@ -90,62 +90,9 @@ impl NodeRef {
     }
 }
 
-/// The query stage a definition *is*, when its body is a `primitive`.
-///
-/// The kind travels in the definition's `Scheme`, so a use site can name the
-/// operation it applied without reading it back out of a composed result type.
-/// A helper is not a stage: its scheme carries `None`, and the stages it
-/// applies are the nodes recorded in its own body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowStage {
-    Where,
-    /// `unnest xs`: expands the rows, and adds the element column.
-    Unnest,
-    Select,
-    Update,
-    Omit,
-    Prefix,
-    Suffix,
-    MapValue,
-    /// `rename "to" "from"`: one column renamed, the rest untouched.
-    Rename,
-    Agg,
-    Order,
-    Limit,
-    Offset,
-    Distinct,
-}
+pub use crate::primitive::RowStage;
 
 impl RowStage {
-    /// The stage a primitive denotes, if it is a query stage.
-    ///
-    /// The relational primitives that are *not* stages — `table` (no input row
-    /// at all), the joins and set operations (their remaining type is not
-    /// `query input -> query output`), and the expression-level
-    /// primitives — are deliberately absent: a stage node is only meaningful
-    /// for an operation that reads one row and produces one.
-    pub(crate) fn of_prim(p: Prim) -> Option<RowStage> {
-        use Prim::*;
-        Some(match p {
-            Where => RowStage::Where,
-            Unnest => RowStage::Unnest,
-            Select => RowStage::Select,
-            Update => RowStage::Update,
-            Omit => RowStage::Omit,
-            Prefix => RowStage::Prefix,
-            Rename => RowStage::Rename,
-            Suffix => RowStage::Suffix,
-            MapValue => RowStage::MapValue,
-            AggStage => RowStage::Agg,
-            Order => RowStage::Order,
-            Limit => RowStage::Limit,
-            Offset => RowStage::Offset,
-            Distinct => RowStage::Distinct,
-            Table | In | Lift | Join(_) | Set | MarkExists | Group | Grouping | SortKey
-            | NullsFirst | ArrayAggBy | Filtered | DistinctAgg | Over => return None,
-        })
-    }
-
     /// Does this stage's output row follow from its input row and its witness
     /// alone?
     ///
@@ -157,11 +104,7 @@ impl RowStage {
     fn recomputes(self) -> bool {
         matches!(
             self,
-            RowStage::Prefix
-                | RowStage::Suffix
-                | RowStage::Omit
-                | RowStage::MapValue
-                | RowStage::Rename
+            RowStage::Prefix | RowStage::Suffix | RowStage::Omit | RowStage::Rename
         )
     }
 }
@@ -201,8 +144,8 @@ pub struct RowStageView {
     /// The stable identity of the application; see `PendingRowStage::node`.
     pub node: NodeRef,
     pub span: Span,
-    /// The closed witness supplied to the stage (`prefix`/`suffix` affix,
-    /// `omit` column, or `mapValue` wrapper). Open witnesses remain `None`.
+    /// The closed witness supplied to the stage (`prefix`/`suffix` affix, or
+    /// the `omit` column). Open witnesses remain `None`.
     pub label: Option<String>,
     pub input: Option<Vec<(String, ScalarType)>>,
     pub output: Option<Vec<(String, ScalarType)>>,
@@ -450,7 +393,6 @@ fn row_stage_agrees(kind: RowStage, label: &Ty, input: &Ty, output: &Ty) -> bool
         RowStage::Prefix => reduce_mapkey(&KeyMap::Prefix(name.clone()).to_ty(), input),
         RowStage::Suffix => reduce_mapkey(&KeyMap::Suffix(name.clone()).to_ty(), input),
         RowStage::Omit => reduce_removekey(label, input),
-        RowStage::MapValue => reduce_mapvalues(label, input),
         _ => return true,
     };
     match expected {

@@ -103,7 +103,6 @@ fn stage_nodes_agree_with_the_relational_rows() {
                         crate::check::RowStage::Prefix
                             | crate::check::RowStage::Suffix
                             | crate::check::RowStage::Omit
-                            | crate::check::RowStage::MapValue
                     )
                 })
                 .map(|s| (node_columns(&s.input), node_columns(&s.output)))
@@ -221,7 +220,7 @@ fn direct_typed_pipeline_uses_production_normalizer() {
         "users : query { id = int, name = string } = table \"public\" \"users\"\n\
          renamed = users & prefix \"u_\"\n\
          q = renamed & limit 10 & offset 2 & distinct\n\
-             & suffix \"_v2\" & omit \"u_name_v2\" & mapValue \"nullable\"\n",
+             & suffix \"_v2\" & omit \"u_name_v2\"\n",
     );
     let tc = crate::check::check(&ws);
     assert!(tc.errors().is_empty(), "{:?}", tc.errors());
@@ -499,11 +498,11 @@ fn higher_order_stage_helper_uses_production_normalizer() {
 }
 
 #[test]
-fn active_totals_shorthand_pipeline_uses_production_normalizer() {
+fn a_composed_pipeline_uses_production_normalizer() {
     let ws = Workspace::from_source(
         "users : query { id = int, name = string, active = bool } = table \"public\" \"users\"\n\
          orders : query { user_id = int, amount = float, status = string, created_at = date } = table \"public\" \"orders\"\n\
-         active_totals = users &? .active & (orders & select { .user_id, .amount, .status, .created_at }) <? .<id == .>user_id &* { id = group .id, name = group .name, total = sum (coalesce 0.0 .amount) ?? 0.0 } &. [desc .total] &- 20\n",
+         active_totals = users & where .active & leftJoin (orders & select { .user_id, .amount, .status, .created_at }) (.<id == .>user_id) & agg { id = group .id, name = group .name, total = sum (coalesce 0.0 .amount) ?? 0.0 } & order [desc .total] & limit 20\n",
     );
     let tc = crate::check::check(&ws);
     assert!(tc.errors().is_empty(), "{:?}", tc.errors());
@@ -550,7 +549,6 @@ fn shipped_programs_stage_nodes_agree_with_the_relational_rows() {
                         crate::check::RowStage::Prefix
                             | crate::check::RowStage::Suffix
                             | crate::check::RowStage::Omit
-                            | crate::check::RowStage::MapValue
                     )
                 })
                 .map(|s| (node_columns(&s.input), node_columns(&s.output)))
@@ -1141,7 +1139,9 @@ fn a_kept_definition_reports_its_error_at_its_new_line() {
             .find(|d| d.message.contains("missing"))
             .map(|d| (d.line, d.col))
     };
-    assert_eq!(line(&first), Some((2, 15)), "{first:?}");
+    // The error is now reported on the column reference itself (`.missing`)
+    // rather than on the enclosing `where` stage.
+    assert_eq!(line(&first), Some((2, 22)), "{first:?}");
 
     assert!(ws.set_source(ws.root, format!("# one\n# two\n{src}")));
     let after = compile_diagnostics(&ws);

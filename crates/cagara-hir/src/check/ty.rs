@@ -442,7 +442,7 @@ pub(crate) fn join_overlay(l: Ty, r: Ty) -> Ty {
 
 /// `mapValue w r` — every field of `r` wrapped by the wrapper the label `w` names.
 ///
-/// Stuck when `w` is not yet a `Sym` (a signature's `valueLabel ?v`) or when `r`
+/// Stuck when `w` is not yet a `Sym` (a signature's mapper variable) or when `r`
 /// is open: neither the wrapper nor the fields are known then.
 pub(crate) fn map_value(w: Ty, r: Ty) -> Ty {
     // One rule, in `reduce`: the checker and the stage node both read it, and a
@@ -591,6 +591,26 @@ pub(crate) enum Kind {
 pub(crate) enum Cons {
     /// `where pred`: pred is a row-phase bool expression over `row`.
     Filter { pred: Ty, row: Ty },
+    /// A column read: `row` must have a field named `label` whose type is
+    /// `value`.
+    ///
+    /// This is a **requirement**, not an equation that builds the row. A field
+    /// read used to bind its row to `{ label = value | ?tail }` immediately,
+    /// which fixed the column's position before the stage's subject was
+    /// checked: `users & where (.age > 1)` then printed `{ age, id, name,
+    /// active }` while its SQL selected `id, name, age, active`. Queuing the
+    /// requirement lets the subject's closed row decide the order, and the
+    /// check happens when that row is known (it can also stay open in a
+    /// helper's scheme, where the requirement travels with the scheme).
+    Field {
+        label: String,
+        value: Ty,
+        row: Ty,
+        /// The projection field the read sits in, when it is directly inside a
+        /// record literal (`select { y = upper .id }` names `y`). Diagnostics
+        /// keep both names: the field to edit and the column it reads.
+        owner: Option<String>,
+    },
     /// The projection stages require at least one output column.
     NonEmpty(Ty),
     /// Pointwise checking against `row (mapValue (expr grade input) output)`.
@@ -640,12 +660,6 @@ pub(crate) enum Cons {
     /// instantiates it with fresh variables. The missing-column error is
     /// reported by this constraint, which is the operation that owns it.
     Omit { label: Ty, input: Ty, output: Ty },
-    /// `mapValue "w"`: the stage's own rule, `output ~ mapValue ?w input`. The
-    /// witness is a type (`valueLabel ?w`, bound to the literal's `Sym` at the
-    /// use), so the equation travels in the definition's scheme and every use
-    /// instantiates it with fresh variables. An unknown wrapper is reported by
-    /// this constraint, which is the operation that owns it.
-    MapValue { label: Ty, output: Ty },
     /// Use of an overload set at type `target`.
     Overload {
         name: String,
@@ -952,6 +966,17 @@ impl Cons {
                 pred: f(pred),
                 row: f(row),
             },
+            Cons::Field {
+                label,
+                value,
+                row,
+                owner,
+            } => Cons::Field {
+                label: label.clone(),
+                value: f(value),
+                row: f(row),
+                owner: owner.clone(),
+            },
             Cons::NonEmpty(r) => Cons::NonEmpty(f(r)),
             Cons::ExprRow {
                 fields,
@@ -995,10 +1020,6 @@ impl Cons {
             } => Cons::Omit {
                 label: f(label),
                 input: f(input),
-                output: f(output),
-            },
-            Cons::MapValue { label, output } => Cons::MapValue {
-                label: f(label),
                 output: f(output),
             },
             Cons::Overload {
@@ -1109,6 +1130,7 @@ impl<'w> Checker<'w> {
             field_spans: HashMap::new(),
             field_values: Vec::new(),
             field_uses: Vec::new(),
+            field_label: None,
             unnest_args: Vec::new(),
             filter_args: Vec::new(),
             suggested: None,
@@ -1210,6 +1232,10 @@ pub(crate) struct Checker<'w> {
     /// projection's refusal names the field (`field \`s\``) but the value to
     /// rewrite is the column inside it, and the field's own span covers both.
     pub(crate) field_uses: Vec<(String, Span)>,
+    /// The projection field whose value is being checked. A column requirement
+    /// created inside it remembers this name, so its failure can say both which
+    /// output field was being built and which column it read.
+    pub(crate) field_label: Option<String>,
     /// Where each `unnest`'s list argument is written. A failure inside one of
     /// these is the operation's own, not a mismatch between two `expr`s.
     pub(crate) unnest_args: Vec<Span>,

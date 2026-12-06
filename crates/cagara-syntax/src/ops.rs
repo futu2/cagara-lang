@@ -87,30 +87,12 @@ const FIXITY: &[(&str, Fixity)] = &[
     // Loose application: `f $ x` is `f x`, and it binds loosest so a pipeline
     // can be the argument of an operator without parentheses.
     ("$", Fixity::right(0)),
-    // The pipeline. Every stage shorthand sits at this same level, which is the
-    // whole of what "shorthand" means here: `q &? p` and `q & where p` are the
-    // same operator at the same precedence, differing only in spelling. The
-    // shorthands are *aliases* in the prelude, so they carry the named stage's
-    // signatures — including its nullable one — instead of being a second
-    // definition that can drift away from it.
-    //
-    // The join shorthands (`?`, `<?`, `?>`, `<?>`) are one level looser, so
-    // `q & orders ? on` reads as the pipeline it is.
+    // The pipeline. It is the **only** way to chain a query: a stage is a named
+    // operation (`where`, `select`, `innerJoin`), and `&` applies it. There is
+    // deliberately no alias family and no join symbols — the operator table is
+    // the grammar, so every extra spelling is a second syntax to learn, parse
+    // and keep in step with the named stage it abbreviates.
     ("&", Fixity::left(1)),
-    ("&?", Fixity::left(1)),  // where
-    ("&=", Fixity::left(1)),  // select
-    ("&+", Fixity::left(1)),  // update
-    ("&*", Fixity::left(1)),  // agg
-    ("&.", Fixity::left(1)),  // order
-    ("&-", Fixity::left(1)),  // limit
-    ("&|", Fixity::left(1)),  // union
-    ("&!", Fixity::left(1)),  // unionAll
-    ("&^", Fixity::left(1)),  // intersect
-    ("&~", Fixity::left(1)),  // except
-    ("?", Fixity::left(3)),   // innerJoin
-    ("<?", Fixity::left(3)),  // leftJoin
-    ("?>", Fixity::left(3)),  // rightJoin
-    ("<?>", Fixity::left(3)), // fullJoin
     // Logic.
     ("||", Fixity::left(9)),
     ("&&", Fixity::left(11)),
@@ -275,9 +257,8 @@ mod tests {
     /// The pipeline is the loosest operator but one, and composition is the
     /// tightest: `f >>> g` composes before anything else sees it.
     ///
-    /// Every stage shorthand sits *at the pipe level* — that is all a shorthand
-    /// is — while the join operators sit one level looser, so `q & orders ? on`
-    /// reads as the pipeline it is.
+    /// `&` is the only operator at the pipe level. Everything a pipeline links
+    /// is a named definition, so there is no second spelling to place.
     #[test]
     fn the_pipeline_and_composition_keep_their_places() {
         let ops = ops();
@@ -290,43 +271,9 @@ mod tests {
         // `$` is the only thing looser than the pipe.
         assert_eq!(ops.find("$").unwrap().precedence(), (1, 0));
         assert!(ops.find("$").unwrap().r_bp < ops.find("&").unwrap().l_bp);
-        // The joins are between the pipeline and logic.
-        for j in ["?", "<?", "?>", "<?>"] {
-            assert_eq!(ops.find(j).unwrap().precedence(), (3, 4), "`{j}`");
-            assert!(!ops.is_stage(j), "`{j}` is a join, not a stage");
-        }
-    }
-
-    /// Every stage shorthand is a stage in exactly the sense `&` is: an
-    /// operator at the pipe level. Nothing declares a shorthand anywhere else —
-    /// the table is the list.
-    #[test]
-    fn the_stage_shorthands_sit_at_the_pipe_level() {
-        let ops = ops();
-        let pipe = ops.find("&").expect("`&`");
-        for s in [
-            "&", "&?", "&=", "&+", "&*", "&.", "&-", "&|", "&!", "&^", "&~",
-        ] {
-            assert_eq!(ops.find(s), Some(pipe), "`{s}` must sit at the pipe level");
-            assert!(ops.is_stage(s), "`{s}` is a stage");
-        }
-        assert_eq!(
-            ops.stages(),
-            ["&", "&!", "&*", "&+", "&-", "&.", "&=", "&?", "&^", "&|", "&~"],
-            "every shorthand and nothing else sits at the pipe level"
-        );
-        // A stage shorthand writes the same SQL as the stage it spells; that is
-        // asserted end to end in `cagara-sql`'s
-        // `every_stage_shorthand_writes_the_same_sql`. Here we only pin that
-        // every one of them has a *meaning* in the prelude, so a spelling can
-        // never parse into an unknown name.
-        for s in ops.stages() {
-            let name = op_name(s);
-            assert!(
-                PRELUDE_SRC.contains(&format!("{name} :")),
-                "`{s}` parses but the prelude does not define `{name}`"
-            );
-        }
+        // A join is a named stage, not an operator.
+        assert!(ops.find("?").is_none());
+        assert!(ops.find("innerJoin").is_none());
     }
 
     #[test]

@@ -42,10 +42,9 @@ const T: &str = "t : query { s = maybe string, n = int } = table \"s\" \"t\"\n";
 #[test]
 fn a_failing_argument_is_the_one_named() {
     let (_, _, at) = only(&format!("{T}q = t & update {{ x = length .s }}\n"));
-    assert!(
-        at.starts_with("length"),
-        "reported at {at:?}, not the argument"
-    );
+    // The column is what the fix wraps; the enclosing call is just where it is
+    // read, and `length` itself is written correctly.
+    assert!(at.starts_with(".s"), "reported at {at:?}, not the argument");
 }
 
 /// The reported shape: the failing expression is nested inside another call's
@@ -75,7 +74,7 @@ fn a_failing_expression_two_calls_deep_is_named() {
     let (_, _, at) = only(&format!(
         "{T}q = t & select {{ x = concat (toString (length .s)) \"x\" }}\n"
     ));
-    assert!(at.contains("length"), "reported at {at:?}");
+    assert!(at.starts_with(".s"), "reported at {at:?}");
 }
 
 /// A projection field whose whole expression is wrong still points at the field's
@@ -84,7 +83,7 @@ fn a_failing_expression_two_calls_deep_is_named() {
 #[test]
 fn a_field_failure_points_at_the_value() {
     let (_, _, at) = only(&format!("{T}q = t & select {{ n2 = length .s }}\n"));
-    assert!(at.starts_with("length"), "reported at {at:?}");
+    assert!(at.starts_with(".s"), "reported at {at:?}");
 }
 
 /// A `where` predicate is the same question: the caret belongs on the comparison

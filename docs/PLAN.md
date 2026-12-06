@@ -39,11 +39,10 @@ notes](#historical-notes); it is history, not a plan.
   Trino, Snowflake) and as `SUM(CASE WHEN p THEN x END)` where it does not (MySQL,
   T-SQL, BigQuery, Spark) — the IR carries the predicate and `dialect.rs` picks the
   spelling. `distinctAgg` is `SUM(DISTINCT x)` everywhere.
-- A single lowercase letter in a type position is a type *parameter* (that is
-  what makes `id : ?a -> ?a` work); anything else must be a constructor the
-  language has, and a near miss is reported with a "did you mean". An explicit
-  binder for type parameters would let a one-letter typo be reported too, and is
-  a language change rather than a check.
+- A type variable is written with a `?` (`id : ?a -> ?a`); a bare name in a type
+  position must be a constructor the language has, and a near miss is reported
+  with a "did you mean". An explicit binder for type variables would let a
+  one-letter typo be reported too, and is a language change rather than a check.
 - There are no bind parameters. `--param name=value` substitutes a value at
   compile time — the file's definition is replaced and the value appears in the SQL
   as a literal — so what a host receives is a finished statement, not one with
@@ -483,6 +482,19 @@ describing a value it cannot hold.
 
 ### Other closed items
 
+- **A column read no longer reorders the row.** `users & where (.age > 1)` used to
+  print `{ age, id, name, active }` while its SQL selected `id, name, age, active`:
+  the predicate was checked first, and `.age` bound its row to `{ age | ?tail }`
+  immediately, so closing the tail appended the rest after `age`. A field read is
+  now a deferred `Cons::Field` requirement, solved when the subject's closed row is
+  known, so the subject decides both the order and the type. The requirement
+  travels in a helper's scheme, so `adult = .age >= 18` still advertises the column
+  it needs, while `where adult` against two tables keeps each table's order.
+- **The four joins became one primitive with a tag.** `__join:inner`, `:left`,
+  `:right` and `:full` are one `PRIMS` row and one checker arm; the kind is the
+  data the four already shared a constructor, an IR node and a lowering arm for.
+  The signature still says which side becomes `maybe`, so the type rule did not
+  move into the tag.
 - `join` and `crossJoin`. The join family had six members and neither of the two names a
   SQL reader reaches for first. `join = innerJoin`; `crossJoin s = innerJoin s true`,
   because the join machinery threads a predicate through every stage and `ON TRUE` is the
@@ -560,7 +572,7 @@ not a prelude addition.
   `mismatch` never fired, because by then the stage's type is gone. Two measured details
   decided the wording: the parameter is `expr ?a b` with `b` still open (so the printed form
   cannot be matched), and `select`/`agg` have a `record_expr` parameter rather than an
-  `expr`. An arity test keeps the prelude's own stage-shaped `_&|_` out.
+  `expr`. An arity test keeps a stage-shaped prelude definition out.
 
 - `& limit -1` says what it parsed. `-` binds tighter than `&`, so it is `limit - 1` —
   a subtraction from the stage — and the diagnostic was `expected expr a b, found expr a

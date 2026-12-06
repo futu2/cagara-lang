@@ -11,18 +11,16 @@ use crate::rules::{self, Place};
 ///
 /// `omit` / `prefix` / `suffix` take a `symbol ?k`, which `conv` carries as a
 /// `keyLabel` around a type variable; the call site binds that variable to the
-/// literal's `Sym`. The bare marker constructors are the older spelling of the
-/// same position and are recognised so a hand-written signature using one still
-/// gets the stage's own error rather than a bare type mismatch.
+/// literal's `Sym`.
 fn is_key_parameter(p: &Ty) -> bool {
-    matches!(p, Ty::Con("keyLabel" | "valueLabel", _))
+    matches!(p, Ty::Con("keyLabel", _))
 }
 
 /// The label a key parameter declares: the type variable inside `keyLabel`, or
 /// the marker itself for a hand-written signature that uses one.
 fn key_label(p: &Ty) -> Ty {
     match p {
-        Ty::Con("keyLabel" | "valueLabel", args) if args.len() == 1 => args[0].clone(),
+        Ty::Con("keyLabel", args) if args.len() == 1 => args[0].clone(),
         other => other.clone(),
     }
 }
@@ -97,11 +95,6 @@ fn key_argument_message(f: &ast::Expr) -> String {
         }
         ExprKind::Name(n) if n == "rename" => {
             "`rename` needs two literal column names, such as `rename \"years\" \"age\"`".into()
-        }
-        ExprKind::Name(n) if n == "mapValue" => {
-            "`mapValue` needs a literal wrapper, such as `mapValue \"nullable\"` or \
-             `mapValue \"list\"`"
-                .into()
         }
         // A helper's own parameter: name the property, not a stage the helper may
         // have nothing to do with. Suggesting `prefix "user_"` for `rename 1 2`
@@ -276,7 +269,23 @@ impl<'w> Checker<'w> {
         // row with its own empty one or discard the answer outright.
         if self.probe.as_ref().is_some_and(|(owner, _)| *owner == i) {
             let (_, p) = self.probe.take().expect("checked just above");
-            let (fs, _) = self.flatten(&p);
+            let (mut fs, _) = self.flatten(&p);
+            // A column read is a deferred requirement, so a probe with no
+            // subject of its own (`.age >= 18 && .`) has an empty row here and
+            // its columns live in the pending `Cons::Field`s instead. Add them
+            // to the completion list; they are exactly the columns the open
+            // predicate has already named.
+            let probe_row = self.resolve(&p);
+            for (c, _) in &self.pending {
+                if let Cons::Field {
+                    label, value, row, ..
+                } = c
+                {
+                    if self.resolve(row) == probe_row && !fs.iter().any(|(name, _)| name == label) {
+                        fs.push((label.clone(), value.clone()));
+                    }
+                }
+            }
             self.probe_fields = Some(fs.iter().map(|(k, t)| (k.clone(), self.show(t))).collect());
         }
         let left = std::mem::replace(&mut self.pending, saved);
@@ -521,7 +530,8 @@ impl<'w> Checker<'w> {
     }
 
     /// The primitive a definition's body *is*, when the body is a bare
-    /// reference to one: `join = innerJoin` and the operator shorthands.
+    /// reference to one: `join = innerJoin`, or a helper that is a stage under
+    /// another name.
     ///
     /// Such a definition is the stage under another name, so it has to answer
     /// with the stage's own type — the one whose row constraint (`Cons::JoinOut`)
@@ -529,7 +539,10 @@ impl<'w> Checker<'w> {
     /// annotation instead would be giving it a closed row term, and a closed term
     /// cannot bind the join's two sides; a later `.column` would then read a row
     /// nothing had finished computing.
-    fn primitive_under_alias(&self, body: &ast::Expr) -> Option<crate::primitive::Prim> {
+    fn primitive_under_alias<'a>(
+        &'a self,
+        body: &'a ast::Expr,
+    ) -> Option<(crate::primitive::Prim, Option<&'a str>)> {
         let ExprKind::Name(n) = &body.kind else {
             return None;
         };
@@ -545,7 +558,7 @@ impl<'w> Checker<'w> {
         let ExprKind::Primitive(name) = &self.defs.get(*d).body.kind else {
             return None;
         };
-        crate::primitive::prim_and_tag(name).map(|(prim, _)| prim)
+        crate::primitive::prim_and_tag(name)
     }
 
     pub(crate) fn check_def(&mut self, i: usize) -> R<Ty> {
@@ -573,8 +586,12 @@ impl<'w> Checker<'w> {
         // the stage's two inputs — so the row would stay a variable at every use
         // and `.right_id` would read `?a`. The contract's type is what the stage
         // answers with; the declaration is still checked against it below.
-        if let Some(prim) = self.primitive_under_alias(&def.body) {
-            if prim.has_stage_contract() && matches!(prim, Prim::Join(_) | Prim::Set) {
+        if let Some((prim, tag)) = self.primitive_under_alias(&def.body) {
+            // Own the tag: the borrow is from this module's tree, and the
+            // contract's type-building below needs `self` mutably.
+            let tag: Option<String> = tag.map(str::to_string);
+            let tag = tag.as_deref();
+            if prim.has_stage_contract() && matches!(prim, Prim::Join | Prim::Set) {
                 let t = ann.ok_or_else(|| {
                     at(def.span)(format!(
                         "`{}` needs a type signature: it is a stage, and its type is what \
@@ -591,7 +608,7 @@ impl<'w> Checker<'w> {
                 // it would answer `?a`.
                 let (trail, nvars) = (self.trail.len(), self.vars.len());
                 let saved = (self.pending.clone(), self.row_stages.clone());
-                let check = self.prim_type(prim, def.body.span);
+                let check = self.prim_type(prim, tag, def.body.span);
                 self.span = def.body.span;
                 let verdict = self.coerce(&check, &t).map_err(|msg| {
                     msg.prefixed(&format!("`{}` does not match its signature: ", def.name))
@@ -606,13 +623,15 @@ impl<'w> Checker<'w> {
                 self.pending = saved.0;
                 self.row_stages = saved.1;
                 verdict.map_err(at(def.body.span))?;
-                let internal = self.prim_type(prim, def.body.span);
+                let internal = self.prim_type(prim, tag, def.body.span);
                 self.span = def.body.span;
                 return Ok(internal);
             }
         }
         if let ExprKind::Primitive(name) = &def.body.kind {
-            let (prim, _) = crate::primitive::resolve(name).map_err(at(def.body.span))?;
+            let (prim, tag) = crate::primitive::resolve(name).map_err(at(def.body.span))?;
+            let tag: Option<String> = tag.map(str::to_string);
+            let tag = tag.as_deref();
             // A primitive's signature is its type: the type annotation is required
             // and describes the primitive's behavior.
             return match ann {
@@ -621,7 +640,7 @@ impl<'w> Checker<'w> {
                     // contracts. In particular, `update` must return the merge
                     // of its input and its field values, not a fresh row.
                     if prim.has_stage_contract() {
-                        if matches!(prim, Prim::Join(_) | Prim::Set) {
+                        if matches!(prim, Prim::Join | Prim::Set) {
                             // A join and a set operation are the two stages whose
                             // result row is a rule the *constraints* compute: the
                             // join's `Cons::JoinOut` also binds the predicate's two
@@ -638,7 +657,7 @@ impl<'w> Checker<'w> {
                             // compared the two.
                             let (trail, nvars) = (self.trail.len(), self.vars.len());
                             let saved = (self.pending.clone(), self.row_stages.clone());
-                            let check = self.prim_type(prim, def.body.span);
+                            let check = self.prim_type(prim, tag, def.body.span);
                             self.span = def.body.span;
                             let verdict = self.coerce(&check, &t).map_err(|msg| {
                                 msg.prefixed(&format!(
@@ -663,7 +682,7 @@ impl<'w> Checker<'w> {
                             // closed term in the signature's variables, so a use
                             // that reads a column out of the result would see a row
                             // the constraint never finished computing.
-                            let internal = self.prim_type(prim, def.body.span);
+                            let internal = self.prim_type(prim, tag, def.body.span);
                             self.span = def.body.span;
                             return Ok(internal);
                         }
@@ -672,7 +691,7 @@ impl<'w> Checker<'w> {
                         // fields, `omit` the input minus one label, and so on), so
                         // the annotation is compared with the rule and is also what
                         // the definition answers with.
-                        let internal = self.prim_type(prim, def.body.span);
+                        let internal = self.prim_type(prim, tag, def.body.span);
                         self.span = def.body.span;
                         self.coerce(&internal, &t)
                             .map_err(|msg| {
@@ -1245,8 +1264,7 @@ impl<'w> Checker<'w> {
         }
     }
 
-    /// A value mapper is a constructor awaiting its value, or a label
-    /// naming a query-stage wrapper (possibly a `valueLabel` parameter).
+    /// A value mapper is a constructor awaiting its value.
     fn conv_value_mapper(
         &mut self,
         t: &TypeExpr,
@@ -1627,7 +1645,7 @@ impl<'w> Checker<'w> {
     pub(crate) fn def_stage(&self, i: usize) -> Option<RowStage> {
         match &self.defs.get(i).body.kind {
             ExprKind::Primitive(name) => {
-                crate::primitive::prim_and_tag(name).and_then(|(prim, _)| RowStage::of_prim(prim))
+                crate::primitive::prim_and_tag(name).and_then(|(prim, _)| prim.stage())
             }
             _ => None,
         }
@@ -1638,7 +1656,10 @@ impl<'w> Checker<'w> {
             ExprKind::Primitive(name) => {
                 let (prim, tag) = crate::primitive::resolve(name).ok()?;
                 match prim {
-                    crate::primitive::Prim::Join(kind) => Some(CombineKind::Join(kind)),
+                    crate::primitive::Prim::Join => {
+                        let kind = crate::primitive::join_kind(tag?)?;
+                        Some(CombineKind::Join(kind))
+                    }
                     crate::primitive::Prim::Set => {
                         let kind = crate::primitive::set_kind(tag?)?;
                         Some(CombineKind::Set(kind))
@@ -1805,7 +1826,7 @@ impl<'w> Checker<'w> {
             ExprKind::Lit(ast::Lit::Str(s))
                 if matches!(
                     self.resolve(expected),
-                    Ty::Con("keyLabel" | "valueLabel", ref a) if a.len() == 1
+                    Ty::Con("keyLabel", ref a) if a.len() == 1
                 ) =>
             {
                 let Ty::Con(_, inner) = self.resolve(expected) else {
@@ -1897,7 +1918,10 @@ impl<'w> Checker<'w> {
                 .find(|(n, _)| n == name)
                 .map(|(_, t)| t.clone())
                 .unwrap_or_else(|| self.fresh());
-            self.check(env, value, &field_ty)?;
+            let outer = self.field_label.replace(name.clone());
+            let checked = self.check(env, value, &field_ty);
+            self.field_label = outer;
+            checked?;
             typed.push((name.clone(), field_ty));
         }
         // Each field was visited exactly once, above. The record's own type is
@@ -2041,16 +2065,31 @@ impl<'w> Checker<'w> {
             unreachable!("dispatched on ExprKind::Field")
         };
         let phase = self.fresh_col_phase();
-        let (tail, a) = (self.fresh_row(), self.fresh());
+        let (row, a) = (self.fresh_row(), self.fresh());
         let r = if n == PROBE_FIELD {
             // Completion probe: adds no column, remembers the row and
             // which definition asked, so a later definition's empty
             // probe cannot overwrite this one.
             let owner = self.active.last().map(|(_, d)| *d).unwrap_or(usize::MAX);
-            self.probe = Some((owner, tail.clone()));
-            tail
+            self.probe = Some((owner, row.clone()));
+            row
         } else {
-            row(vec![(n.clone(), a.clone())], tail)
+            // A column read is a **requirement** on the row, not an equation
+            // that describes it. Building `{ n = a | tail }` here fixed the
+            // column's position before the stage's subject was checked, which
+            // is why `where (.age > 1)` printed `age` first. The closed row the
+            // subject supplies decides the order; this constraint only asks
+            // that `age` be in it.
+            self.pending.push((
+                Cons::Field {
+                    label: n.clone(),
+                    value: a.clone(),
+                    row: row.clone(),
+                    owner: self.field_label.clone(),
+                },
+                sp,
+            ));
+            row
         };
         // A field's value and its type in the row are one variable; record the
         // pair so `coerce` can tell whether a binding would redeclare the column.
@@ -2281,18 +2320,13 @@ impl<'w> Checker<'w> {
                     let records_here = if is_key_parameter(&p) {
                         true
                     } else {
-                        !matches!(
-                            kind,
-                            RowStage::Prefix
-                                | RowStage::Suffix
-                                | RowStage::Omit
-                                | RowStage::MapValue
-                        ) && matches!(
-                            self.resolve(&r),
-                            Ty::Fun(ref next, ref result)
-                                if matches!(self.resolve(next), Ty::Con("query", _))
-                                    && matches!(self.resolve(result), Ty::Con("query", _))
-                        )
+                        !matches!(kind, RowStage::Prefix | RowStage::Suffix | RowStage::Omit)
+                            && matches!(
+                                self.resolve(&r),
+                                Ty::Fun(ref next, ref result)
+                                    if matches!(self.resolve(next), Ty::Con("query", _))
+                                        && matches!(self.resolve(result), Ty::Con("query", _))
+                            )
                     };
                     if records_here {
                         let label = if is_key_parameter(&p) {
@@ -2566,8 +2600,10 @@ impl<'w> Checker<'w> {
                     msg: format!("field `{k}` appears twice"),
                 });
             }
-            let t = self.infer(env, v)?;
-            out.push((k.clone(), t));
+            let outer = self.field_label.replace(k.clone());
+            let t = self.infer(env, v);
+            self.field_label = outer;
+            out.push((k.clone(), t?));
         }
         Ok(record(row_or_tail(out, Ty::Empty)))
     }
@@ -3114,7 +3150,47 @@ impl<'w> Checker<'w> {
                 Ty::Con("col", _) | Ty::Con("const", _) | Ty::Var(_)
             ),
         );
-        phase_ok && matches!(self.resolve(row), Ty::Var(_))
+        // A free row means "built from constants" only when *nothing* asks the
+        // row for a column. A deferred column requirement leaves the row a
+        // variable, but the expression still reads a row — `.a` alone is a
+        // column reference, not a value, and dropping it to `int` here is how
+        // `x : int = .a` would start type-checking.
+        phase_ok && matches!(self.resolve(row), Ty::Var(_)) && !self.row_required(row)
+    }
+
+    /// Does this type mention a value variable that a pending column
+    /// requirement still has to pin?
+    fn awaits_field(&self, t: &Ty, awaiting: &std::collections::HashSet<u32>) -> bool {
+        match self.resolve(t) {
+            Ty::Var(v) => awaiting.contains(&v),
+            Ty::Con(_, args) => args.iter().any(|a| self.awaits_field(a, awaiting)),
+            Ty::Fun(a, b) => self.awaits_field(&a, awaiting) || self.awaits_field(&b, awaiting),
+            Ty::Row(fs, tail) => {
+                fs.iter().any(|(_, t)| self.awaits_field(t, awaiting))
+                    || self.awaits_field(&tail, awaiting)
+            }
+            Ty::MapKey(km, row) => {
+                self.awaits_field(&km, awaiting) || self.awaits_field(&row, awaiting)
+            }
+            Ty::Stuck(_, args) => args.iter().any(|a| self.awaits_field(a, awaiting)),
+            _ => false,
+        }
+    }
+
+    /// Is this row (or one side of a join row) the subject of a pending column
+    /// requirement?
+    fn row_required(&self, t: &Ty) -> bool {
+        match self.resolve(t) {
+            Ty::Var(v) => self.pending.iter().any(|(c, _)| {
+                matches!(
+                    c,
+                    Cons::Field { row, .. }
+                        if matches!(self.resolve(row), Ty::Var(w) if w == v)
+                )
+            }),
+            Ty::Con("join", args) => args.iter().any(|a| self.row_required(a)),
+            _ => false,
+        }
     }
 
     pub(crate) fn key_phase(&mut self, p: &Ty) -> U {
@@ -3502,17 +3578,19 @@ impl<'w> Checker<'w> {
 
     // ── primitives ─────────────────────────────────────────────────────────
 
-    pub(crate) fn prim_type(&mut self, p: Prim, sp: Span) -> Ty {
-        use Prim::*;
-        match p {
-            // Only a stage with a *contract* reaches this function: `check_def`
-            // calls it for a `has_stage_contract` primitive, and for a definition
-            // that is an alias of one. Every other primitive's declared type is the
-            // whole story, so there is no second rule here that could drift from
-            // the prelude's signature — which is what the deleted arms were: a
-            // copy of the signature that nothing checked and nothing read.
-            // A new contract stage adds its arm here and its name to
-            // `has_stage_contract`.
+    pub(crate) fn prim_type(&mut self, p: Prim, tag: Option<&str>, sp: Span) -> Ty {
+        use Contract::*;
+        // One table decides what reaches this function and *which* rule it
+        // takes: `Prim::contract`. The match below is exhaustive over
+        // `Contract`, so a new contract primitive cannot be added to the table
+        // and silently left untyped here — the compiler asks for its arm.
+        let Some(contract) = p.contract() else {
+            unreachable!("`{p:?}` has no stage contract, so it has no compiler-side type")
+        };
+        match contract {
+            // Only a contract primitive reaches this function: `check_def`
+            // calls it for one, and for a definition that is an alias of one.
+            // Every other primitive's declared type is the whole story.
             Where => {
                 let (pred, r) = (self.fresh(), self.fresh_row());
                 self.pending.push((
@@ -3524,16 +3602,16 @@ impl<'w> Checker<'w> {
                 ));
                 fun(pred, fun(query(r.clone()), query(r)))
             }
-            Select | AggStage | Update => {
+            Select | Agg | Update => {
                 let input = self.fresh_row();
                 let values = self.fresh_row();
-                let context = if p == AggStage {
+                let context = if matches!(contract, Agg) {
                     Place::Agg
                 } else {
                     Place::Select
                 };
                 self.pending.push((Cons::NonEmpty(values.clone()), sp));
-                let result = if p == Update {
+                let result = if matches!(contract, Update) {
                     merge_rows(input.clone(), values.clone())
                 } else {
                     values.clone()
@@ -3562,25 +3640,10 @@ impl<'w> Checker<'w> {
                 ));
                 fun(Ty::Con("keyLabel", vec![k]), fun(query(r), query(out)))
             }
-            // `mapValue "w"` wraps every field type. The rule is the
-            // definition's own: the wrapper comes from the signature's
-            // `valueLabel ?w`, the input row from its `r`, and the output row is
-            // the term `mapValue ?w ?r` the signature names — so the equation is
-            // an obligation of *this* stage rather than something a later pass
-            // recovers from a composed result.
-            MapValue => {
-                let (w, r) = (self.fresh(), self.fresh_row());
-                let out = map_value(w.clone(), r.clone());
-                self.pending.push((
-                    Cons::MapValue {
-                        label: w.clone(),
-                        output: out.clone(),
-                    },
-                    sp,
-                ));
-                fun(Ty::Con("valueLabel", vec![w]), fun(query(r), query(out)))
-            }
-            Join(kind) => {
+            Contract::Join => {
+                let Some(kind) = tag.and_then(crate::primitive::join_kind) else {
+                    unreachable!("`{p:?}` has no join tag, so it has no compiler-side type")
+                };
                 let nullable = match kind {
                     JoinKind::Inner => (false, false),
                     JoinKind::Left => (false, true),
@@ -3636,7 +3699,7 @@ impl<'w> Checker<'w> {
             Prefix | Suffix => {
                 let (k, r) = (self.fresh(), self.fresh_row());
                 let label = Ty::Con(
-                    if p == Prefix {
+                    if matches!(contract, Prefix) {
                         "labelPrefix"
                     } else {
                         "labelSuffix"
@@ -3650,15 +3713,6 @@ impl<'w> Checker<'w> {
                         query(Ty::MapKey(Box::new(label), Box::new(r))),
                     ),
                 )
-            }
-            // Only a stage with a *contract* reaches this function — the checker
-            // calls it from `check_def` for `has_stage_contract` primitives and for
-            // definitions that alias one. Every other primitive's declared type is
-            // the whole story, so there is no second rule here to keep in step
-            // with the prelude's signature. A new contract stage adds its arm
-            // above and its name to `has_stage_contract`.
-            other => {
-                unreachable!("`{other:?}` has no stage contract, so it has no compiler-side type")
             }
         }
     }
@@ -3675,10 +3729,40 @@ impl<'w> Checker<'w> {
         loop {
             let mut progress = false;
             let mut keep = Vec::new();
-            for (c, sp) in std::mem::take(&mut self.pending) {
-                match self.step(&c, sp, definition) {
+            // A column requirement is the *cheapest* source of type
+            // information: once the subject has closed its row, solving it
+            // binds a value variable the later overloads and coercions need
+            // (`.score + 1` on a `maybe float` column must see the column type
+            // before `+` commits to `int`). Requirements are independent of
+            // one another, so putting them first cannot change an answer; it
+            // only makes the same answer reachable in fewer passes.
+            self.pending.sort_by_key(|(c, _)| match c {
+                Cons::Field { .. } => 0,
+                _ => 1,
+            });
+            // The pass takes the list, but hands it to `step` as a *view*:
+            // an overload has to see the column requirements it should wait
+            // for (`.<user_id == .>name` must not commit to `int` before
+            // `name` is known), and a list moved into a local is otherwise
+            // invisible to every step in the pass.
+            let current = std::mem::take(&mut self.pending);
+            // The overload steps ask "is this value still pinned by a column
+            // requirement?" many times per pass. Build the set once instead of
+            // scanning the whole list at every overload.
+            let awaiting: std::collections::HashSet<u32> = current
+                .iter()
+                .filter_map(|(c, _)| match c {
+                    Cons::Field { value, .. } => match self.resolve(value) {
+                        Ty::Var(v) => Some(v),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            for (c, sp) in &current {
+                match self.step(c, *sp, definition, &awaiting) {
                     Ok(true) => progress = true,
-                    Ok(false) => keep.push((c, sp)),
+                    Ok(false) => keep.push((c.clone(), *sp)),
                     Err(msg) => {
                         // Completion probes are checked against a partially
                         // typed expression. Another field in the same join
@@ -3697,7 +3781,7 @@ impl<'w> Checker<'w> {
                         // expression — and that beats the constraint's span, which
                         // names the stage.
                         return Err(TyErr {
-                            span: msg.at.unwrap_or(sp),
+                            span: msg.at.unwrap_or(*sp),
                             kind: msg.kind,
                             msg: msg.message,
                             suggestions: self.suggested.take().into_iter().collect(),
@@ -3705,13 +3789,9 @@ impl<'w> Checker<'w> {
                     }
                 }
             }
-            // `self.pending` is empty at this point: no `step_*` generates a
-            // constraint (checked over all thirteen, and measured on the port),
-            // which is what makes this loop terminate — each pass either settles
-            // at least one constraint or returns. The append stays because it is
-            // the reason the invariant is *stated*: if a future `step_*` ever
-            // pushes, the loop still drains it, and the termination argument has
-            // to be revisited rather than silently broken.
+            // A `step` may append (an instantiated scheme brings its own
+            // constraints); the append is why the loop still drains them, and
+            // why termination has to be re-examined if a future step does.
             keep.append(&mut self.pending);
             self.pending = keep;
             if !progress {
@@ -3721,10 +3801,17 @@ impl<'w> Checker<'w> {
     }
 
     /// `Ok(true)` when solved, `Ok(false)` when it must wait.
-    fn step(&mut self, c: &Cons, sp: Span, definition: Option<&Ty>) -> Result<bool, Fail> {
+    fn step(
+        &mut self,
+        c: &Cons,
+        sp: Span,
+        definition: Option<&Ty>,
+        awaiting: &std::collections::HashSet<u32>,
+    ) -> Result<bool, Fail> {
         match c {
-            Cons::Overload { .. } => self.step_overload(c, sp),
+            Cons::Overload { .. } => self.step_overload(c, sp, awaiting),
             Cons::Filter { .. } => self.step_filter(c, sp),
+            Cons::Field { .. } => self.step_field(c, sp),
             Cons::NonEmpty(r) => {
                 let (fs, tail) = self.flatten(r);
                 if !fs.is_empty() {
@@ -3741,12 +3828,16 @@ impl<'w> Checker<'w> {
             Cons::Lit { .. } => self.step_lit(c, sp),
             Cons::Ascribe { .. } => self.step_ascribe(c, sp),
             Cons::Omit { .. } => self.step_omit(c, sp),
-            Cons::MapValue { .. } => self.step_map_value(c, sp),
             Cons::JoinOut { .. } => self.step_join_out(c, sp),
         }
     }
 
-    fn step_overload(&mut self, c: &Cons, sp: Span) -> Result<bool, Fail> {
+    fn step_overload(
+        &mut self,
+        c: &Cons,
+        sp: Span,
+        awaiting: &std::collections::HashSet<u32>,
+    ) -> Result<bool, Fail> {
         let Cons::Overload {
             name,
             module,
@@ -3757,7 +3848,21 @@ impl<'w> Checker<'w> {
         else {
             unreachable!("dispatched on Cons::Overload")
         };
+        // A target whose value variables are still pinned by an open column
+        // requirement is not ready: `.<user_id == .>name` must see `name` is a
+        // `string` before `==` chooses `int`. Solving the requirement is what
+        // supplies it, and the requirement is kept while its row is open, so
+        // waiting here lets the join's rows close first.
         let fits = self.fitting(*module, cands, target);
+        // When more than one candidate still fits and a column requirement is
+        // about to pin one of the target's value types, wait: `.<user_id ==
+        // .>name` must see that `name` is a `string` before `==` chooses `int`.
+        // A single fit is not ambiguous — `asc` has one candidate and defers
+        // only to a row that may never close, which would leave an overload
+        // hole where the program is well typed.
+        if fits.len() > 1 && self.awaits_field(target, awaiting) {
+            return Ok(false);
+        }
         // While the *result* is still unknown, which form is wanted depends on
         // the context: `just "x"` is the value form in `v : maybe string = …`
         // and the row form inside `(.email == just "x")`, where the comparison
@@ -3859,6 +3964,67 @@ impl<'w> Checker<'w> {
                 _ => return false,
             }
         }
+    }
+
+    /// A column read: the row must carry `label`, with the read's value type.
+    ///
+    /// The requirement waits while the row is open, because the subject may
+    /// still bind it (and the extra fields are what decide the column order).
+    /// Once the row is closed, a missing label is the column error — at the
+    /// field's own span, which is where the reader edits.
+    fn step_field(&mut self, c: &Cons, sp: Span) -> Result<bool, Fail> {
+        let Cons::Field {
+            label,
+            value,
+            row,
+            owner,
+        } = c
+        else {
+            unreachable!("dispatched on Cons::Field")
+        };
+        // `??r` is a different row at each use, so a column read cannot pin it:
+        // the argument would have to promise a column of every row the
+        // parameter is used at. Say that rather than "no column" over an empty
+        // row the reader never wrote.
+        if let Ty::Poly(_, name, _) = self.resolve(row) {
+            return Err(Fail::kinded(
+                crate::workspace::DiagKind::TypeMismatch,
+                format!(
+                    "`??{name}` is a row-polymorphic parameter: each use gets its own row, so a \
+                     column read cannot bind it. Use `?{name}` where one row is meant"
+                ),
+            ));
+        }
+        // A plain column against the two-row shape of a join predicate names
+        // no side. The requirement cannot be met by either input, and the
+        // spelling is the mistake, so say that rather than "no column".
+        if matches!(self.resolve(row), Ty::Con("join", _)) {
+            return Err(Fail::kinded(
+                crate::workspace::DiagKind::JoinSide,
+                rules::needs_side(label),
+            ));
+        }
+        let (fields, _) = self.flatten(row);
+        if let Some((_, ty)) = fields.iter().find(|(name, _)| name == label) {
+            // The column is the actual type and the use is the expected one, so
+            // the wording (and the fix `nullable_fix` builds from it) reads the
+            // same way it did when the row equation did this work.
+            if let Err(m) = self.unify(ty, value) {
+                self.suggested = crate::check::ty::nullable_fix(&m.message, sp)
+                    .into_iter()
+                    .next();
+                let prefix = match owner {
+                    Some(owner) => format!("field `{owner}`: field `{label}`: "),
+                    None => format!("field `{label}`: "),
+                };
+                return Err(m.prefixed(&prefix).located(Some(sp)));
+            }
+            return Ok(true);
+        }
+        if self.row_open(row) {
+            return Ok(false);
+        }
+        Err(missing(label, &fields))
     }
 
     fn step_filter(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {
@@ -4307,30 +4473,6 @@ impl<'w> Checker<'w> {
                 }
                 Ok(true)
             }
-        }
-    }
-
-    /// `mapValue "w"` *is* this equation, and the equation is the stage's own:
-    /// `output` is `mapValue ?w input`, so it reduces exactly when the wrapper
-    /// and the row are known. The rule belongs to `mapValue`'s definition and
-    /// is instantiated per use, so the wrapper arrives as the signature's `w`
-    /// bound to the literal's `Sym` — never recovered from a composed row.
-    ///
-    /// The reducer is what tells "not yet" from "not a wrapper", which is the
-    /// difference between waiting for the row to close and reporting an unknown
-    /// wrapper. Only this stage reports it, because only this stage owns it.
-    fn step_map_value(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {
-        let Cons::MapValue { label, output } = c else {
-            unreachable!("dispatched on Cons::MapValue")
-        };
-        // The label is a `valueLabel ?w` variable until the use site binds it.
-        if !matches!(self.resolve(label), Ty::Sym(_)) {
-            return Ok(false);
-        }
-        match reduce_row(self, output) {
-            RowOutcome::Failed { error, .. } => Err(error.message()),
-            RowOutcome::Open(..) => Ok(false),
-            RowOutcome::Closed(_) => Ok(true),
         }
     }
 

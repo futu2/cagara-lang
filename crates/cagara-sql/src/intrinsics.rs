@@ -565,7 +565,7 @@ fn parse_or_format(name: &str, args: &[Expr], f: Fam) -> Result<Expr, String> {
 fn no_list(name: &str, d: Dialect) -> String {
     format!(
         "`{name}` needs a dialect with an array type, and `{}` has none; \
-         `list` values are PostgreSQL and DuckDB only",
+         `list` values need ANSI, PostgreSQL, DuckDB, Materialize or RisingWave",
         crate::dialect::name(d)
     )
 }

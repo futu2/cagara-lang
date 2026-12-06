@@ -227,11 +227,10 @@ kind_table! {
         Slash OP #[token("/")],
         Percent OP #[token("%")],
 
-        /// A `&`-shorthand: `&` followed by any operator punctuation — `&`,
-        /// `&?`, `&=`, `&+`, `&*`, `&.`, `&-`, and anything of the same shape
-        /// (`&^`, `&>>`). Which of them exist is decided by the fixed table
-        /// (see [`crate::ops()`]); what each one means is a prelude definition.
-        /// A new stage shorthand needs no change here.
+        /// `&` followed by operator punctuation. Only `&` has a fixity (see
+        /// [`crate::ops()`]); the wider pattern is what lets a qualified
+        /// operator name (`m._&_`) and an unknown `&-like` spelling lex as one
+        /// token, so the parser can report the spelling rather than a split.
         AmpOp OP #[regex(r"&[=!<>*/%|?$^~+\-.]*", priority = 1)],
         /// Any other operator spelling (`~=`, `|>`, `>>`), so the table does
         /// not need a dedicated token kind for every entry. Greedy, but `-`, `+` and
@@ -239,22 +238,13 @@ kind_table! {
         /// `{a=.b}` have to keep lexing as a sign, a product and a field, and
         /// maximal munch would otherwise swallow them into one spelling nobody
         /// declared.
-        // `?` is deliberately *not* in this class. Every operator that
-        // contains one — `?`, `<?`, `?>`, `<?>`, `??`, `&?` — has its own token
+        // `?` is deliberately *not* in this class. `??` has its own token
         // above, so all the class could do with it is swallow the `?` of a type
         // variable: `{ id = int |?r }` lexed as `|?` then `r`, and the row tail
         // was lost. Leaving it out makes `|` a `Bar` and `?r` a `TyVar`.
         Op OP #[regex(r"[=!<>*/%|$^~]+", priority = 1)],
 
         QuestionQuestion OP #[token("??")],
-        /// `right ? on` — `inner right on`
-        Question OP #[token("?")],
-        /// `right <? on` — `leftJoin right on`
-        LtQuestion OP #[token("<?")],
-        /// `right ?> on` — `rightJoin right on`
-        QuestionGt OP #[token("?>")],
-        /// `right <?> on` — `fullJoin right on`
-        LtQuestionGt OP #[token("<?>")],
         Dollar OP #[token("$")],
         Bar #[token("|")],
 
@@ -443,7 +433,7 @@ mod tests {
         let expected = "\
             Whitespace Comment BlockComment UnterminatedComment ImportKw AsKw SqlKw PrimitiveKw CaseKw FatArrow Arrow ComposeRight \
             AndAnd OrOr EqEq NotEq Diamond LtEq GtEq Lt Gt PlusPlus Plus Minus Star Slash Percent AmpOp Op \
-            QuestionQuestion Question LtQuestion QuestionGt LtQuestionGt Dollar Bar LParen RParen \
+            QuestionQuestion Dollar Bar LParen RParen \
             LBrace RBrace LBracket RBracket Comma Eq Colon Semicolon Field LeftField RightField \
             Ident PolyTyVar TyVar Int Float String UnterminatedString Error LetKw SourceFile ImportDecl \
             Definition TypeAnn TyApp TyRecord TyField TyFun TyParen TyStr TyNat Lambda BinExpr App \

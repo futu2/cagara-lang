@@ -15,8 +15,8 @@ have been checked against that database engine.
 
 The first three rows are the `VERIFIED` table in
 [`crates/cagara-sql/tests/engines.rs`](../crates/cagara-sql/tests/engines.rs), which a
-test keeps in step with the dialects the crate accepts: a new target has to say which of
-the three it is. The distinction matters — an emulation proves the SQL *means* the same
+test keeps in step with [`cagara_sql::DIALECT_NAMES`](../crates/cagara-sql/src/lib.rs):
+a new target has to be added to that list and say which of the three rows it is. The distinction matters — an emulation proves the SQL *means* the same
 thing, not that the target *accepts* it. MariaDB rejects a `GROUPS` frame outright and
 refuses a `range` frame with two sort keys, and no amount of translation could have shown
 either; see [`ENGINE-TESTS.md`](ENGINE-TESTS.md).
@@ -50,11 +50,11 @@ inherits whichever family happened to claim it. That is not hypothetical: the
 | exact decimal `avg` | — | PostgreSQL, DuckDB | other targets (including generic ANSI) |
 | `FULL [OUTER] JOIN` | everything else | MySQL, Doris, SingleStore, StarRocks | — |
 | `ROLLUP` / `CUBE` | everything else | SQLite, MySQL, Doris, SingleStore, StarRocks | — |
-| `GROUPS` frame | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Oracle, Spark, Databricks | — | MySQL family, T-SQL, Fabric, BigQuery, Snowflake, Redshift, Teradata, Hive |
+| `GROUPS` frame | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Oracle, Spark, Databricks, Materialize, RisingWave | — | MySQL family, T-SQL, Fabric, BigQuery, Snowflake, Redshift, Teradata, Hive |
 | `RANGE` frame | every target whose `NULLS LAST` is native | — | every target that emulates `NULLS LAST` with a second sort key |
 | `QUALIFY` | DuckDB, Snowflake, BigQuery, Teradata | everywhere else (a derived table) | — |
-| `FILTER (WHERE …)` | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Snowflake, Redshift | everywhere else (`SUM(CASE WHEN …)`) | — |
-| `list` / arrays | ANSI, PostgreSQL, DuckDB | — | everywhere else |
+| `FILTER (WHERE …)` | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Snowflake, Redshift, Materialize, RisingWave | everywhere else (`SUM(CASE WHEN …)`) | — |
+| `list` / arrays | ANSI, PostgreSQL, DuckDB, Materialize, RisingWave | — | everywhere else |
 | exact `DECIMAL(p, s)` | everything else | — | SQLite |
 
 The `RANGE` row is derived rather than listed twice: a dialect needs the second sort
@@ -135,7 +135,7 @@ follows:
 
 | function | the divergence | what the language does |
 |---|---|---|
-| `like` | SQLite's `LIKE` is case-insensitive for ASCII unless the connection sets `PRAGMA case_sensitive_like` | a `GLOB` with the pattern translated (`%`→`*`, `_`→`?`, literal `*`/`?`/`[` escaped), because `GLOB` is the case-sensitive matcher SQLite has |
+| `like` | SQLite's `LIKE` is case-insensitive for ASCII unless the connection sets `PRAGMA case_sensitive_like`; the MySQL family follows the column collation, which is usually case-insensitive | SQLite gets a `GLOB` with the pattern translated (`%`→`*`, `_`→`?`, literal `*`/`?`/`[` escaped), because `GLOB` is the case-sensitive matcher SQLite has. The MySQL family keeps `LIKE`: forcing a binary collation there is not written yet, so a case-insensitive column makes `like` behave like `ilike` on MariaDB |
 | `lpad`, `rpad` | SQLite has neither `LPAD` nor `REPEAT` | `HEX(ZEROBLOB(n))` is `0` repeated `2n` times, so replacing each `0` with the fill gives the padding; `SUBSTR` takes the missing part |
 | `random` | SQLite's `random()` returns an integer | mask to 31 bits and divide by `2147483648.0`; even the largest masked value is strictly below `1` |
 | `reverse` | SQLite has no `REVERSE` | a scalar subquery carrying its own `WITH RECURSIVE`, walking the characters from the end |

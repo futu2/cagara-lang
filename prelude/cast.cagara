@@ -7,8 +7,8 @@
 -- Explicit casts are deliberately named by their result type. There is no
 -- implicit conversion between ordinary expressions.
 
---- Render a value as a string, overloading `int`, `float`, `date`, `timestamp`
---- and `bool`. The bool form is the conditional it always was — `ifThenElse x
+--- Render a value as a string, overloading `int`, `float`, `decimal p s`,
+--- `date`, `timestamp` and `bool`. The bool form is the conditional it always was — `ifThenElse x
 --- "true" "false"`, which emits the same `CASE` — because engines disagree about
 --- how they print a boolean, and a template would have been a second spelling of
 --- `ifThenElse` for one type.
@@ -87,11 +87,11 @@ tryBoolTrue : expr col ?r string -> expr col ?r (maybe bool) = s =>
 tryBoolFalse : expr col ?r string -> expr col ?r (maybe bool) = s =>
   case { inList ["false", "f", "no", "n", "0"] (lower s) => just false; true => nothing }
 
---- `toDecimal precision scale x` gives a value an exact SQL type. Money is the
---- reason: plain `FLOAT` is binary floating point, so sums of it drift, while
---- `DECIMAL(18, 2)` is exact. The *language* type stays `float` — there is no
---- separate decimal scalar — so this changes the SQL type without adding one.
---- Usable from `string`, `int` and `float` sources.
+--- `toDecimal precision scale x` gives a value the language's exact scalar,
+--- `decimal p s` (SQL `DECIMAL(p,s)`). Money is the reason: plain `FLOAT` is
+--- binary floating point, so sums of it drift, while `DECIMAL(18, 2)` is exact.
+--- Usable from `string`, `int`, `float` and another `decimal` source; the last
+--- re-scales, and its result parameters are its own.
 toDecimal : expr col ?r int
     -> expr col ?r int
     -> expr col ?r string

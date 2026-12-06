@@ -162,6 +162,14 @@ const VERIFIED: &[(&str, Verified)] = &[
     ("teradata", Verified::Text),
     ("redshift", Verified::Text),
     ("oracle", Verified::Text),
+    ("dremio", Verified::Text),
+    ("drill", Verified::Text),
+    ("druid", Verified::Text),
+    ("exasol", Verified::Text),
+    ("materialize", Verified::Text),
+    ("prql", Verified::Text),
+    ("risingwave", Verified::Text),
+    ("tableau", Verified::Text),
 ];
 
 /// The table above covers every dialect the crate accepts, and no dialect claims
@@ -174,33 +182,11 @@ const VERIFIED: &[(&str, Verified)] = &[
 #[test]
 fn every_dialect_says_what_verifies_it() {
     // The crate's own list, so a dialect added to it and not here fails.
-    let accepted: Vec<&str> = [
-        "ansi",
-        "postgres",
-        "duckdb",
-        "sqlite",
-        "mysql",
-        "trino",
-        "spark",
-        "bigquery",
-        "snowflake",
-        "tsql",
-        "athena",
-        "presto",
-        "clickhouse",
-        "databricks",
-        "doris",
-        "fabric",
-        "hive",
-        "singlestore",
-        "starrocks",
-        "teradata",
-        "redshift",
-        "oracle",
-    ]
-    .into_iter()
-    .filter(|d| Dialect::from_str(d).is_some())
-    .collect();
+    let accepted: Vec<&str> = cagara_sql::DIALECT_NAMES
+        .iter()
+        .copied()
+        .filter(|d| Dialect::from_str(d).is_some())
+        .collect();
     let claimed: Vec<&str> = VERIFIED.iter().map(|(d, _)| *d).collect();
     for d in &accepted {
         assert!(
@@ -2126,8 +2112,8 @@ fn a_parsed_and_printed_date_agrees_on_the_engines() {
 #[test]
 fn singleton_lists_and_exact_decimal_means_match_their_types() {
     let src = r#"t : query { id = int, x = maybe (decimal 38 2) } = table "" "vals"
-wrap = q => q & mapValue "list"
-lists = t & order [asc .id] & wrap & select { n = listLength .x, first = listAt 1 .id }
+lists = t & order [asc .id] & select { x = [.x], id = [.id] }
+       & select { n = listLength .x, first = listAt 1 .id }
 means = t & agg { x = filtered (.id != 4) (distinctAgg (avg .x)), none = filtered (.id == 1) (avg .x) }
 empty = t & where false & agg { x = avg .x }
 windowed = t & select { id = .id, x = over { partition = [.id] } (avg .x) } & order [asc .id]
@@ -2459,7 +2445,6 @@ INSERT INTO public.orders VALUES
 const REPORT_CASES: &[(&str, &[&str], bool)] = &[
     // Adult, active users, ordered by the uppercased label, capped at 10.
     ("adults", &["1|ANN|35", "4|DEE|42"], false),
-    ("adults_short", &["1|ANN|35", "4|DEE|42"], false),
     // Only users with at least five paid orders; `ann` has six, `cy` one.
     ("revenue", &["1|210.0|6"], true),
     // Orders 3 and 5 tie for the third slot by date; the higher ID wins.
@@ -2499,11 +2484,10 @@ const REPORT_CASES: &[(&str, &[&str], bool)] = &[
         &["1|210.0|6", "2|0.0|0", "3|150.0|2", "4|90.0|1"],
         true,
     ),
-    // The shorthand spelling of the same, restricted to active users and
-    // ordered by the descending total.
+    // The same report restricted to active users, paged in id order.
     (
         "active_totals",
-        &["1|ann|210.0", "4|dee|90.0", "2|bob|0.0"],
+        &["1|ann|210.0", "2|bob|0.0", "4|dee|90.0"],
         false,
     ),
 ];

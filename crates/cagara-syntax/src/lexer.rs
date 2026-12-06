@@ -381,36 +381,24 @@ mod tests {
     }
 
     #[test]
-    fn stage_join_and_coalesce_operators() {
+    fn pipeline_and_coalesce_operators() {
         use Token::*;
         assert_eq!(
-            kinds("&= &? &* &. &- &+ ?? ? <? ?> <?> && <= <>"),
+            kinds("& &= &? &+ ?? && <= <>"),
             vec![
                 AmpOp,
                 AmpOp,
                 AmpOp,
                 AmpOp,
-                AmpOp,
-                AmpOp,
                 QuestionQuestion,
-                Question,
-                LtQuestion,
-                QuestionGt,
-                LtQuestionGt,
                 AndAnd,
                 LtEq,
                 Diamond
             ]
         );
-        // Join operators next to join-side fields, and operator names.
-        assert_eq!(
-            kinds("<?.<a ?>.>b"),
-            vec![LtQuestion, LeftField, QuestionGt, RightField]
-        );
-        assert_eq!(
-            kinds("_&?_ _<?>_ _??_ _&._ _&+_"),
-            vec![Ident, Ident, Ident, Ident, Ident]
-        );
+        // A join-side field is not an operator token.
+        assert_eq!(kinds(".<a .>b"), vec![LeftField, RightField]);
+        assert_eq!(kinds("_&_ _&&_ _??_ _+_"), vec![Ident, Ident, Ident, Ident]);
     }
 
     /// A stage shorthand must not swallow the `&` of the next stage, and `&+`
@@ -477,16 +465,8 @@ mod tests {
         assert_eq!(kinds("a<>-b"), vec![Ident, Diamond, Minus, Ident]);
         // Named operators still win over the generic rule.
         assert_eq!(
-            kinds("== >>> ?? <?> $ | ||"),
-            vec![
-                EqEq,
-                ComposeRight,
-                QuestionQuestion,
-                LtQuestionGt,
-                Dollar,
-                Bar,
-                OrOr
-            ]
+            kinds("== >>> ?? $ | ||"),
+            vec![EqEq, ComposeRight, QuestionQuestion, Dollar, Bar, OrOr]
         );
     }
 }

@@ -14,8 +14,31 @@ impl<'w> Checker<'w> {
     }
 
     pub(crate) fn show_scheme(&mut self, s: &Scheme) -> String {
+        // A helper's column requirements are part of what its type *says*:
+        // `adult = .age >= 18` needs a row with `age`, and printing only
+        // `expr ?a ?b bool` hides the one fact a caller has to satisfy. The
+        // requirements are deferred constraints rather than a closed row (that
+        // is what keeps the subject's column order), so they are rendered onto
+        // the row variable they constrain here, at the printer, without putting
+        // the fields back into the type the unifier works with.
+        let mut rows: HashMap<u32, Vec<(String, Ty)>> = HashMap::new();
+        for constraint in &s.cons {
+            if let Cons::Field {
+                label,
+                value,
+                row: Ty::Gen(k),
+                ..
+            } = constraint
+            {
+                let fields = rows.entry(*k).or_default();
+                if !fields.iter().any(|(name, _)| name == label) {
+                    fields.push((label.clone(), value.clone()));
+                }
+            }
+        }
         let mut p = Printer {
             gens: s.gens.iter().map(|g| g.name.clone()).collect(),
+            rows,
             ..Printer::default()
         };
         let ty = p.ty(&s.ty, 0);
@@ -131,6 +154,10 @@ struct Printer {
     /// Signature names of a scheme's `Gen` variables; others get fresh names.
     gens: Vec<Option<String>>,
     gen_names: HashMap<u32, String>,
+    /// Deferred column requirements on a row variable, rendered as the open
+    /// row they describe. Keyed by `Gen`; empty for diagnostics, which have no
+    /// scheme to read the constraints from.
+    rows: HashMap<u32, Vec<(String, Ty)>>,
 }
 
 impl Printer {
@@ -169,17 +196,24 @@ impl Printer {
             // reason: the printed signature is meant to be paste-able. The name
             // is stored without the sigil so the two sources of a name — a
             // signature's own `?r` and a generated one — agree.
+            Ty::Gen(k) if self.rows.contains_key(k) => {
+                // Fields first, then the tail's name: that is the order the old
+                // `{ field | ?tail }` row allocated its variables, so a printed
+                // scheme keeps the names it had before the requirement became
+                // deferred.
+                let fields: Vec<String> = self.rows[k]
+                    .clone()
+                    .iter()
+                    .map(|(n, v)| format!("{n} = {}", self.ty(v, 0)))
+                    .collect();
+                let name = self.gen(*k);
+                format!("{{ {} | ?{name} }}", fields.join(", "))
+            }
             Ty::Gen(k) => format!("?{}", self.gen(*k)),
             // A `symbol ?k` parameter: print the surface form, not the internal
-            // marker, so a helper's signature reads the way it is written. A
-            // `valueLabel ?w` is the same kind of position for `mapValue`.
-            Ty::Con(n @ ("keyLabel" | "valueLabel"), args) if args.len() == 1 => {
-                let surface = if *n == "valueLabel" {
-                    "valueLabel"
-                } else {
-                    "symbol"
-                };
-                format!("{surface} {}", self.ty(&args[0], 2))
+            // marker, so a helper's signature reads the way it is written.
+            Ty::Con(n @ "keyLabel", args) if args.len() == 1 => {
+                format!("symbol {}", self.ty(&args[0], 2))
             }
             // The label-driven mappers are spelled `prependSym k` / `appendSym k`
             // at the source; the internal names would leak a representation

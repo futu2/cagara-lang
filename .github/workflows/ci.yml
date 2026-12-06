@@ -38,9 +38,10 @@ jobs:
           grep -q "toolchain: \"$pin\"" .github/workflows/release.yml
       - uses: Swatinem/rust-cache@v2
       # `cargo-nextest` is the only test runner this project uses — locally and
-      # here. It runs each test in its own process and the workspace's 19 test
-      # binaries concurrently, which is 47 s against `cargo test`'s 103 s; the
-      # equivalent by hand is `scripts/parallel-test.sh`, and having one runner
+      # here. It runs each test in its own process and the workspace's 25 test
+      # binaries concurrently, where `cargo test` runs the binaries one after
+      # another and leaves the cores idle; the ratio is the point, and the
+      # equivalent by hand is `scripts/parallel-test.sh`. Having one runner
       # means a green local run and a green CI run mean the same thing.
       #
       # `install-action` fetches a prebuilt binary and is checksummed; a

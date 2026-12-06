@@ -199,38 +199,21 @@ query; `select` takes a query and a record of fields and returns a query.
 subject comes last — the same convention as the whole prelude, and the reason
 partial application works so well (see [section 12](#12-functions-types-and-the-prelude)).
 
-### Two spellings per stage, and one meaning
+### One spelling per stage
 
-A stage can be written by name — `q & where p` — or with its shorthand —
-`q &? p`. They are the same call: the shorthand is a one-line wrapper in the
-prelude (`_&?_ : query ?r -> expr ?r bool -> query ?r = q => p => where p q`), not a
-second implementation, so it carries `where`'s signatures (including its `maybe
-bool` one), its phases, and its SQL. Nothing can drift.
+A stage is a named definition applied with `&`: `q & where p` means `where p q`.
+There is no alias family and no join symbols. The language used to carry ten
+stage aliases (`&?`, `&=`, `&+`, `&*`, `&.`, `&-`, `&|`, `&!`, `&^`, `&~`) and
+four join symbols (`?`, `<?`, `?>`, `<?>`); a scan of the author's 736-file port
+found eleven uses of the aliases and none of the join symbols, against 379 named
+stage links. A second spelling for every operation is a second grammar to learn,
+parse, format and document, so the named stage is the only spelling now:
 
-| Shorthand | Named form |
-| --- | --- |
-| `&?` | `where` |
-| `&=` | `select` |
-| `&+` | `update` |
-| `&*` | `agg` |
-| `&.` | `order` |
-| `&-` | `limit` |
-| `&\|` | `union` |
-| `&!` | `unionAll` |
-| `&^` | `intersect` |
-| `&~` | `except` |
+```text
+users & where .active & innerJoin orders (.<id == .>user_id) & limit 10
+```
 
-The joins have their own level, one looser than the pipe, so `q & orders ? on`
-keeps the join on the right:
-
-| Shorthand | Named form | Keeps |
-| --- | --- | --- |
-| `?` | `innerJoin` | matching rows only |
-| `<?` | `leftJoin` | all left rows |
-| `?>` | `rightJoin` | all right rows |
-| `<?>` | `fullJoin` | all rows from both |
-
-And four expression operators besides arithmetic and comparison:
+The operators besides arithmetic and comparison are:
 
 | Operator | Named form | Meaning |
 | --- | --- | --- |
@@ -241,14 +224,6 @@ And four expression operators besides arithmetic and comparison:
 | `++` | `concat a b` | string concatenation |
 | `<>` | — | combine: concatenation, or first-present on `maybe string` |
 
-An earlier version of the language deleted the shorthands. The reason given was
-that they were used far less often than the named stages — which was true — but
-the reason they were *untrustworthy* was different: each one was its own
-`primitive`, so a shorthand could accept a predicate the stage it spelled would
-refuse, and one of them quietly meant the wrong join. The fix is the wrapper
-above, and `every_stage_shorthand_writes_the_same_sql` in `cagara-sql` now pins
-each spelling to its named form by compiling both and comparing the SQL.
-
 #### Why the operator table still exists
 
 Precedence is a property of the language, not of a module: it has to be known
@@ -257,8 +232,8 @@ before a file is read, so no `infixl` line can declare it. The table in
 error pointing at the operator rather than a silently different parse:
 
 ```cagara-fragment
-bad = users &? 5   -- type error: `5` is not a predicate
-bad = users &~ 5   -- type error: `5` is not a query
+a = 1 + 2 * 3   -- 7: `*` binds tighter than `+`
+b = f $ g x     -- f (g x)
 ```
 
 What each operator *means* is an ordinary prelude definition (`_&&_`, `_++_`,
@@ -315,8 +290,7 @@ file cannot declare an operator or change one's level.
 | 13 | `==` `!=` `<` `<=` `>` `>=` | left |
 | 11 | `&&` | left |
 | 9 | `\|\|` | left |
-| 3 | `?` `<?` `?>` `<?>` (joins) | left |
-| 1 | `&` and the stage shorthands | left |
+| 1 | `&` | left |
 | 0 | `$` | right |
 
 Two consequences worth remembering:
@@ -331,10 +305,9 @@ b = t & select { l = .first <> " " <> .last }
 
 This table is a summary, not the definition: an operator's precedence is what
 the compiler's fixed table says. Every operator is fixed there — arithmetic,
-comparison, logic and concatenation, the pipeline, the joins, and all four
-combinators (`&`, `$`, `>>>`, `<<<`) alike — and the prelude supplies their
-meanings (see
-[Two spellings per stage](#two-spellings-per-stage-and-one-meaning)). The gaps
+comparison, logic and concatenation, the pipeline, and all four combinators
+(`&`, `$`, `>>>`, `<<<`) alike — and the prelude supplies their meanings (see
+[One spelling per stage](#one-spelling-per-stage)). The gaps
 in the numbering leave room for the operators Cagara has that Haskell does not.
 The words `infixl` and `infixr` below are Haskell's names for associativity,
 used only to compare the two languages; they are not Cagara syntax.
@@ -536,20 +509,15 @@ decide which columns to publish.
 public_users = schema.users & select { .id, display_name = .name }
 ```
 
-The pipeline shorthand for `update` is `&+`, so the two definitions below are
-the same query:
+The stage is written by name; there is no operator alias for it:
 
 ```cagara-fragment
-long_form  = users & update { name = upper .name } & select {.id, .name}
-short_form = users &+ { name = upper .name } &= {.id, .name}
+public = users & update { name = upper .name } & select {.id, .name}
 ```
 
 ```sql
 SELECT id, UPPER(name) AS name FROM public.users;
 ```
-
-`&+` is easy to confuse with `&=`, so remember that the symbol points at the
-operation: `&+` adds to the row, `&=` writes the row.
 
 ### The `{.name}` shorthand
 
@@ -1044,19 +1012,14 @@ user_orders =
   & select { id = .id, amount = .amount }
 ```
 
-| Function | Shorthand | Keeps |
-|---|---|---|
-| `innerJoin q on` | `?` | only matching rows |
-| `leftJoin q on` | `<?` | all left rows |
-| `rightJoin q on` | `?>` | all right rows |
-| `fullJoin q on` | `<?>` | all rows from both |
-| `semiJoin q on` | — | left rows with a match (left columns only) |
-| `antiJoin q on` | — | left rows with no match (left columns only) |
-
-```cagara-fragment
--- The same join written with the shorthand.
-user_orders = users & orders ? .<id == .>user_id
-```
+| Function | Keeps |
+|---|---|
+| `innerJoin q on` | only matching rows |
+| `leftJoin q on` | all left rows |
+| `rightJoin q on` | all right rows |
+| `fullJoin q on` | all rows from both |
+| `semiJoin q on` | left rows with a match (left columns only) |
+| `antiJoin q on` | left rows with no match (left columns only) |
 
 Using a plain `.x` in a join predicate is a specific, helpful error:
 
@@ -1240,17 +1203,8 @@ unlike aggregates, a window may be *composed*: `rowNumber spec + 1` is fine.
 Set operations combine two queries that have **the same columns** — the same names
 with the same types, matched by name, so the two may list them in either order. The
 result keeps the columns and order of the subject, which is the query written first
-(`users &| vips` answers in `users`' order):
-
-```cagara-fragment
-everyone = users &| vips        -- union
-both     = users &^ vips        -- intersect
-rest     = users &~ vips        -- except
-allUsers = users &! vips        -- unionAll
-```
-
-Each one also has a named function. A stage takes its subject **last**, and for
-a set operation the subject is the left operand:
+(`users & union vips` answers in `users`' order). A stage takes its subject
+**last**, and for a set operation the subject is the left operand:
 
 ```cagara-fragment
 everyone = union vips users          -- users UNION vips
@@ -1260,10 +1214,9 @@ allUsers = unionAll vips users       -- users UNION ALL vips
 ```
 
 The result keeps the columns and order of the subject — the query the pipeline
-supplies — and *both spellings agree*: `users &~ vips` is `users EXCEPT vips`,
-the same query as `except vips users`. Only `except` and `intersect` can tell the
-two operands apart — `union` and `unionAll` are commutative, so their order is
-not observable.
+supplies — so `users & except vips` is the same query as `except vips users`.
+Only `except` and `intersect` can tell the two operands apart — `union` and
+`unionAll` are commutative, so their order is not observable.
 
 `union` removes duplicate rows, while `unionAll` preserves them.
 
@@ -1298,8 +1251,8 @@ elements are still homogeneous, so `inList [1, 2.0] .id` is a type error.
 
 The prelude — `prelude/core.cagara` (general function combinators) and the SQL/
 query files beside it (`query.cagara`, `join.cagara`, `aggregate.cagara`,
-`scalar.cagara`, `text.cagara`, `math.cagara`, `cast.cagara`, `date.cagara`,
-`shorthand.cagara`) — is imported into every module automatically. The files are
+`scalar.cagara`, `text.cagara`, `math.cagara`, `cast.cagara`, `date.cagara`) —
+is imported into every module automatically. The files are
 joined in a fixed order and checked as one module. It is ordinary
 Cagara — you can read it, and it is the best reference for what is available.
 It is built on the `sql "..."` and `primitive "..."` **body forms**, which are
@@ -1406,8 +1359,8 @@ A name defined more than once, each with a type signature, is an **overload
 set**. The compiler picks the definition whose signature fits each use:
 
 ```cagara-fragment
-_+_ : expr ?g r int -> expr ?g r int -> expr ?g r int
-_+_ : expr ?g r float -> expr ?g r float -> expr ?g r float
+_+_ : expr ?g ?r int -> expr ?g ?r int -> expr ?g ?r int
+_+_ : expr ?g ?r float -> expr ?g ?r float -> expr ?g ?r float
 ```
 
 This is how `+` works on both numeric types while still refusing to mix them.
@@ -2097,7 +2050,9 @@ and `LIMIT` boundaries.
 cagara <file.cagara> [--dialect NAME] [--only DEF] [--arg VALUE]… [--param NAME[=VALUE]]…
                      [--pretty] [--optimize] [--types] [--list]
 cagara fmt [--check] <files...>
-cagara doc [<files...|->] [--json] | --prelude | --check
+cagara doc <files...|-> [--json]
+cagara doc --prelude
+cagara doc <files...> --check
 cagara check [--json] <path>...
 cagara lsp
 cagara --version
@@ -2116,7 +2071,7 @@ cagara --version
 
 The full description of each flag — the literal forms `--arg` and `--param`
 accept, what `--only alias.DEF` reaches, and the exit codes of `check` — is in
-[the reference](CAGARA.md#86-tooling).
+[the reference](../CAGARA.md#86-tooling).
 
 A file is compiled for its **entry point**, the definition named `main`:
 that is the one statement printed, so helpers do not bury the answer, and a
@@ -2267,9 +2222,9 @@ the computation one stage earlier.
 - Name intermediate stages. A window that is filtered later deserves its own
   definition (`ranked`, then `top3`), for the same reason the compiler requires
   it.
-- Reach for the `&?` / `&=` / `&+` shorthands only once a pipeline is long enough
-  that the punctuation is clearer than the words. Spelling out `update` is worth
-  it when the row merge is the point of the stage.
+- Name each stage. A long pipeline is easier to read when every line says what
+  the operation is (`where`, `select`, `agg`) rather than hiding it in
+  punctuation; there is one spelling per stage, so the name is always available.
 - Annotate helper functions' types when they are not obvious; signatures are
   what make overloading work predictably.
 
@@ -2278,7 +2233,7 @@ the computation one stage earlier.
 ## 20. Where to go next
 
 - [`examples/report.cagara`](../examples/report.cagara) — filtering, aggregation,
-  windows, joins, nulls, and shorthands in one file; compiled and executed
+  windows, joins, and nulls in one file; compiled and executed
   against SQLite, DuckDB and PostgreSQL by the test suite.
 - [`examples/public.cagara`](../examples/public.cagara) and
   [`schema.cagara`](../examples/schema.cagara) — modules.
@@ -2296,8 +2251,7 @@ the computation one stage earlier.
   [`scalar.cagara`](../prelude/scalar.cagara),
   [`text.cagara`](../prelude/text.cagara),
   [`math.cagara`](../prelude/math.cagara),
-  [`cast.cagara`](../prelude/cast.cagara),
-  [`date.cagara`](../prelude/date.cagara) and
-  [`shorthand.cagara`](../prelude/shorthand.cagara) for the SQL vocabulary.
+  [`cast.cagara`](../prelude/cast.cagara) and
+  [`date.cagara`](../prelude/date.cagara) for the SQL vocabulary.
 - [`docs/PLAN.md`](PLAN.md) — design and architecture, including the type
   system and the lowering rules.

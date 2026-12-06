@@ -78,11 +78,13 @@ length : expr ?g ?r string -> expr ?g ?r int = sql "CAGARA_LENGTH($1)"
 --- comes first to keep the subject last; for a plain substring test use
 --- `contains`.
 ---
---- Case-sensitive everywhere, including SQLite. SQLite's own `LIKE` is
---- case-insensitive for ASCII unless the connection turns that off, so the
---- template is `CAGARA_LIKE` and the SQLite spelling is a `GLOB` with the pattern's
---- metacharacters translated. Without that, the same program matched `"ABC"`
---- there and did not on every other engine.
+--- Case-sensitive on SQLite and on the engines the suite runs it on, with one
+--- exception: MySQL and MariaDB follow the column's collation, which is usually
+--- case-insensitive, and no rewrite is applied there. SQLite's own `LIKE` is
+--- case-insensitive for ASCII unless the connection turns that off, so its
+--- spelling is a `GLOB` with the pattern's metacharacters translated. Without
+--- that, the same program matched `"ABC"` there and did not on every other
+--- engine.
 like : expr ?g ?r string -> expr ?g ?r string -> expr ?g ?r bool = sql "CAGARA_LIKE($1, $2)"
 
 --- Case-insensitive `like`. Not every engine has `ILIKE`, so the template is

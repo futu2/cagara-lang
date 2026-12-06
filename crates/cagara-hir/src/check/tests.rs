@@ -441,6 +441,37 @@ fn row_polymorphic_predicate() {
     );
 }
 
+/// A stage that *reads* a column does not reorder the row it reads from.
+///
+/// The predicate was checked before its subject, and a column reference used to
+/// bind its row to `{ that column | ?tail }` immediately — so closing the tail
+/// appended the subject's remaining fields after the column, and `where (.age >
+/// 1)` printed `{ age, id, name, active }` while the SQL selected `id, name,
+/// age, active`. The reference is now a *requirement* (`Cons::Field`), so the
+/// subject's closed row decides the order and the requirement only says the
+/// column exists.
+#[test]
+fn a_column_read_keeps_the_subjects_order() {
+    for body in [
+        "where (.age > 1)",
+        "where (.active)",
+        "order [asc .age]",
+        "order [desc .name, asc .age]",
+    ] {
+        assert_eq!(
+            ty(&format!("q = users & {body}\n"), "q"),
+            "query { id = int, name = string, age = int, active = bool }",
+            "{body}"
+        );
+    }
+    // The same rule with a stage that adds a column: the added one is last,
+    // where `update` put it, not first where the read found it.
+    assert_eq!(
+        ty("q = users & update { up1 = .id } & where (.up1 > 0)\n", "q"),
+        "query { id = int, name = string, age = int, active = bool, up1 = int }"
+    );
+}
+
 #[test]
 fn aggregate_types_print_wrapped() {
     // The result is printed wrapped in `maybe`; the input's variable letter is
@@ -618,8 +649,8 @@ fn a_stage_with_no_argument_says_what_it_needs() {
         assert!(e.contains("`&` supplies the query"), "{e}");
     }
     // A stage that *has* its argument is untouched, and so is a prelude definition that
-    // is itself stage-shaped — `_&|_ : query ?s -> query ?r -> query ?r` is reconciled with
-    // its own signature on every check, and the arity test is what keeps it out.
+    // is itself stage-shaped — `union : query ?b -> query ?a -> query ?a` is reconciled
+    // with its own signature on every check, and the arity test is what keeps it out.
     for src in [
         "q = users & where (.age > 1) & select { x = .id } & order [asc .x] & limit 5 & offset 1\n",
         "q = users & union users\n",
@@ -847,7 +878,7 @@ fn mixing_join_side_and_plain_columns_is_explained() {
     // The reverse direction: a join-side column next to a plain one.
     let e = err("q = users & innerJoin orders (.x == .>user_id)\n", "q");
     assert!(
-        e.contains("cannot mix join-side columns") && e.contains("`.<x`"),
+        e.contains("which input") && e.contains("`.<x`") && e.contains("`.>x`"),
         "{e}"
     );
     // And in a `where`, where there is no join row at all — so the message says
@@ -1125,7 +1156,7 @@ fn case_rejects_a_nullable_condition() {
         "q",
     );
     assert!(
-        e.contains("non-null") && e.contains("??") || e.contains("coalesce"),
+        e.contains("non-null") && (e.contains("??") || e.contains("coalesce")),
         "{e}"
     );
     // `coalesce` clears it, and what the arm *produces* may be a `maybe` as
@@ -1287,11 +1318,11 @@ fn a_parameter_annotation_can_relate_rows() {
     assert_eq!(ty(src, "keep"), "expr col ?a bool -> query ?a -> query ?a");
     assert_eq!(
         ty(src, "a"),
-        "query { active = bool, id = int, name = string, age = int }"
+        "query { id = int, name = string, age = int, active = bool }"
     );
     assert_eq!(
         ty(src, "b"),
-        "query { amount = float, id = int, user_id = int, status = string }"
+        "query { id = int, user_id = int, amount = float, status = string }"
     );
     // A row variable in an annotation is *filled* by the argument, so the
     // body can read the columns of the row it received. A signature's `r`
@@ -1401,8 +1432,10 @@ fn join_errors() {
     // Comparing an `int` key to a `string` one: `==` is an overload set, so the
     // message lists the candidates and names the argument that disagrees.
     let e = err("q = orders & innerJoin users (.<user_id == .>name)\n", "q");
+    // The two columns' types meet in `==`'s single type parameter, so the
+    // disagreement is reported at the column that carries the other type.
     assert!(
-        e.contains("no overload of `==` matches") && e.contains("argument 1 expects"),
+        e.contains("field `name`") && e.contains("type mismatch"),
         "{e}"
     );
     assert!(
@@ -1501,7 +1534,7 @@ fn field_records_check_without_a_projection_primitive() {
         assert!(why.contains(reason), "{src}: {why}");
     }
     assert_eq!(
-        ty("q = users &+ { pos = rowNumber {} }\n", "q"),
+        ty("q = users & update { pos = rowNumber {} }\n", "q"),
         "query { id = int, name = string, age = int, active = bool, pos = int }"
     );
 }
@@ -3147,64 +3180,6 @@ fn an_omit_node_records_the_removed_column() {
 }
 
 #[test]
-fn a_deferred_wrapper_travels_in_the_scheme() {
-    // `mapValue`'s witness is a label in its type now, so a helper whose
-    // wrapper is a parameter checks — the rule travels in the definition's
-    // scheme and each use instantiates it with its own wrapper. Before the
-    // witness was in the type this was impossible: the wrapper was read at the
-    // application, so a helper's parameter had nothing to bind.
-    let src = "mv = w => q => q & mapValue w\n\
-               a = users & mv \"nullable\"\n\
-               b = users & mv \"list\"\n";
-    assert_eq!(
-        row_of(src, "a"),
-        vec![
-            "id = maybe int",
-            "name = maybe string",
-            "age = maybe int",
-            "active = maybe bool"
-        ]
-    );
-    // The same helper at another wrapper gives that wrapper's row, with no
-    // trace of the first use.
-    assert_eq!(
-        row_of(src, "b"),
-        vec![
-            "id = list int",
-            "name = list string",
-            "age = list int",
-            "active = list bool"
-        ]
-    );
-    // An unknown wrapper is still the stage's own error, reported at the use.
-    let e = err(
-        "mv = w => q => q & mapValue w\nmain = users & mv \"nope\"\n",
-        "main",
-    );
-    assert!(e.contains("nope"), "{e}");
-}
-
-#[test]
-fn a_map_value_node_records_the_wrapped_row() {
-    let users: Vec<String> = ["id", "name", "age", "active"].map(str::to_string).to_vec();
-    let nodes = row_stage_nodes("q = users & mapValue \"nullable\"\n", "q");
-    assert_eq!(nodes.len(), 1, "{nodes:?}");
-    assert_eq!(nodes[0].0, RowStage::MapValue);
-    assert_eq!(nodes[0].1.as_ref(), Some(&users));
-    assert_eq!(nodes[0].2.as_ref(), Some(&users));
-    // Every wrapper the type-level table names is accepted by the stage too,
-    // `id` included: the stage's decode and the checker's reducer share one
-    // table, so they cannot disagree about a wrapper. No wrapper renames a
-    // column, so the row's names are the input's in every case.
-    for wrapper in ["id", "list"] {
-        let src = format!("q = users & mapValue \"{wrapper}\"\n");
-        let nodes = row_stage_nodes(&src, "q");
-        assert_eq!(nodes.len(), 1, "{wrapper}: {nodes:?}");
-        assert_eq!(nodes[0].2.as_ref(), Some(&users), "{wrapper}");
-    }
-}
-
-#[test]
 fn two_key_stages_with_a_deferred_affix() {
     // The two programs the redesign exists for: a body that renames twice where
     // the first affix is a helper's parameter. `prefix`'s row rule belongs to
@@ -3426,57 +3401,17 @@ fn prefix_needs_a_literal() {
 }
 
 #[test]
-fn map_value_wraps_types() {
-    // AsNullable wraps each field type in maybe
-    assert_eq!(
-        ty("q = users & mapValue \"nullable\"\n", "q"),
-        "query { id = maybe int, name = maybe string, age = maybe int, active = maybe bool }"
-    );
-    // AsList wraps each field type in list
-    assert_eq!(
-        ty("q = users & mapValue \"list\"\n", "q"),
-        "query { id = list int, name = list string, age = list int, active = list bool }"
-    );
-    // Id leaves types unchanged
-    assert_eq!(
-        ty("q = users & mapValue \"id\"\n", "q"),
-        "query { id = int, name = string, age = int, active = bool }"
-    );
-}
-
-#[test]
-fn map_value_errors() {
-    let e = err("q = users & mapValue \"nope\"\n", "q");
-    assert!(e.contains("nope"), "{e}");
-    // The wrapper is read at the application, so it has to be a literal.
-    let e = err("q = users & mapValue (upper \"n\")\n", "q");
-    assert!(e.contains("literal"), "{e}");
-}
-
-#[test]
-fn polymorphic_map_value() {
-    // mapValue is also row-polymorphic through a helper.
-    assert_eq!(
-        ty(
-            "nullable = q => q & mapValue \"nullable\"\n\
-             q = users & nullable\n",
-            "q"
-        ),
-        "query { id = maybe int, name = maybe string, age = maybe int, active = maybe bool }"
-    );
-}
-
-#[test]
 fn compose_polymorphic_helpers() {
-    // Compose a key helper and a value helper.
+    // Compose two key helpers: each stage's own row rule is instantiated once
+    // per use, so the second consumes the first's output.
     assert_eq!(
         ty(
-                        "prefixAll = p => query => query & prefix p\n\
-             nullable = query => query & mapValue \"nullable\"\n\
-             q = users & prefixAll \"u_\" & nullable\n",
+            "prefixAll = p => query => query & prefix p\n\
+             suffixAll = s => query => query & suffix s\n\
+             q = users & prefixAll \"u_\" & suffixAll \"_v2\"\n",
             "q"
         ),
-        "query { u_id = maybe int, u_name = maybe string, u_age = maybe int, u_active = maybe bool }"
+        "query { u_id_v2 = int, u_name_v2 = string, u_age_v2 = int, u_active_v2 = bool }"
     );
 }
 
@@ -3613,7 +3548,7 @@ fn deferred_mapkey_polymorphic_helpers() {
 /// reduces once its inner row is closed, so a stage between the source and the
 /// rename that narrows the row — `order`'s sort key, `where`'s predicate — must
 /// still leave the term reducible by the time the row is used. It did not: the
-/// rename was lost, so the columns the `&=` operator could see were the
+/// rename was lost, so the columns the following `select` could see were the
 /// *pre-rename* ones and every renamed column was reported missing.
 #[test]
 fn a_key_stage_survives_the_stages_around_it() {
@@ -3637,7 +3572,7 @@ fn a_key_stage_survives_the_stages_around_it() {
     }
 
     // The renamed columns must be *usable*, not merely present in a printed
-    // type: reading one back through `&=` is what completion does.
+    // type: reading one back through `select` is what completion does.
     assert_eq!(
         ty(
             "q = users & order [asc .id] & prefix \"lit_\" & select {x = .lit_id}\n",
@@ -3664,7 +3599,7 @@ fn a_key_stage_survives_the_stages_around_it() {
 /// had simply forgotten a column read as a complaint about the query.
 ///
 /// A signature does not *narrow* a row; it has to match it. Narrowing is a
-/// projection, `& select { … }` or `&= { … }`, which is an operation on the row
+/// projection, `& select { … }`, which is an operation on the row
 /// rather than a claim about it. A key stage's rename is not an exception: it
 /// renames whatever row reaches it, so a one-column signature over a four-column
 /// pipeline is missing columns like any other.
@@ -3799,8 +3734,8 @@ fn compiles(src: &str, name: &str) -> Result<(), String> {
 /// variable?", so an unreduced `merge` was read as a *finished* row and the
 /// column the merge was about to contribute was reported missing. Only
 /// `select` asked the right question, which is why the same pipeline worked
-/// with `&=` and failed with `&+`, `&?`, `&.`, joins and `omit`. Every case
-/// below was a rejection before the fix.
+/// with `select` and failed with `update`, `where`, `order`, joins and `omit`.
+/// Every case below was a rejection before the fix.
 #[test]
 fn a_stage_sees_the_column_the_previous_stage_added() {
     for (helper, expected) in [
@@ -3812,11 +3747,11 @@ fn a_stage_sees_the_column_the_previous_stage_added() {
         // ... by a `where`, and by an `order`.
         (
             "h = q => q & update { up1 = .id } & where (.up1 > 0)\n",
-            "query { up1 = int | ?a }",
+            "query { id = int, name = string, age = int, active = bool, up1 = int }",
         ),
         (
             "h = q => q & update { up1 = .id } & order [asc .up1]\n",
-            "query { up1 = ?a | ?b }",
+            "query { id = int, name = string, age = int, active = bool, up1 = int }",
         ),
         // ... and as a join's left key.
         (
@@ -3847,16 +3782,15 @@ fn a_stage_sees_the_column_the_previous_stage_added() {
         );
     }
 
-    // A helper whose row is still open ends its type in an open tail (`| a`),
-    // exactly as the pre-existing `keyMap` helper
-    // `suffix \"_a\" & where (.id_a > 0)` does. That is the honest general
-    // form: the row the helper is handed is what completes it.
+    // The renamed row is the subject's row, so the helper hands back every
+    // column the subject declared, in the subject's order. A row requirement
+    // adds a column to look for; it does not add or reorder fields.
     assert_eq!(
         ty(
             "h = q => q & suffix \"_a\" & where (.id_a > 0)\nq = users & h\n",
             "q"
         ),
-        "query { id_a = int | ?a }"
+        "query { id_a = int, name_a = string, age_a = int, active_a = bool }"
     );
 }
 
@@ -4029,7 +3963,7 @@ mod bidirectional {
     fn a_list_is_checked_against_its_expected_element_type() {
         assert_eq!(
             ty("q = users & where (inList [\"a\", \"b\"] .name)\n", "q"),
-            "query { name = string, id = int, age = int, active = bool }"
+            "query { id = int, name = string, age = int, active = bool }"
         );
         // Elements of the wrong type are rejected against the element type the
         // second argument established.
@@ -4877,7 +4811,7 @@ fn an_aggregate_cannot_be_a_sort_key_even_when_wrapped() {
     assert!(e.contains("plain column") || e.contains("window"), "{e}");
     assert_eq!(
         ty("q = users & order [asc .age, desc .name]\n", "q"),
-        "query { age = int, name = string, id = int, active = bool }"
+        "query { id = int, name = string, age = int, active = bool }"
     );
 }
 
@@ -5112,7 +5046,7 @@ fn a_polymorphic_row_parameter_is_fresh_at_each_use() {
             "q"
         ),
         // `??r` survives into the printed type: it is what parses back.
-        "expr col ??r string -> query { pt_dt = string, id = int, amt = float }"
+        "expr col ??r string -> query { id = int, pt_dt = string, amt = float }"
     );
     // Two uses on different rows: this is what `?r` could not express.
     assert_eq!(
@@ -5124,8 +5058,8 @@ fn a_polymorphic_row_parameter_is_fresh_at_each_use() {
             ),
             "q"
         ),
-        "expr col ??r string -> query { pt_dt = string, id = int, amt = float, \
-         right_pt_dt = maybe string, right_id = maybe int, name = maybe string }"
+        "expr col ??r string -> query { id = int, pt_dt = string, amt = float, \
+         right_id = maybe int, right_pt_dt = maybe string, name = maybe string }"
     );
     // `?r` still means one shared row, so the same program without the extra `?`
     // is still the error it always was.

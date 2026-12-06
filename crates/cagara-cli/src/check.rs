@@ -6,7 +6,7 @@
 //! mode need. It compiles nothing to SQL: a file is checked as a *library*, so a
 //! directory of table declarations is reportable without one of them being `main`.
 
-use crate::{display, done, out, usage, USAGE};
+use crate::{display, done, eprint, out, usage, USAGE};
 use cagara_hir::{check, compile_checked, Workspace};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -134,7 +134,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
         match crate::walk::sources_under(p) {
             Ok(found) => files.extend(found),
             Err(e) => {
-                eprintln!("{}: {e}", p.display());
+                eprint!("{}: {e}", p.display());
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -172,7 +172,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
             if json {
                 out(&f.json())?;
             } else {
-                eprintln!("{}", f.text());
+                eprint!("{}", f.text());
             }
             failed |= f.fails();
         }

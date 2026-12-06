@@ -19,6 +19,47 @@ pub fn dialect(name: &str) -> Option<Dialect> {
     Dialect::from_str(name)
 }
 
+/// Every dialect name [`dialect()`] accepts, in the order the upstream enum lists
+/// them.
+///
+/// `sqlglot_rust::Dialect` has no iterator, so a caller that has to *list* the
+/// targets — the `--dialect` usage error, the engine-verification table in
+/// [`crates/cagara-sql/tests/engines.rs`](../tests/engines.rs) — needs one. This
+/// is that one: a name is added here when it is added upstream, and the test
+/// below fails if this and `dialect()` disagree.
+pub const DIALECT_NAMES: &[&str] = &[
+    "ansi",
+    "athena",
+    "bigquery",
+    "clickhouse",
+    "databricks",
+    "doris",
+    "dremio",
+    "drill",
+    "druid",
+    "duckdb",
+    "exasol",
+    "fabric",
+    "hive",
+    "materialize",
+    "mysql",
+    "oracle",
+    "postgres",
+    "presto",
+    "prql",
+    "redshift",
+    "risingwave",
+    "singlestore",
+    "snowflake",
+    "spark",
+    "sqlite",
+    "starrocks",
+    "tableau",
+    "teradata",
+    "trino",
+    "tsql",
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     pub dialect: Dialect,

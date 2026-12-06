@@ -17,7 +17,6 @@ pub enum Prim {
     Select,
     Update,
     Omit,
-    MapValue,
     Prefix,
     Suffix,
     AggStage,
@@ -26,7 +25,12 @@ pub enum Prim {
     Offset,
     Distinct,
     In,
-    Join(JoinKind),
+    /// A join: `inner`, `left`, `right`, or `full` is a **tag** on the
+    /// definition that names it (`primitive "__join:left"`), for the same
+    /// reason the set operations carry a tag: the four share one constructor,
+    /// one IR node, one lowering arm and one checker rule that reads a
+    /// `(bool, bool)` nullability pair from the kind, so the word is data.
+    Join,
     /// `filtered p agg`: the aggregate over only the rows the predicate keeps.
     Filtered,
     /// `distinctAgg agg`: the aggregate over distinct arguments.
@@ -103,7 +107,6 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__select", Prim::Select),
     ("__update", Prim::Update),
     ("__omit", Prim::Omit),
-    ("__mapValue", Prim::MapValue),
     ("__prefix", Prim::Prefix),
     ("__suffix", Prim::Suffix),
     ("__agg", Prim::AggStage),
@@ -115,10 +118,7 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__filtered", Prim::Filtered),
     ("__distinctAgg", Prim::DistinctAgg),
     ("__over", Prim::Over),
-    ("__innerJoin", Prim::Join(JoinKind::Inner)),
-    ("__leftJoin", Prim::Join(JoinKind::Left)),
-    ("__rightJoin", Prim::Join(JoinKind::Right)),
-    ("__fullJoin", Prim::Join(JoinKind::Full)),
+    ("__join", Prim::Join),
     ("__markExists", Prim::MarkExists),
     ("__set", Prim::Set),
     ("__group", Prim::Group),
@@ -148,6 +148,7 @@ pub fn prim_of(name: &str) -> Option<Prim> {
 pub fn tags(prim: Prim) -> &'static [&'static str] {
     match prim {
         Prim::Set => &["union", "unionAll", "intersect", "except"],
+        Prim::Join => &["inner", "left", "right", "full"],
         _ => &[],
     }
 }
@@ -223,14 +224,145 @@ pub fn set_kind(tag: &str) -> Option<SetKind> {
     }
 }
 
+/// The join kind a tag names.
+pub fn join_kind(tag: &str) -> Option<JoinKind> {
+    match tag {
+        "inner" => Some(JoinKind::Inner),
+        "left" => Some(JoinKind::Left),
+        "right" => Some(JoinKind::Right),
+        "full" => Some(JoinKind::Full),
+        _ => None,
+    }
+}
+
+/// The query stage a definition *is*, when its body is a `primitive`.
+///
+/// The kind travels in the definition's `Scheme`, so a use site can name the
+/// operation it applied without reading it back out of a composed result type.
+/// A helper is not a stage: its scheme carries `None`, and the stages it
+/// applies are the nodes recorded in its own body.
+///
+/// This lives beside [`Prim`] rather than in the checker because it is a
+/// classification *of primitives*: `Prim::contract` below and the checker's
+/// stage recording must agree, and one list cannot drift from itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowStage {
+    Where,
+    /// `unnest xs`: expands the rows, and adds the element column.
+    Unnest,
+    Select,
+    Update,
+    Omit,
+    Prefix,
+    Suffix,
+    /// `rename "to" "from"`: one column renamed, the rest untouched.
+    Rename,
+    Agg,
+    Order,
+    Limit,
+    Offset,
+    Distinct,
+}
+
+/// The compiler-side type rule a primitive has, when its signature is not the
+/// whole story.
+///
+/// One table: [`Prim::contract`] is the only place a primitive says "the
+/// checker types this one", and `prim_type` matches this value exhaustively.
+/// Before this, `has_stage_contract` and the arms of `prim_type` named the same
+/// nine primitives in two places, and a new contract could be added to one and
+/// silently missed in the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contract {
+    /// `where pred`: the predicate reads the subject row.
+    Where,
+    /// `select f`: the output row is the record of field expressions.
+    Select,
+    /// `update f`: the output row is the input overlaid with the fields.
+    Update,
+    /// `agg f`: like `select`, at the aggregate phase.
+    Agg,
+    /// `omit "k"`: the input minus one label.
+    Omit,
+    /// `prefix "x"` / `suffix "x"`: every label rewritten.
+    Prefix,
+    Suffix,
+    /// A join: the two inputs, their nullable pair, and the renamed collision.
+    /// The kind itself travels as a tag (`__join:left`), so this variant names
+    /// the rule, not the word.
+    Join,
+    /// A set operation: both inputs expose one row, and the subject's order wins.
+    Set,
+}
+
+impl Contract {
+    /// Is this a relational *combine* (a join or a set operation) rather than a
+    /// stage over one row?
+    pub fn is_combine(self) -> bool {
+        matches!(self, Contract::Join | Contract::Set)
+    }
+}
+
 impl Prim {
-    /// These stages have a compiler-side contract as well as a declaration.
-    pub fn has_stage_contract(self) -> bool {
+    /// The compiler-side type rule for this primitive, if it has one.
+    ///
+    /// A primitive whose declared signature says everything answers `None`.
+    /// This is **not** the same set as [`Prim::stage`]: every stage is recorded,
+    /// but most are typed by their prelude signature. The contract primitives are
+    /// the ones whose row rule the signature can only describe — `select` builds
+    /// its row from expressions, `omit` removes a column named at the call, a
+    /// join renames collisions and nulls one side, a set operation compares two
+    /// rows.
+    pub fn contract(self) -> Option<Contract> {
         use Prim::*;
-        matches!(
-            self,
-            Where | Select | Update | AggStage | Join(_) | Set | Omit | Prefix | Suffix | MapValue
-        )
+        Some(match self {
+            Where => Contract::Where,
+            Select => Contract::Select,
+            Update => Contract::Update,
+            AggStage => Contract::Agg,
+            Omit => Contract::Omit,
+            Prefix => Contract::Prefix,
+            Suffix => Contract::Suffix,
+            Join => Contract::Join,
+            Set => Contract::Set,
+            Table | Unnest | Lift | In | Filtered | DistinctAgg | Over | MarkExists | Group
+            | Grouping | SortKey | NullsFirst | ArrayAggBy | Rename | Order | Limit | Offset
+            | Distinct => return None,
+        })
+    }
+
+    /// Does the checker type this primitive itself, rather than reading the
+    /// declared signature?
+    pub fn has_stage_contract(self) -> bool {
+        self.contract().is_some()
+    }
+
+    /// The stage this primitive denotes, if it is a query stage.
+    ///
+    /// The relational primitives that are *not* stages — `table` (no input row
+    /// at all), the joins and set operations (their remaining type is not
+    /// `query input -> query output`), and the expression-level
+    /// primitives — are deliberately absent: a stage node is only meaningful
+    /// for an operation that reads one row and produces one.
+    pub fn stage(self) -> Option<RowStage> {
+        use Prim::*;
+        Some(match self {
+            Where => RowStage::Where,
+            Unnest => RowStage::Unnest,
+            Select => RowStage::Select,
+            Update => RowStage::Update,
+            Omit => RowStage::Omit,
+            Prefix => RowStage::Prefix,
+            Rename => RowStage::Rename,
+            Suffix => RowStage::Suffix,
+            AggStage => RowStage::Agg,
+            Order => RowStage::Order,
+            Limit => RowStage::Limit,
+            Offset => RowStage::Offset,
+            Distinct => RowStage::Distinct,
+            Table | In | Lift | Join | Set | MarkExists | Group | Grouping | SortKey
+            | NullsFirst | ArrayAggBy | Filtered | DistinctAgg | Over => return None,
+        })
     }
 
     pub fn arity(self) -> usize {
@@ -238,10 +370,10 @@ impl Prim {
         match self {
             Group | NullsFirst => 1,
             Where | Unnest | Select | Update | Omit | AggStage | Order | Limit | Offset | Table
-            | Prefix | Suffix | MapValue | Lift | Grouping | SortKey => 2,
+            | Prefix | Suffix | Lift | Grouping | SortKey => 2,
             Distinct => 1,
             In => 2,
-            Join(_) | MarkExists | Rename => 3,
+            Join | MarkExists | Rename => 3,
             Filtered | Over | ArrayAggBy => 2,
             DistinctAgg => 1,
             Set => 2,
@@ -258,6 +390,24 @@ mod tests {
     /// The budget is the page, not a number: a new primitive costs a row in
     /// `docs/KERNEL.md` that says why no prelude equation covers it, so adding
     /// one is a deliberate bookmark of the kernel rather than a quiet one.
+    /// A contract primitive is a stage or a combine, and never a plain leaf.
+    ///
+    /// `has_stage_contract` and `Prim::stage` are different sets (a `rename` is
+    /// a stage typed by its signature; a join is a combine with a contract), so
+    /// the one thing they must agree on is that a contract is never claimed by
+    /// something that is neither.
+    #[test]
+    fn every_contract_is_a_stage_or_a_combine() {
+        for (name, prim) in PRIMS {
+            if let Some(contract) = prim.contract() {
+                assert!(
+                    prim.stage().is_some() || contract.is_combine(),
+                    "`{name}` has a stage contract but is neither a stage nor a combine"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_kernel_ledger_lists_every_primitive() {
         let ledger = include_str!("../../../docs/KERNEL.md");

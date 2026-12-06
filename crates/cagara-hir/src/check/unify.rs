@@ -498,7 +498,7 @@ impl<'w> Checker<'w> {
         // an unconstrained one, and it is the use that decides what it is. So a
         // variable adopts the other side's kind instead of clashing with it —
         // which is what lets a lambda parameter be inferred as a row, as in
-        // `_&=_ = q => fields => select fields q`. Only two *concrete* types of
+        // `select : row … -> query ?r -> query ?s`. Only two *concrete* types of
         // different kinds are a genuine error.
         let kind_a = kind_of(&a, &self.vars);
         let kind_e = kind_of(&e, &self.vars);
@@ -809,7 +809,7 @@ impl<'w> Checker<'w> {
         // the slip is the pair: a stage-shaped function on one side, a `query` in the
         // parameter slot on the other, and **one parameter fewer** on that side.
         //
-        // The arity test is what keeps the prelude's own definitions out. `_&|_` is
+        // The arity test is what keeps the prelude's own definitions out. `union` is
         // `query ?s -> query ?r -> query ?r` — stage-shaped by every other measure — and it
         // is unified against its own signature whenever a definition is reconciled with
         // the type it declares. Both sides having two parameters means two stages, not a

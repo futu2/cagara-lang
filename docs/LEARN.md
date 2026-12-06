@@ -1644,7 +1644,10 @@ write it once: the language reads strftime's `%Y %m %d %H %M %S` (plus `%%`), an
 `formatDate` also takes the names — `%b`/`%B` for a month, `%a`/`%A` for a weekday,
 `%j` for the day of the year. The backend translates all of them to whatever the
 target wants; a C-style `%M` means *minutes*, so passing the string through
-untranslated would turn a month name into a number.
+untranslated would turn a month name into a number. A *parse* format refuses the
+formatting-only specifiers: a name has no fixed width, and a day of the year carries
+no year, so accepting either would make whether a program compiles depend on
+`--dialect`.
 
 ```cagara-fragment
 t = orders & select {

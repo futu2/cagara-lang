@@ -278,6 +278,10 @@ CREATE TABLE main.orders (id INTEGER, user_id INTEGER, amount DOUBLE);
 INSERT INTO main.orders VALUES (10, 1, 5.5), (11, 1, 4.5), (12, 3, 1.0);
 CREATE TABLE main.days (id INTEGER, d DATE);
 INSERT INTO main.days VALUES (1, '2024-01-31'), (2, '2024-01-07'), (3, '2023-12-25');
+-- ISO week boundaries: the first days of a January can belong to week 52 or 53 of
+-- the previous ISO year, and the last days of a December to week 1 of the next.
+CREATE TABLE main.weeks (id INTEGER, d DATE);
+INSERT INTO main.weeks VALUES (1, '2021-01-01'), (2, '2023-01-01'), (3, '2024-01-01'), (4, '2024-12-30'), (5, '2027-01-01'), (6, '2024-06-15'), (7, '2015-12-31'), (8, '2020-12-28');
 CREATE TABLE main.\"select\" (id INTEGER, \"order\" INTEGER, \"userId\" INTEGER);
 INSERT INTO main.\"select\" VALUES (1, 5, 9);
 CREATE TABLE main.empty (id INTEGER);
@@ -310,6 +314,7 @@ nums : query { id = int, a = int, b = int, v = maybe int } = table \"main\" \"nu
 users : query { id = int, name = string } = table \"main\" \"users\"
 orders : query { id = int, user_id = int, amount = float } = table \"main\" \"orders\"
 days : query { id = int, d = date } = table \"main\" \"days\"
+weeks : query { id = int, d = date } = table \"main\" \"weeks\"
 kw : query { id = int, order = int, userId = int } = table \"main\" \"select\"
 empty : query { id = int } = table \"main\" \"empty\"
 dupes : query { id = int, k = string } = table \"main\" \"dupes\"
@@ -456,6 +461,24 @@ const CASES: &[(&str, &[&str])] = &[
     (
         "dt = days & select { id = .id, w = dayOfWeek .d, m = addMonths 1 .d, n = daysBetween .d \"2024-03-01\" } & order [asc .id]",
         &["1|3|2024-02-29|30", "2|0|2024-02-07|54", "3|1|2024-01-25|67"],
+    ),
+    // ISO weeks at the year's edges, where the *Thursday* of the date's week decides
+    // the number: 2021-01-01 is week 53 of 2020, 2023-01-01 is week 52 of 2022, and
+    // 2024-12-30 is week 1 of 2025. Reading the day of the year of the date itself
+    // answers 0, 1 and 53 for those three — the first two outside the 1–53 the
+    // function promises. The rows in the middle of a year (24) and on a Thursday
+    // (53) are the controls.
+    (
+        "week_of_year = weeks & select { id = .id, w = weekOfYear .d } & order [asc .id]",
+        &[
+            "1|53", "2|52", "3|1", "4|1", "5|53", "6|24", "7|53", "8|53",
+        ],
+    ),
+    // The timestamp overload drops the time of day first: 2024-12-30 is week 1 of
+    // 2025, and the time of day must not move it.
+    (
+        "week_of_year_ts = nums & limit 1 & select { w = weekOfYear (toTimestamp \"2024-12-30 23:59:59\") }",
+        &["1"],
     ),
     // Reserved and mixed-case names are quoted.
     (

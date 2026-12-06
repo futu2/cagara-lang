@@ -184,9 +184,15 @@ its result type or losing precision:
   with exact arithmetic; other targets refuse it. A half cent at scale 2 is an
   error, not NULL (which means no non-NULL inputs).
 
-The remaining gap in the *emulation* is a format *name* in `parseDate` on SQLite and
-T-SQL, where the decomposition has no width to slice; that is a limitation of the
-technique, stated in the message, rather than a target being unable.
+The **formatting-only** specifiers in a `parseDate` format — the names `%b`/`%B`,
+`%a`/`%A` and the day of the year `%j` — are refused on every target, not accepted on the
+ones whose parser happens to read them. A name has no fixed width, so SQLite and T-SQL —
+which have no format parser and rebuild the value from fixed-width slices — could not
+read one back, and `%j` carries no year, which the targets default differently; a program
+that compiled for one `--dialect` and not another would make the language's surface
+depend on the target. That is the one gap the decomposition left, and closing it at the
+front door is cheaper than a per-target difference. `formatDate` still takes all of
+them, where the backend spells each in the target's own function.
 
 `toInt`, `toFloat`, `tryInt`, and `tryFloat` cast to the language's widths
 rather than the engine's default `INT`/`FLOAT`: the integer target is `BIGINT`

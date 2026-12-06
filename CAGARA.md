@@ -1424,6 +1424,8 @@ truncDay truncHour truncMinute
 
 yearOfDate quarter monthOfYear dayOfMonth dayOfWeek dayOfYear weekOfYear
                  : expr ?g ?r date|timestamp -> expr ?g ?r int
+isoWeekOfDate    : expr col ?r date -> expr col ?r int
+                                     -- the body both `weekOfYear` overloads share
 hour minute      : expr ?g ?r timestamp -> expr ?g ?r int
 monthName monthAbbrev dayName dayAbbrev
                  : expr ?g ?r date|timestamp -> expr ?g ?r string
@@ -1443,18 +1445,20 @@ use `truncMonth .d`, whose result is a date. `monthName`/`dayName` are the Engli
 label rather than a number.
 
 - `parseDate "%Y%m%d" s`, `parseTimestamp "%Y-%m-%d %H:%M:%S" s` and their `format*` inverses take a
-  **format**, written once for every dialect: the language reads `%Y %m %d %H %M %S`, `%b`/`%B`
-  (month name), `%a`/`%A` (weekday name), `%j` (day of year) and `%%`, and the backend translates
-  it (`YYYYMMDD` for PostgreSQL, `%Y%m%d` for MySQL, `yyyyMMdd` for Spark, …). The format must be
-  a literal.
+  **format**, written once for every dialect: a parsing function reads the numeric `%Y %m %d %H
+  %M %S` and `%%`, and `formatDate`/`formatTimestamp` also take `%b`/`%B` (month name), `%a`/`%A`
+  (weekday name) and `%j` (day of year). The backend translates it (`YYYYMMDD` for PostgreSQL,
+  `%Y%m%d` for MySQL, `yyyyMMdd` for Spark, …). The format must be a literal.
 - These work on every dialect, including SQLite and T-SQL, which have no format *parser*. Because
   the format is a literal it is decomposed at compile time: parsing rebuilds the ISO string from
   fixed-width slices of the input, and SQLite's formatting becomes one single-specifier `strftime`
   per field with a `CASE` for a month or weekday name. `monthName`, `dayName`, `monthAbbrev` and
   `dayAbbrev` are therefore available everywhere.
-- The one exception is a **name in a parse format** (`parseDate "%B %d" s`): a name has no fixed
-  width to slice, so it is refused with a message saying so. Use the numeric specifiers, or
-  `toDate` on a string that is already ISO.
+- A **formatting-only specifier in a parse format** (`parseDate "%B %d" s`, `parseDate "%Y%j" s`)
+  is refused on every target, not just the two that slice: a name has no fixed width, and a day of
+  the year carries no year, so the parsers would disagree, and accepting one would make the
+  language's surface depend on `--dialect`. Use a numeric format, or `toDate` on a string that is
+  already ISO.
 - `date` has no hour; `hour`/`truncHour`/`addHours` require `timestamp`. Convert with `toTimestamp`.
 - `daysBetween start end` is positive when `end` is later; use `toDate` on a timestamp first.
 - `dayOfWeek` is 0 for Sunday; `truncWeek` starts on Monday (ISO).
@@ -1768,8 +1772,9 @@ cagara --version                 # also -V; exit 0
   `fullJoin` becomes a `LEFT JOIN` unioned with the right rows that have no match on the MySQL
   family, `rollup`/`cube` become one `agg` per grouping set on SQLite and MySQL — or refused with
   a message naming what to write instead, which only happens where no equivalent exists (a
-  `groups` window frame on MySQL and T-SQL, a `list` on a dialect with no array type, a `%B` name
-  specifier in `parseDate` on SQLite and T-SQL). Numeric `parseDate` formats do compile there.
+  `groups` window frame on MySQL and T-SQL, a `list` on a dialect with no array type). A `%B` name
+  in `parseDate` is refused everywhere, for portability rather than by a target. Numeric
+  `parseDate` formats do compile there.
   Default `ansi`; common targets include `postgres`, `mysql`, `sqlite`, `duckdb`, `tsql`,
   `bigquery`, `snowflake`, `trino`, `spark`. SQLite and DuckDB run in CI; other dialects use the
   ANSI/Postgres fallback for some intrinsics, and [`docs/SQL-DIALECTS.md`](docs/SQL-DIALECTS.md)

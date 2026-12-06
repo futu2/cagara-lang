@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **`weekOfYear` is the ISO week, including at the year's edges.** The formula
+  read the day of the year of the date itself, so a January 1 that starts a week
+  in the previous ISO year answered `0` — outside the `1–53` the function
+  promises — and the last days of a December answered `53` where the ISO year
+  says `1`. It now finds the Thursday of the date's week and numbers *that*
+  week, which is the number `EXTRACT(WEEK …)` returns: 2021-01-01 is 53,
+  2023-01-01 is 52, and 2024-12-30 is 1. `week_of_year` in `engines.rs` runs
+  those boundaries on SQLite and DuckDB, with the middle-of-year and Thursday
+  cases as controls. The timestamp overload the field-reader table already
+  promised is there too: it drops the time of day first.
+- **A formatting-only specifier is refused in a parse format.** `parseDate "%B %d"`
+  compiled for the targets whose parser reads a name and was refused on SQLite
+  and T-SQL, so whether a program compiled depended on `--dialect` — and the
+  parsers that accept one disagree about spelling, case and locale. `%j` was
+  worse: `parseDate "%Y%j" "2024060"` answered `2024-02-29` on DuckDB and
+  `2024-01-01` on SQLite and T-SQL, whose slicing path had no width to read the
+  field into and dropped it silently. Both are now one message on every target,
+  checked before either target's own path; `formatDate` still takes
+  `%b`/`%B`/`%a`/`%A`/`%j`.
+  `a_date_format_is_written_once_and_spelled_per_target` pins both refusals on
+  DuckDB, SQLite and PostgreSQL.
 - **A column read no longer reorders a query.** `users & where (.age > 1)`
   printed `query { age, id, name, active }` while its SQL selected `id, name,
   age, active`: the predicate was checked before the subject, and `.age` bound

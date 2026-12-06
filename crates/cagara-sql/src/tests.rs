@@ -3757,13 +3757,43 @@ fn a_date_format_is_written_once_and_spelled_per_target() {
                q = t & select { p = parseDate (\"%Y\" ++ \"%m%d\") .s }\n";
     let e = dialect(src, "q", "duckdb").unwrap_err();
     assert!(e.contains("literal format string"), "{e}");
-    // `%q` names nothing: the month and weekday *names* are supported (`%b`,
-    // `%B`, `%a`, `%A`) and so is the day of the year (`%j`), so the unsupported
-    // specifier this test uses has to be one the language really does not have.
+    // `%q` names nothing: the month and weekday *names* and the day of the year
+    // are supported for formatting (`%b`, `%B`, `%a`, `%A`, `%j` — `parseDate`
+    // refuses them, see below), so the unsupported specifier this test uses has to
+    // be one the language really does not have.
     let src = "t : query { s = string } = table \"s\" \"t\"\n\
                q = t & select { p = parseDate \"%q\" .s }\n";
     let e = dialect(src, "q", "duckdb").unwrap_err();
     assert!(e.contains("`%q` is not a format specifier"), "{e}");
+
+    // A name is a formatting specifier only. SQLite and T-SQL have no format
+    // parser and rebuild the value from fixed-width slices, which a name does not
+    // have, and the targets that do parse one disagree about its spelling, case
+    // and locale — so the refusal is the same on every target rather than a
+    // program that compiles for some `--dialect` values and not others. `%j` is
+    // the same rule for a different reason: it has a width, but no year, and the
+    // slicing path used to drop the field outright — `parseDate "%Y%j" "2024060"`
+    // answered 2024-02-29 on DuckDB and 2024-01-01 on SQLite.
+    for (fmt, src) in [
+        (
+            "%B %d",
+            "t : query { s = string } = table \"s\" \"t\"\n\
+             q = t & select { p = parseDate \"%B %d\" .s }\n",
+        ),
+        (
+            "%Y%j",
+            "t : query { s = string } = table \"s\" \"t\"\n\
+             q = t & select { p = parseDate \"%Y%j\" .s }\n",
+        ),
+    ] {
+        for target in ["duckdb", "sqlite", "postgres"] {
+            let e = dialect(src, "q", target).unwrap_err();
+            assert!(
+                e.contains("can only be used for formatting"),
+                "{fmt} on {target}: {e}"
+            );
+        }
+    }
 }
 
 /// A format conversion is spelled by the target: `SPECIFIC` functions differ

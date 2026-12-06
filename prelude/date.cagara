@@ -238,11 +238,27 @@ weeksBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b 
 quartersBetween : expr col ?r date -> expr col ?r date -> expr col ?r int = a => b =>
   monthsBetween a b / 3
 
+--- The ISO week number of a `date` — the one implementation both `weekOfYear`
+--- overloads share, so the date and timestamp forms cannot drift. Call
+--- `weekOfYear`; this exists for its timestamp overload, not as a second name.
+isoWeekOfDate : expr col ?r date -> expr col ?r int = d =>
+  (dayOfYear (addDays (3 - (dayOfWeek d + 6) % 7) d) - 1) / 7 + 1
+
 --- The ISO week number, 1–53: the week containing the year's first Thursday is
---- week 1, which is what `truncWeek` buckets by. Written from `dayOfYear` and
---- the weekday so it is the same number on every target — engines disagree about
---- `WEEKOFYEAR`, and some count from 0.
-weekOfYear : expr col ?r date -> expr col ?r int = d => (dayOfYear d - dayOfWeek d + 10) / 7
+--- week 1, which is what `truncWeek` buckets by. Written from the **Thursday of
+--- the date's own week**: a week belongs to the ISO year its Thursday falls in,
+--- so the first days of January can answer 52 or 53 (the last week of the
+--- previous ISO year) and the last days of December can answer 1 — the same
+--- numbering `EXTRACT(WEEK …)` gives on the engines that have it. Reading the
+--- day of the year of the date itself instead answers 0 for a January 1 that
+--- starts a week in the previous year, which is outside the 1–53 the type
+--- promises.
+weekOfYear : expr col ?r date -> expr col ?r int = isoWeekOfDate
+
+--- The ISO week number of a timestamp's day; the time of day is dropped first, as
+--- `toDate` does. The field readers are the same on both types, so a report that
+--- groups by week does not have to convert before asking for the number.
+weekOfYear : expr col ?r timestamp -> expr col ?r int = t => isoWeekOfDate (toDate t)
 
 --- `parseDate "%Y-%m-%d" s` — a `date` from a string, by format. One interface
 --- for every target: PostgreSQL spells the format `YYYY-MM-DD` where the string
@@ -251,10 +267,13 @@ weekOfYear : expr col ?r date -> expr col ?r int = d => (dayOfYear d - dayOfWeek
 ---
 --- The format is `%Y` (year), `%m` (month), `%d` (day), `%H` (hour), `%M`
 --- (minute), `%S` (second) and `%%` for a literal percent — nothing else, so a
---- format that works on one target cannot mean something else on another. It
---- must be a literal: it is compiled into the SQL. A bad value raises, exactly
---- as the target's own parser does; use `toDate` when the shape is fixed and
---- `tryDate` when the input may not be a date at all.
+--- format that works on one target cannot mean something else on another. The
+--- names `%b`/`%B` and `%a`/`%A` and the day of the year `%j` are for the
+--- formatting side only: a name has no fixed width, and a day of the year carries
+--- no year, so neither reads back the same way on every target. It must be a
+--- literal: it is compiled into the SQL. A bad value raises, exactly as the
+--- target's own parser does; use `toDate` when the shape is fixed and `tryDate`
+--- when the input may not be a date at all.
 parseDate : string -> expr ?g ?r string -> expr ?g ?r date = sql "CAGARA_PARSE_DATE($1, $2)"
 
 --- `parseTimestamp "%Y-%m-%d %H:%M:%S" s` — the same, keeping the time of day.
@@ -263,8 +282,9 @@ parseTimestamp : string -> expr col ?r string -> expr col ?r timestamp =
   sql "CAGARA_PARSE_TIMESTAMP($1, $2)"
 
 --- `formatDate "%Y-%m" d` — the inverse: a `date` printed by format, with the
---- same vocabulary as `parseDate`. `toString` is the fixed ISO spelling and needs
---- no format.
+--- same vocabulary as `parseDate`, plus the names `%b`/`%B` (month), `%a`/`%A`
+--- (weekday) and `%j` (day of year). `toString` is the fixed ISO spelling and
+--- needs no format.
 formatDate : string -> expr ?g ?r date -> expr ?g ?r string = sql "CAGARA_FORMAT_DATE($1, $2)"
 
 --- `formatTimestamp "%Y-%m-%d %H:%M" t` — a `timestamp` printed by format, with

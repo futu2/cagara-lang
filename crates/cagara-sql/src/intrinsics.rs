@@ -312,6 +312,27 @@ enum FmtStyle {
     Java,
 }
 
+/// The first *formatting-only* specifier in a format, if any.
+///
+/// These are the month and weekday names (`%b`, `%B`, `%a`, `%A`) and the day of the
+/// year (`%j`): printing one is portable, reading one back is not. `%%` is consumed
+/// as the literal it is, so a format that merely prints a percent followed by a
+/// letter is not mistaken for a specifier.
+fn formatting_only_specifier(fmt: &str) -> Option<char> {
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        match chars.next() {
+            Some('%') => {}
+            Some(spec @ ('b' | 'B' | 'a' | 'A' | 'j')) => return Some(spec),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Translate the language's format string into the target's spelling.
 fn translate_format(fmt: &str, style: FmtStyle) -> Result<String, String> {
     let mut out = String::with_capacity(fmt.len() + 8);
@@ -358,7 +379,8 @@ fn translate_format(fmt: &str, style: FmtStyle) -> Result<String, String> {
             ('S', FmtStyle::Java) => "ss",
             // Names rather than numbers. `formatDate` only: a month *name* is
             // what a report axis is labelled with, and no engine parses one back
-            // the same way, so `parseDate` keeps its numeric set.
+            // the same way, so `parse_or_format` refuses them before this table is
+            // reached (that refusal is what keeps `parseDate` to its numeric set).
             ('b', FmtStyle::Strftime) => "%b",
             ('b', FmtStyle::Mysql) => "%b",
             // PostgreSQL blank-pads a month or weekday name to nine characters, so
@@ -463,6 +485,27 @@ fn parse_or_format(name: &str, args: &[Expr], f: Fam) -> Result<Expr, String> {
             }
         ));
     };
+    // A month or weekday *name* and the day of the year are formatting specifiers
+    // only. A name has no fixed width, so SQLite and T-SQL — which have no format
+    // parser and rebuild the value from fixed-width slices — cannot read one back at
+    // all, while the targets that can disagree about spelling, case and locale. `%j`
+    // has a width but no year of its own, and the targets disagree about what year a
+    // bare day of the year lands in; the slicing path dropped the field outright.
+    // Accepting either on some targets would make "does this program compile" depend
+    // on `--dialect`, so the refusal is checked once, before either target's own path,
+    // and is the same message everywhere.
+    if parse {
+        if let Some(spec) = formatting_only_specifier(fmt) {
+            return Err(format!(
+                "`%{spec}` in `{fmt}` can only be used for formatting: a month or \
+                 weekday name has no fixed width, and a day of the year carries no \
+                 year, so `parseDate` cannot read one back the same way on every \
+                 target. The parse specifiers are `%Y` (year), `%m` (month), `%d` \
+                 (day), `%H` (hour), `%M` (minute), `%S` (second) and `%%` for a \
+                 literal percent"
+            ));
+        }
+    }
     // SQLite is handled before translation, not through it: its `strftime` reads the
     // numeric C specifiers but has no name specifiers, and refusing them would make
     // the language depend on `--dialect`. The format is a compile-time literal, so it
@@ -2065,10 +2108,13 @@ fn case(cond: Expr, then: Expr, otherwise: Expr) -> Expr {
 // which needs only single-specifier calls — the subset every SQLite has.
 
 /// The width of a numeric field in the *input* string, for the parse offsets.
+///
+/// `%j` has a width but is deliberately absent: it names no year, so it is refused
+/// for parsing at the front door (`formatting_only_specifier`) rather than being
+/// sliced into a date that silently ignores it.
 fn sqlite_field_width(spec: char) -> Option<usize> {
     match spec {
         'Y' => Some(4),
-        'j' => Some(3),
         'm' | 'd' | 'H' | 'M' | 'S' => Some(2),
         _ => None,
     }
@@ -2229,7 +2275,7 @@ fn slice_parse(fmt: &str, value: &Expr, with_time: bool, f: Fam) -> Result<Expr,
                 "`%{spec}` in `{fmt}` cannot be read back on this target, which has no \
                  format parser: `parseDate` rebuilds an ISO string from fixed-width \
                  slices of the input, and only the numeric fields have a width. Use \
-                 `%Y %m %d %H %M %S %j`, or `toDate` on a string that is already ISO"
+                 `%Y %m %d %H %M %S`, or `toDate` on a string that is already ISO"
             ));
         };
         // Both targets slice 1-based with a length; the name differs.

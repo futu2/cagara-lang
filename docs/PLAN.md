@@ -26,7 +26,7 @@ notes](#historical-notes); it is history, not a plan.
 - A filter after an aggregate is `HAVING` — it replaced the earlier rule, which
   wrapped the aggregate's filter in a derived table and put the predicate in an
   outer `WHERE`. A filter over a window is `QUALIFY`
-  where the target has the clause (DuckDB, Snowflake, BigQuery, Teradata) and a
+  where the target has the clause (DuckDB, Snowflake, BigQuery) and a
   derived table elsewhere; a filter over a `limit` always wraps, because paging
   decides *which rows* the stage returns and the filter has to see the result. A
   filter over a bare `distinct` does not wrap: deduping whole rows and filtering on them commute, since two identical rows
@@ -396,8 +396,8 @@ grouping set, `UNION ALL`ed). Both are in `cagara-sql/src/emulate.rs`.
 ### Completed language decisions
 
 **`qualify`.** Done as a lowering rule rather than a language feature. A filter over
-a window folds into `QUALIFY` on the four targets that have the clause (DuckDB,
-Snowflake, BigQuery, Teradata) and into a derived table on the rest. No new syntax:
+a window folds into `QUALIFY` on the three targets that have the clause (DuckDB,
+Snowflake, BigQuery) and into a derived table on the rest. No new syntax:
 `where` already means "filter the rows", and the pipeline order says whether a window
 came before it. Two exclusions, both measured: a `limit`/`offset` cannot fold (SQL runs
 `QUALIFY` before `LIMIT`), and the predicate names the window *function*, not the

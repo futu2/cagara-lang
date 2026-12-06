@@ -83,14 +83,11 @@
             "athena",
             "spark",
             "databricks",
-            "doris",
             "starrocks",
-            "singlestore",
             "redshift",
             "oracle",
             "hive",
-            "clickhouse",
-            "teradata"
+            "clickhouse"
           ],
           "enumDescriptions": [
             "The compiler's default. Standard SQL.",
@@ -106,16 +103,13 @@
             "Amazon Athena",
             "Apache Spark",
             "Databricks",
-            "Apache Doris",
             "StarRocks",
-            "SingleStore",
             "Amazon Redshift",
             "Oracle",
             "Apache Hive",
-            "ClickHouse",
-            "Teradata"
+            "ClickHouse"
           ],
-          "markdownDescription": "SQL dialect to compile to when copying SQL. The names are the ones `cagara --dialect` accepts, and the choice is the same one the CLI makes: dialects differ in how Cagara's date, string and integer operations are rewritten, and a few cannot express some operations at all."
+          "markdownDescription": "SQL dialect to compile to when copying SQL. The names are the 18 dialects `cagara --dialect` accepts (upstream sqlglot-rust's Official set); dialects differ in how Cagara's date, string and integer operations are rewritten, and a few cannot express some operations at all."
         },
         "cagara.formatOnSave": {
           "type": "boolean",

@@ -1762,7 +1762,7 @@ fn date_arithmetic_per_dialect() {
 #[test]
 fn days_between_refuses_where_datediff_has_no_translation() {
     let q = format!("{EVENTS}q = ev & select {{ x = daysBetween .d .d }}\n");
-    for d in ["oracle", "clickhouse", "teradata"] {
+    for d in ["oracle", "clickhouse"] {
         let err = dialect(&q, "q", d).expect_err("no exact DATEDIFF translation");
         assert!(err.contains("DATEDIFF"), "{d}: {err}");
     }
@@ -4358,8 +4358,8 @@ fn a_list_can_be_measured_and_searched() {
 /// `list` is a value type: an aggregate builds one, a literal is one, and `<>`
 /// combines two — each spelled by the dialect that can hold it.
 ///
-/// ANSI, PostgreSQL, DuckDB, Materialize and RisingWave have arrays; the dialects
-/// that do not refuse the query
+/// ANSI, PostgreSQL and DuckDB have arrays; the dialects that do not refuse the
+/// query
 /// at compile time, because a fallback would change the type silently.
 #[test]
 fn a_list_value_is_a_column_an_aggregate_and_a_literal() {
@@ -4543,6 +4543,37 @@ fn the_published_dialect_names_all_parse() {
             crate::dialect(alias),
             crate::dialect(listed),
             "`{alias}` should mean `{listed}`"
+        );
+    }
+}
+
+/// Cagara exposes the 18 upstream **Official** dialects, not all 30 names the
+/// parser knows.
+///
+/// `sqlglot_rust::Dialect::from_str` accepts the Community dialects too; the
+/// list is what makes one selectable. This is the stable surface a user sees in
+/// `--dialect` and the LSP settings, so an upstream addition cannot widen it by
+/// accident.
+#[test]
+fn only_the_official_dialects_are_exposed() {
+    assert_eq!(crate::DIALECT_NAMES.len(), 18);
+    for name in [
+        "doris",
+        "dremio",
+        "drill",
+        "druid",
+        "exasol",
+        "fabric",
+        "materialize",
+        "prql",
+        "risingwave",
+        "singlestore",
+        "tableau",
+        "teradata",
+    ] {
+        assert!(
+            crate::dialect(name).is_none(),
+            "`{name}` is an upstream Community dialect and must not be selectable"
         );
     }
 }

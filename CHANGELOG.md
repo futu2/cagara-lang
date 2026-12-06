@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **The dialect surface is the 18 upstream Official dialects.** `sqlglot-rust`
+  recognizes 30 names, but 12 of them are *Community* dialects (`doris`, `dremio`,
+  `drill`, `druid`, `exasol`, `fabric`, `materialize`, `prql`, `risingwave`,
+  `singlestore`, `tableau`, `teradata`). Cagara exposed all 30 while only ever
+  testing a few, so `--dialect` advertised targets whose date/string rewrites were
+  never more than a parser spelling. The list is now the Official set; a Community
+  name is an unknown dialect, while the usual aliases (`postgresql`, `mssql`,
+  `sqlserver`) still resolve. The VS Code settings, the coverage tables in
+  `docs/SQL-DIALECTS.md` and the engine matrix were trimmed to match, and
+  `only_the_official_dialects_are_exposed` pins both the count and the refusal.
+  The internal capability table still matches the upstream enum exhaustively, so an
+  upstream dialect is a compile-time decision rather than a target that silently
+  appears.
 - **A local sweep ran the shared suite on MariaDB, Trino, ClickHouse and Spark,
   and fixed the dialect bugs it found.** The engines were set up by hand
   (MariaDB 11.4.14 from its tarball, Trino 435 on Java 17, ClickHouse 24.8.4.13

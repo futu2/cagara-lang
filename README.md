@@ -49,7 +49,7 @@ example, `cagara examples/report.cagara --only adults`.
 - Local `let name = value in body` bindings for intermediate expressions.
 - Explicit nulls: `nothing` is SQL NULL, `just` lifts a non-null value, and the right side of a left join and aggregates like `sum` are `maybe`.
 - Multi-way conditionals: `case { cond => value; ...; true => default }`, which compiles to one searched `CASE`.
-- `list a` as a column type: `arrayAgg` collects a group's values, `[1, 2, 3]` is a literal, and `<>` concatenates two — on the dialects that have an array type (ANSI, PostgreSQL, DuckDB, Materialize, RisingWave).
+- `list a` as a column type: `arrayAgg` collects a group's values, `[1, 2, 3]` is a literal, and `<>` concatenates two — on the dialects that have an array type (ANSI, PostgreSQL, DuckDB).
 - Modules via `import "file.cagara"`, plus a Cagara prelude written by topic and compiled as one module: a small functional base ([`prelude/core.cagara`](prelude/core.cagara)) followed by the SQL/query library ([`prelude/query.cagara`](prelude/query.cagara), [`join.cagara`](prelude/join.cagara), [`aggregate.cagara`](prelude/aggregate.cagara), [`scalar.cagara`](prelude/scalar.cagara), [`text.cagara`](prelude/text.cagara), [`math.cagara`](prelude/math.cagara), [`cast.cagara`](prelude/cast.cagara) and [`date.cagara`](prelude/date.cagara)).
 - ANSI SQL by default, with dialect support and test coverage described in [`docs/SQL-DIALECTS.md`](docs/SQL-DIALECTS.md).
 - A file's entry point is the definition named `main`, which must be a query and is the one statement `cagara` prints; a file without one is a library and prints nothing.

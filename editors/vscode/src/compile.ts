@@ -5,7 +5,7 @@
 // only a real editor would show: which flags go on the command line, and what
 // to do with a run that succeeds while printing nothing.
 
-/** The dialect names the compiler accepts, in the order the picker shows. */
+/** The 18 Official dialect names the compiler accepts, in the order the picker shows. */
 export const DIALECTS = [
   "ansi",
   "postgres",
@@ -20,14 +20,11 @@ export const DIALECTS = [
   "athena",
   "spark",
   "databricks",
-  "doris",
   "starrocks",
-  "singlestore",
   "redshift",
   "oracle",
   "hive",
   "clickhouse",
-  "teradata",
 ] as const;
 
 export interface CompileRequest {

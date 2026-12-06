@@ -154,22 +154,10 @@ const VERIFIED: &[(&str, Verified)] = &[
     ("presto", Verified::Text),
     ("clickhouse", Verified::Text),
     ("databricks", Verified::Text),
-    ("doris", Verified::Text),
-    ("fabric", Verified::Text),
     ("hive", Verified::Text),
-    ("singlestore", Verified::Text),
     ("starrocks", Verified::Text),
-    ("teradata", Verified::Text),
     ("redshift", Verified::Text),
     ("oracle", Verified::Text),
-    ("dremio", Verified::Text),
-    ("drill", Verified::Text),
-    ("druid", Verified::Text),
-    ("exasol", Verified::Text),
-    ("materialize", Verified::Text),
-    ("prql", Verified::Text),
-    ("risingwave", Verified::Text),
-    ("tableau", Verified::Text),
 ];
 
 /// The table above covers every dialect the crate accepts, and no dialect claims

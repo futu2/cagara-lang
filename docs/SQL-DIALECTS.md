@@ -9,10 +9,18 @@ have been checked against that database engine.
 |---|---|
 | A real server runs the query and the rows match | SQLite 3.46+, DuckDB, PostgreSQL (through [PGlite](https://pglite.dev/), Postgres compiled to WASM and driven by `node`), Trino, MariaDB |
 | Translated to DuckDB by Python sqlglot, then run | ANSI, BigQuery, Snowflake, T-SQL |
-| Text assertions only — the spelling is intended, nothing more is known | Spark, and the aliases: Presto/Athena, Hive/Databricks, Doris/SingleStore/StarRocks, Fabric, ClickHouse, Teradata, Redshift, Oracle |
+| Text assertions only — the spelling is intended, nothing more is known | Spark, and the aliases: Presto/Athena, Hive/Databricks, StarRocks, ClickHouse, Redshift, Oracle |
 | Run by hand on a real engine, outside CI | SQL Server 2022, ClickHouse 24.8, Spark 3.5 (the [engine-tests log](ENGINE-TESTS.md) has the versions and results) |
-| Cagara-specific date, string, and integer arithmetic rewrites | ANSI/Postgres fallback; MySQL family (MySQL, Doris, SingleStore, StarRocks); SQLite; DuckDB; T-SQL/Fabric; BigQuery; Snowflake; Trino/Presto/Athena; Spark/Databricks |
+| Cagara-specific date, string, and integer arithmetic rewrites | ANSI/Postgres fallback; MySQL family (MySQL, StarRocks); SQLite; DuckDB; T-SQL; BigQuery; Snowflake; Trino/Presto/Athena; Spark/Databricks |
 | SQLGlot Rust can recognize and validate | Other dialects exposed by the pinned `sqlglot-rust` version; their Cagara-specific intrinsic spelling uses the ANSI/Postgres fallback unless listed above |
+
+Cagara exposes the **18 dialects upstream calls Official**. The 12 **Community**
+dialects (`doris`, `dremio`, `drill`, `druid`, `exasol`, `fabric`, `materialize`,
+`prql`, `risingwave`, `singlestore`, `tableau`, `teradata`) are not selectable,
+even though `sqlglot-rust`'s parser knows their spelling: supporting a target is a
+claim about Cagara's date/string rewrites and tests, not about the parser accepting
+the name. `--dialect` therefore lists 18 targets, and a Community name is an unknown
+dialect.
 
 A manual run is evidence, not a standing claim: the `VERIFIED` table records what the
 suite can rerun on a push, so T-SQL stays `Emulated`, and ClickHouse and Spark stay
@@ -31,8 +39,8 @@ either; see [`ENGINE-TESTS.md`](ENGINE-TESTS.md).
 
 Whether a target can say a construct is **data**, not a family test. `sqlglot-rust`
 groups dialects by grammar, and capabilities do not follow grammar: T-SQL shares no
-family with MySQL, yet neither has a `GROUPS` window frame, and Doris shares MySQL's
-family yet the two are classified separately. So every question of the form "does this
+family with MySQL, yet neither has a `GROUPS` window frame, and StarRocks shares
+MySQL's family yet the two are classified separately. So every question of the form "does this
 dialect have X" goes through one table in
 [`crates/cagara-sql/src/dialect.rs`](../crates/cagara-sql/src/dialect.rs), which answers
 with one of four values:
@@ -54,13 +62,13 @@ inherits whichever family happened to claim it. That is not hypothetical: the
 | capability | native | emulated | unsupported |
 |---|---|---|---|
 | exact decimal `avg` | — | PostgreSQL, DuckDB | other targets (including generic ANSI) |
-| `FULL [OUTER] JOIN` | everything else | MySQL, Doris, SingleStore, StarRocks | — |
-| `ROLLUP` / `CUBE` | everything else | SQLite, MySQL, Doris, SingleStore, StarRocks, ClickHouse | — |
-| `GROUPS` frame | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Oracle, Materialize, RisingWave | — | MySQL family, T-SQL, Fabric, BigQuery, Snowflake, Redshift, Teradata, Hive, Spark, Databricks, ClickHouse |
+| `FULL [OUTER] JOIN` | everything else | MySQL, StarRocks | — |
+| `ROLLUP` / `CUBE` | everything else | SQLite, MySQL, StarRocks, ClickHouse | — |
+| `GROUPS` frame | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Oracle | — | MySQL, StarRocks, T-SQL, BigQuery, Snowflake, Redshift, Hive, Spark, Databricks, ClickHouse |
 | `RANGE` frame | every target whose `NULLS LAST` is native | — | every target that emulates `NULLS LAST` with a second sort key |
-| `QUALIFY` | DuckDB, Snowflake, BigQuery, Teradata | everywhere else (a derived table) | — |
-| `FILTER (WHERE …)` | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Snowflake, Redshift, Materialize, RisingWave | everywhere else (`SUM(CASE WHEN …)`) | — |
-| `list` / arrays | ANSI, PostgreSQL, DuckDB, Materialize, RisingWave | — | everywhere else |
+| `QUALIFY` | DuckDB, Snowflake, BigQuery | everywhere else (a derived table) | — |
+| `FILTER (WHERE …)` | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Snowflake, Redshift | everywhere else (`SUM(CASE WHEN …)`) | — |
+| `list` / arrays | ANSI, PostgreSQL, DuckDB | — | everywhere else |
 | exact `DECIMAL(p, s)` | everything else | — | SQLite |
 
 The `RANGE` row is derived rather than listed twice: a dialect needs the second sort

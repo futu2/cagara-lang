@@ -1574,8 +1574,7 @@ over        : winspec ?r -> expr agg ?r (maybe ?a) -> expr win ?r (maybe ?a)
 directly — `COUNT(x)` skips NULLs by definition, which is what counting a nullable column *is* — so
 their `maybe` overloads are the same function, and `countOfMaybe`/`countDistinctMaybe` are aliases
 kept for queries written against them.
-`arrayAgg` needs a dialect with a real array type: ANSI (`ARRAY`), PostgreSQL, DuckDB, Materialize
-and RisingWave. The others refuse it with a message naming the target: a `list` there would have to
+`arrayAgg` needs a dialect with a real array type: ANSI (`ARRAY`), PostgreSQL and DuckDB. The others refuse it with a message naming the target: a `list` there would have to
 be JSON text wearing the array's name, which changes the type without saying so — the one thing a
 refusal is *for*. This is a type-level gap rather than a spelling one, so there is no emulation to
 emit.

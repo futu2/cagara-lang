@@ -314,11 +314,12 @@ script that calls `spark.sql` for each file, MariaDB and Trino through their com
 harnesses. The translated setup differs per engine in types and quoting, which is why
 the per-engine setup is hand-written rather than derived from `SETUP`.
 
-Not run locally: Presto/Athena (no account, and the 2 GiB Presto tarball is rate-limited
-from Maven Central), BigQuery and Snowflake (cloud accounts), and the dialects with no
-self-contained distribution (Oracle, Teradata, Redshift, Materialize, RisingWave,
-StarRocks, Doris, SingleStore, Dremio, Drill, Druid, Exasol, Fabric, PRQL, Tableau).
-Their claims stay what the `VERIFIED` table says.
+Not run locally: Presto/Athena (no account, and the 2 GiB Presto tarball is
+rate-limited from Maven Central), BigQuery and Snowflake (cloud accounts), and the
+Official dialects with no self-contained distribution (Oracle, Redshift, StarRocks).
+Hive and Databricks are Spark-family spellings and are covered by the Spark run. The 12
+upstream Community dialects are not exposed at all, so they have no row in this
+matrix; their claims stay what the `VERIFIED` table says.
 
 ## The emulated dialects
 

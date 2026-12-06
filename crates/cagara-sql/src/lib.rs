@@ -15,47 +15,44 @@ use dialect::{support, Cap, Support};
 use visit::{any_expr, any_rel, locate};
 
 /// Look up a dialect by name (`ansi`, `postgres`, `duckdb`, ...).
+///
+/// Upstream recognizes 30 dialects but calls 12 of them *Community*; Cagara
+/// exposes the 18 **Official** ones only. An alias still resolves to its listed
+/// spelling (`postgresql` → `postgres`, `mssql` → `tsql`), while a Community
+/// name (`doris`, `materialize`, `prql`, `tableau`, …) is refused like any other
+/// unknown target. The surface stays one list a reader can hold in their head,
+/// and a Community dialect cannot become a target by accident through a parser
+/// that happens to know its spelling.
 pub fn dialect(name: &str) -> Option<Dialect> {
-    Dialect::from_str(name)
+    let d = Dialect::from_str(name)?;
+    let canonical = dialect::name(d);
+    DIALECT_NAMES.contains(&canonical).then_some(d)
 }
 
-/// Every dialect name [`dialect()`] accepts, in the order the upstream enum lists
-/// them.
+/// Every dialect name [`dialect()`] accepts: the upstream **Official** dialects,
+/// in the order the upstream enum lists them.
 ///
 /// `sqlglot_rust::Dialect` has no iterator, so a caller that has to *list* the
 /// targets — the `--dialect` usage error, the engine-verification table in
 /// [`crates/cagara-sql/tests/engines.rs`](../tests/engines.rs) — needs one. This
-/// is that one: a name is added here when it is added upstream, and the test
-/// below fails if this and `dialect()` disagree.
+/// is that one, and it is deliberately smaller than the enum: see [`dialect()`].
 pub const DIALECT_NAMES: &[&str] = &[
     "ansi",
     "athena",
     "bigquery",
     "clickhouse",
     "databricks",
-    "doris",
-    "dremio",
-    "drill",
-    "druid",
     "duckdb",
-    "exasol",
-    "fabric",
     "hive",
-    "materialize",
     "mysql",
     "oracle",
     "postgres",
     "presto",
-    "prql",
     "redshift",
-    "risingwave",
-    "singlestore",
     "snowflake",
     "spark",
     "sqlite",
     "starrocks",
-    "tableau",
-    "teradata",
     "trino",
     "tsql",
 ];

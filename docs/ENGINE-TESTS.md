@@ -194,6 +194,39 @@ shared cases name). The harness runs the client with `-N -B -r`: no header, batc
 mode, and *raw* output — without `-r` the client escapes a backslash as `\\`, which
 looks exactly like a dialect bug and is not one.
 
+## SQL Server
+
+SQL Server is the one target the suite cannot download and start like SQLite or
+DuckDB: there is no self-contained archive and the package expects a container or
+a root install. It can still be run for a manual pass, and one was worth doing. The
+first such run — 2022 Developer, `16.0.4315.2`, on Linux — found four wrong
+answers that no text check or emulation had seen:
+
+- `dayName` emitted `FORMAT(d, 'EEEE')`; .NET reads that as the **literal text**
+  `EEEE`, not a weekday name. The same for `dayAbbrev`.
+- `formatDate "%j"` emitted `'DDD'`, which .NET also copies literally.
+- `formatDate "100%%"` answered NULL: .NET reads `%%` as an invalid pattern.
+- `order [asc .label]` after a projection emitted `ORDER BY CASE WHEN label IS
+  NULL …` (the `NULLS LAST` emulation), which is "Invalid column name 'label'" —
+  T-SQL allows the alias as a whole key but not inside an expression. A sort key
+  that is itself a condition (`nullsFirst`) failed the same way.
+
+All four are fixed and pinned in `cagara-sql/src/tests.rs`. With Docker or Podman:
+
+```sh
+podman run -d --name cagara-mssql \
+  -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='…' -p 1433:1433 \
+  mcr.microsoft.com/mssql/server:2022-latest
+# any TDS client works; mssql-tools18 provides sqlcmd
+```
+
+Compile with `--dialect tsql` and compare rows with DuckDB's. Two setup notes: the
+example's `public` schema is not usable there (a schema cannot share its name with
+the built-in `public` role), so create the tables under `dbo`; and a boolean column
+is `BIT`. The suite does not run this automatically — CI should not pull a server
+on every push — so T-SQL's `VERIFIED` entry stays `Emulated`, and this manual pass
+is evidence for the fixes rather than a standing differential.
+
 ## The emulated dialects
 
 T-SQL, BigQuery, Snowflake and ANSI have no server here. They are still *executed*, by
@@ -230,10 +263,10 @@ fails the test rather than quietly shrinking the coverage.
 
 ## Why not the other dialects
 
-SQL Server has no self-contained archive, and BigQuery and Snowflake need a cloud
-account — so those three are covered by the emulation above plus the two text checks in
-`engines.rs` (`each_dialect_avoids_what_it_cannot_read`,
-`each_dialect_uses_the_spelling_it_has`).
+SQL Server has no self-contained archive (a manual run is described above), and
+BigQuery and Snowflake need a cloud account — so those three are covered by the
+emulation above plus the two text checks in `engines.rs`
+(`each_dialect_avoids_what_it_cannot_read`, `each_dialect_uses_the_spelling_it_has`).
 
 ## How strong each claim is, as code
 

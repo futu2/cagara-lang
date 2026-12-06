@@ -6,7 +6,21 @@ members = ["crates/*"]
 version = "0.5.1"
 edition = "2021"
 license = "MIT"
-rust-version = "1.88"
+# The pinned toolchain's minor version (`rust-toolchain.toml`), not an older MSRV
+# the workspace has stopped testing: the compiler a build uses is the compiler
+# this claim names. Bump it in the same commit as the pin.
+rust-version = "1.100"
+
+# The shipped binary: one LTO unit and stripped symbols. The release workflow
+# builds six static targets from this profile, so the size matters beyond the
+# download: the VS Code extension bundles one of these binaries, and the language
+# server starts from it on every editor session. `codegen-units = 1` is what makes
+# thin LTO worth having across the whole call graph; the build cost is on the
+# tagged release, not on a push (CI builds debug only).
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [workspace.dependencies]
 ignore = "=0.4.35"

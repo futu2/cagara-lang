@@ -40,9 +40,8 @@ jobs:
       # `cargo-nextest` is the only test runner this project uses — locally and
       # here. It runs each test in its own process and the workspace's 25 test
       # binaries concurrently, where `cargo test` runs the binaries one after
-      # another and leaves the cores idle; the ratio is the point, and the
-      # equivalent by hand is `scripts/parallel-test.sh`. Having one runner
-      # means a green local run and a green CI run mean the same thing.
+      # another and leaves the cores idle; the ratio is the point. Having one
+      # runner means a green local run and a green CI run mean the same thing.
       #
       # `install-action` fetches a prebuilt binary and is checksummed; a
       # `cargo install` here would rebuild it on every cold cache and cost more
@@ -52,6 +51,13 @@ jobs:
           tool: nextest
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # `cargo fmt` covers Rust; the language's own sources are formatted by its
+      # own formatter. `prelude/` and `examples/` are what a reader copies, so they
+      # are the ones that must stay canonical. The corpus fixtures under
+      # `crates/cagara-hir/tests` are compact test inputs, not examples, and are
+      # deliberately left out.
+      - name: The language's own sources are formatted
+        run: cargo run --quiet --locked -p cagara-cli -- fmt --check prelude examples
       # No database engines in *this* job on purpose: the differential suite in
       # `crates/cagara-sql/tests/engines.rs` compares rows against SQLite, DuckDB,
       # PostgreSQL, Trino, MariaDB and a Python sqlglot emulation, and the full run

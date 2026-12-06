@@ -3796,6 +3796,69 @@ fn a_date_format_is_written_once_and_spelled_per_target() {
     }
 }
 
+/// T-SQL's `FORMAT` reads .NET patterns, not Java's.
+///
+/// The backend used to send Java-style tokens to every `FORMAT` target. Measured
+/// on SQL Server 2022: `dayName` returned the literal text `EEEE` instead of
+/// `Wednesday`, `formatDate "%j"` returned `DDD` instead of `031`, and
+/// `formatDate "100%%"` returned NULL because .NET reads `%%` as an invalid
+/// pattern. .NET has no day-of-year token at all, so `%j` is a `DATEPART` joined
+/// with `+` (not `CONCAT`, which would turn a NULL date into text).
+#[test]
+fn a_tsql_date_format_uses_the_dotnet_tokens() {
+    let src = "t : query { d = date, ts = timestamp } = table \"s\" \"t\"\n\
+               q = t & select { dn = dayName .d, da = dayAbbrev .d, j = formatDate \"%j\" .d, p = formatDate \"100%%\" .d, m = formatDate \"%Y-%j\" .d, tj = formatTimestamp \"%Y-%j %H:%M\" .ts }\n";
+    let sql = dialect(src, "q", "tsql").expect("tsql");
+    assert!(sql.contains("FORMAT(d, 'dddd') AS dn"), "{sql}");
+    assert!(sql.contains("FORMAT(d, 'ddd') AS da"), "{sql}");
+    assert!(!sql.contains("EEEE") && !sql.contains("'DDD'"), "{sql}");
+    assert!(
+        sql.contains("RIGHT('00' + CAST(DATEPART(DAYOFYEAR, d) AS VARCHAR(3)), 3) AS j"),
+        "{sql}"
+    );
+    // `+`, not `CONCAT`: CONCAT reads NULL as an empty string.
+    assert!(
+        sql.contains(
+            "FORMAT(d, 'yyyy-') + RIGHT('00' + CAST(DATEPART(DAYOFYEAR, d) AS VARCHAR(3)), 3)"
+        ),
+        "{sql}"
+    );
+    // A literal percent is quoted for .NET.
+    assert!(sql.contains("FORMAT(d, '100''%''') AS p"), "{sql}");
+    assert!(sql.contains("DATEPART(DAYOFYEAR, ts)"), "{sql}");
+}
+
+/// T-SQL rejects an output alias inside an `ORDER BY` expression, and both null
+/// ordering rules are exactly such an expression.
+///
+/// Measured on SQL Server 2022: `ORDER BY CASE WHEN label IS NULL …` is "Invalid
+/// column name 'label'" although `ORDER BY label` is fine, and `nullsFirst`
+/// lowers to `ORDER BY key IS NULL DESC`, which is a syntax error because T-SQL
+/// has no boolean value. The alias is replaced by the projection's expression
+/// inside the emulation, and a condition key becomes the same 1/0 CASE a boolean
+/// column gets.
+#[test]
+fn a_tsql_sort_key_avoids_an_alias_or_a_condition() {
+    let src = "u : query { id = int, name = string } = table \"s\" \"u\"\n\
+               q = u & select { id = .id, label = upper .name } & order [asc .label]\n";
+    let sql = dialect(src, "q", "tsql").expect("tsql");
+    assert!(
+        sql.contains("ORDER BY CASE WHEN UPPER(name) IS NULL THEN 1 ELSE 0 END, label"),
+        "{sql}"
+    );
+    assert!(!sql.contains("CASE WHEN label IS NULL"), "{sql}");
+
+    let src = "u : query { id = int, name = string } = table \"s\" \"u\"\n\
+               q = u & order [nullsFirst (asc .name)]\n";
+    let sql = dialect(src, "q", "tsql").expect("tsql");
+    assert!(!sql.contains("name IS NULL DESC"), "{sql}");
+    assert!(sql.contains("CASE WHEN name IS NULL THEN 1"), "{sql}");
+    // The boolean key is legal on the targets that have booleans, so only T-SQL
+    // pays for the conversion.
+    let duck = dialect(src, "q", "duckdb").expect("duckdb");
+    assert!(duck.contains("name IS NULL DESC"), "{duck}");
+}
+
 /// A format conversion is spelled by the target: `SPECIFIC` functions differ
 /// (`TO_CHAR`/`TO_TIMESTAMP` on PostgreSQL, `DATE_FORMAT`/`DATE_PARSE` on Trino,
 /// `STRFTIME`/`STRPTIME` on DuckDB), and the same `sql` template reaches all

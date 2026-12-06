@@ -99,8 +99,8 @@ the backend spells both the function and the format per family —
 | PostgreSQL, ANSI, Snowflake | `TO_DATE(s, fmt)` / `TO_TIMESTAMP(s, fmt)` | `TO_CHAR(d, fmt)` | `YYYY MM DD HH24 MI SS` |
 | DuckDB, BigQuery | `STRPTIME` / `PARSE_DATE` | `STRFTIME` / `FORMAT_DATE` | `%Y %m %d %H %M %S` |
 | Trino, MySQL | `DATE_PARSE` / `STR_TO_DATE` | `DATE_FORMAT` | `%Y %m %d %H %i %s` |
-| Spark | `TO_DATE(s, fmt)` | `DATE_FORMAT` | `yyyy MM dd HH mm ss` |
-| SQLite, T-SQL | `DATE()`/`CAST` on a rebuilt ISO string | `STRFTIME` / `FORMAT` | `%Y…` / `yyyy…` |
+| Spark | `TO_DATE(s, fmt)` | `DATE_FORMAT` | Java `yyyy MM dd HH mm ss`, `EEE`/`EEEE` |
+| SQLite, T-SQL | `DATE()`/`CAST` on a rebuilt ISO string | `STRFTIME` / `FORMAT` | `%Y…` / .NET `yyyy…` |
 
 The middle column differs for a reason worth stating: MySQL's format language
 (which Trino's `date_parse` follows) reads `%i` for minutes and `%M` for the
@@ -108,6 +108,15 @@ month's *name*, so passing a C-style format through unchanged would silently
 parse a minute as a month name. Translating is what makes one `formatDate`
 mean one thing everywhere. A specifier the language does not define is a compile
 error, and the format must be a literal — it is compiled in.
+
+T-SQL's `FORMAT` is the one target with a second vocabulary rather than a second
+spelling: it reads **.NET** custom patterns, where a weekday is `ddd`/`dddd` (Java's
+`EEE`/`EEEE` is copied literally — `dayName` returned `EEEE` on SQL Server 2022),
+a literal percent is `'%'` (`%%` made `FORMAT` answer NULL), and there is no
+day-of-year token at all. `%j` is therefore decomposed for T-SQL into
+`RIGHT('00' + CAST(DATEPART(DAYOFYEAR, x) AS VARCHAR(3)), 3)` and joined with `+` —
+not `CONCAT`, which reads NULL as an empty string and would turn a NULL date into
+text. The rest of the format stays one `FORMAT` per run.
 
 SQLite and T-SQL have no format *parser* (SQLite reads ISO strings only, T-SQL's
 `PARSE` is culture-driven) — and the language does not follow them, because a function

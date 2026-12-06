@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **T-SQL's `FORMAT` gets .NET patterns, not Java's.** `FORMAT` reads .NET custom
+  date strings, and the backend was sending Java's. Measured on a real SQL Server
+  2022: `dayName` returned the literal text `EEEE` instead of `Wednesday`,
+  `formatDate "%j"` returned `DDD`, and `formatDate "100%%"` returned NULL
+  (`.NET` reads `%%` as an invalid pattern). Weekday names are now `ddd`/`dddd`,
+  a literal percent is the quoted `'%'`, and `%j` — which .NET has no token for —
+  is decomposed into a zero-padded `DATEPART(DAYOFYEAR, …)` joined with `+`
+  (`CONCAT` would turn a NULL date into text). The report example's ten queries
+  now return the same rows on SQL Server 2022 and DuckDB.
+- **A T-SQL sort key cannot be an alias inside an expression, or a condition.**
+  Measured: `ORDER BY CASE WHEN label IS NULL …`, which is how `NULLS LAST` is
+  emulated on T-SQL, is "Invalid column name 'label'" even though `ORDER BY label`
+  is fine — `adults` in the report example failed. The emulation now substitutes
+  the projection's expression inside the CASE and leaves the plain key as the
+  alias. `nullsFirst (asc .name)` lowers to a boolean key (`ORDER BY name IS NULL
+  DESC`), which T-SQL also rejects; sort keys that are conditions now become the
+  same 1/0 CASE a boolean column gets.
+- **Release builds are one LTO unit and stripped**, and the workspace no longer
+  claims an MSRV a dozen minor versions behind the toolchain it builds with:
+  `rust-version` names the pinned compiler's minor (1.100). CI also runs the
+  language's own formatter over `prelude/` and `examples/`, so the sources a
+  reader copies cannot drift from canonical formatting.
 - **`weekOfYear` is the ISO week, including at the year's edges.** The formula
   read the day of the year of the date itself, so a January 1 that starts a week
   in the previous ISO year answered `0` — outside the `1–53` the function

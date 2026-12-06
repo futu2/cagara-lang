@@ -474,7 +474,38 @@ fn block(sel: &mut SelectStatement, to: Dialect) -> Result<(), String> {
             }
         }
     }
-    nulls_last(&mut sel.order_by, to);
+    // T-SQL rejects an output alias *inside* an expression: `ORDER BY CASE WHEN
+    // label IS NULL …` is "Invalid column name 'label'" even though `ORDER BY
+    // label` is fine, and the null-ordering emulation below is exactly that
+    // expression. The projection's own expression is what the alias means, so the
+    // emulation uses it there and leaves the plain key alone. Measured on SQL
+    // Server 2022; `adults` in the report example was the case that found it.
+    let aliases: Vec<(String, Expr)> = sel
+        .columns
+        .iter()
+        .filter_map(|item| match item {
+            SelectItem::Expr {
+                expr,
+                alias: Some(alias),
+                ..
+            } => Some((alias.clone(), expr.clone())),
+            _ => None,
+        })
+        .collect();
+    let resolve = |e: &Expr| -> Expr {
+        if tsql(to) {
+            if let Expr::Column {
+                table: None, name, ..
+            } = e
+            {
+                if let Some((_, expr)) = aliases.iter().find(|(a, _)| a == name) {
+                    return expr.clone();
+                }
+            }
+        }
+        e.clone()
+    };
+    nulls_last_with(&mut sel.order_by, to, &resolve);
     for e in [&mut sel.where_clause, &mut sel.having]
         .into_iter()
         .flatten()
@@ -486,6 +517,22 @@ fn block(sel: &mut SelectStatement, to: Dialect) -> Result<(), String> {
     }
     for o in &mut sel.order_by {
         o.expr = expr(std::mem::replace(&mut o.expr, Expr::Null), to)?;
+        // T-SQL has no boolean *value*, so a condition cannot be a sort key:
+        // `nullsFirst (asc .v)` lowers to `ORDER BY v IS NULL DESC`, which SQL
+        // Server rejects ("Incorrect syntax near the keyword 'IS'"). The same
+        // 1/0 CASE a boolean column gets keeps the meaning, because 1 (NULL)
+        // sorting descending is still first.
+        if tsql(to) && is_condition(&o.expr) {
+            let p = std::mem::replace(&mut o.expr, Expr::Null);
+            o.expr = Expr::Case {
+                operand: None,
+                when_clauses: vec![
+                    (p.clone(), Expr::Number("1".into())),
+                    (not(p), Expr::Number("0".into())),
+                ],
+                else_clause: None,
+            };
+        }
     }
     for j in &mut sel.joins {
         if let Some(on) = &mut j.on {
@@ -990,6 +1037,16 @@ fn null_order(d: Dialect) -> Option<(bool, bool, bool)> {
 /// it is the default, and emulated with a leading `CASE WHEN x IS NULL`
 /// key where the dialect has no such clause.
 fn nulls_last(items: &mut Vec<OrderByItem>, to: Dialect) {
+    nulls_last_with(items, to, &|e| e.clone());
+}
+
+/// [`nulls_last`], with the emulation's leading key passed through `resolve`.
+///
+/// A target without a `NULLS LAST` clause gets a `CASE WHEN key IS NULL` key. On
+/// T-SQL a key that is a select *alias* is fine on its own but not inside an
+/// expression, so the caller substitutes the projection's expression for the alias
+/// in that key — see `block`'s `resolve`.
+fn nulls_last_with(items: &mut Vec<OrderByItem>, to: Dialect, resolve: &dyn Fn(&Expr) -> Expr) {
     let Some((asc_last, desc_last, syntax)) = null_order(to) else {
         return;
     };
@@ -1004,7 +1061,7 @@ fn nulls_last(items: &mut Vec<OrderByItem>, to: Dialect) {
             it.nulls_first = None;
         } else if !syntax {
             let is_null = Expr::IsNull {
-                expr: Box::new(it.expr.clone()),
+                expr: Box::new(resolve(&it.expr)),
                 negated: false,
             };
             out.push(OrderByItem {

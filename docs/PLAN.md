@@ -75,6 +75,31 @@ which would need their own intrinsic per dialect, and the lambda-taking ones
 (`listMap`, `listFilter`), which a compile-time lambda cannot supply — see
 [What is open](#what-is-open).
 
+**What `listMap` would take.** A Cagara lambda is a compile-time value: `.n * 2`
+beta-reduces to one expression, and that expression has to be *about* an element
+which only exists at run time. The design that fits the kernel is a **symbolic
+element** — a new row-free scalar atom (typed `?a`) that the primitive substitutes
+for the parameter before lowering, with one per-target spelling of the quantified
+form:
+
+| target | `listMap f xs` (the body `f` with the element called `x`) |
+|---|---|
+| DuckDB | `list_transform(xs, x -> f[x])` |
+| Spark | `transform(xs, x -> f[x])` |
+| Trino | `transform(xs, x -> f[x])` |
+| PostgreSQL | `ARRAY(SELECT f[x] FROM unnest(xs) AS x)` |
+| BigQuery | `ARRAY(SELECT f[x] FROM UNNEST(xs) AS x)` |
+| SQLite, MySQL | refused: no list type to map over |
+
+`f[x]` means "the checked body with the element atom bound to `x`". Because the
+atom is row-free, the body cannot read an outer column, which is what keeps the
+generated lambda a real scope instead of a string substitution — the same reason
+`sql "…"` templates take only the arguments they name. `listFilter` is the same
+node with a `bool` body; `flatMap` would need a second quantified expression and is
+a separate step. This is a language change (a scalar atom plus a lowering rule per
+target), not a prelude equation, which is why it is a design note here rather than
+a missing name.
+
 ## Decimal arithmetic
 
 `decimal p s` is one type everywhere. `+`, `-` and `*` take two operands of the
@@ -127,8 +152,8 @@ it would take:
 
 - a nested right-hand join without a derived table — an AST node for a nested join,
   which is sqlglot's to add ([Current boundaries](#current-boundaries));
-- JSON-facing list functions, and `listMap`/`listFilter` — an intrinsic per dialect,
-  or a new IR node for a lambda-over-list ([Lists](#lists));
+- JSON-facing list functions, and `listMap`/`listFilter` — a symbolic element and a
+  per-target quantified spelling, sketched under [Lists](#lists);
 - an explicit binder for type parameters, so a one-letter typo is reportable
   ([Current boundaries](#current-boundaries)).
 

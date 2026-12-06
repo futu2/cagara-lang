@@ -290,10 +290,12 @@ fn refusal(name: &str) -> Option<String> {
 ///
 /// `%Y %m %d %H %M %S` is strftime's, which is what DuckDB and BigQuery read
 /// directly. The others differ in small, silent ways: PostgreSQL and Snowflake
-/// want `YYYY MM DD HH24 MI SS`, Spark and T-SQL `.NET`/Java `yyyy MM dd HH mm
-/// ss`, and MySQL's dialect (which Trino's `date_parse` follows) reads `%i` for
-/// minutes while `%M` means the month's *name* — so passing a C-style format
-/// through unchanged would silently parse minutes as a month name.
+/// want `YYYY MM DD HH24 MI SS`, Spark uses Java's `yyyy MM dd HH mm ss`, T-SQL
+/// uses .NET's (which agrees on the numbers but spells a weekday `dddd` where Java
+/// spells it `EEEE`, and has no day-of-year token at all), and MySQL's dialect
+/// (which Trino's `date_parse` follows) reads `%i` for minutes while `%M` means
+/// the month's *name* — so passing a C-style format through unchanged would
+/// silently parse minutes as a month name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FmtStyle {
     /// `%Y %m %d %H %M %S` — DuckDB, BigQuery.
@@ -308,8 +310,15 @@ enum FmtStyle {
     Pg,
     /// MySQL and Trino's `date_parse`: `%Y %m %d %H %i %s`.
     Mysql,
-    /// Spark `to_date`/`date_format` and T-SQL `FORMAT`: `yyyy MM dd HH mm ss`.
+    /// Spark `to_date`/`date_format`: Java's `yyyy MM dd HH mm ss`, `MMM`/`MMMM`
+    /// and `EEE`/`EEEE`, with `%%` for a literal percent.
     Java,
+    /// T-SQL's `FORMAT`: .NET custom patterns, `yyyy MM dd HH mm ss`. The names
+    /// are `ddd`/`dddd` — **not** Java's `EEE`/`EEEE`, which .NET copies literally,
+    /// so `dayName` emitted `EEEE` on a real SQL Server. A literal percent is
+    /// `'%'` quoted, because `%%` makes `FORMAT` answer NULL, and there is no
+    /// day-of-year token; `tsql_format` decomposes `%j`.
+    DotNet,
 }
 
 /// The first *formatting-only* specifier in a format, if any.
@@ -355,28 +364,31 @@ fn translate_format(fmt: &str, style: FmtStyle) -> Result<String, String> {
             // passing `%` to `strftime` makes DuckDB reject the whole format with
             // "Trailing format character %".
             ('%', FmtStyle::Strftime | FmtStyle::Mysql | FmtStyle::Java) => "%%",
+            // .NET (T-SQL `FORMAT`) reads `%%` as an *invalid* pattern and answers
+            // NULL — measured on a real SQL Server — so a literal percent is quoted.
+            ('%', FmtStyle::DotNet) => "'%'",
             ('%', FmtStyle::Pg | FmtStyle::Sqlite) => "%",
             ('Y', FmtStyle::Strftime | FmtStyle::Sqlite) => "%Y",
             ('Y', FmtStyle::Mysql) => "%Y",
             ('Y', FmtStyle::Pg) => "YYYY",
-            ('Y', FmtStyle::Java) => "yyyy",
+            ('Y', FmtStyle::Java | FmtStyle::DotNet) => "yyyy",
             ('m', FmtStyle::Strftime | FmtStyle::Mysql | FmtStyle::Sqlite) => "%m",
             ('m', FmtStyle::Pg) => "MM",
-            ('m', FmtStyle::Java) => "MM",
+            ('m', FmtStyle::Java | FmtStyle::DotNet) => "MM",
             ('d', FmtStyle::Strftime | FmtStyle::Mysql | FmtStyle::Sqlite) => "%d",
             ('d', FmtStyle::Pg) => "DD",
-            ('d', FmtStyle::Java) => "dd",
+            ('d', FmtStyle::Java | FmtStyle::DotNet) => "dd",
             ('H', FmtStyle::Strftime | FmtStyle::Mysql | FmtStyle::Sqlite) => "%H",
             ('H', FmtStyle::Pg) => "HH24",
-            ('H', FmtStyle::Java) => "HH",
+            ('H', FmtStyle::Java | FmtStyle::DotNet) => "HH",
             ('M', FmtStyle::Strftime | FmtStyle::Sqlite) => "%M",
             ('M', FmtStyle::Mysql) => "%i",
             ('M', FmtStyle::Pg) => "MI",
-            ('M', FmtStyle::Java) => "mm",
+            ('M', FmtStyle::Java | FmtStyle::DotNet) => "mm",
             ('S', FmtStyle::Strftime | FmtStyle::Sqlite) => "%S",
             ('S', FmtStyle::Mysql) => "%s",
             ('S', FmtStyle::Pg) => "SS",
-            ('S', FmtStyle::Java) => "ss",
+            ('S', FmtStyle::Java | FmtStyle::DotNet) => "ss",
             // Names rather than numbers. `formatDate` only: a month *name* is
             // what a report axis is labelled with, and no engine parses one back
             // the same way, so `parse_or_format` refuses them before this table is
@@ -387,23 +399,36 @@ fn translate_format(fmt: &str, style: FmtStyle) -> Result<String, String> {
             // `%B %d` came out `February  29` and `monthName` carried a trailing
             // space there and nowhere else. `FM` is the unpadded form.
             ('b', FmtStyle::Pg) => "FMMon",
-            ('b', FmtStyle::Java) => "MMM",
+            ('b', FmtStyle::Java | FmtStyle::DotNet) => "MMM",
             ('B', FmtStyle::Strftime) => "%B",
             ('B', FmtStyle::Mysql) => "%M",
             ('B', FmtStyle::Pg) => "FMMonth",
-            ('B', FmtStyle::Java) => "MMMM",
+            ('B', FmtStyle::Java | FmtStyle::DotNet) => "MMMM",
             ('a', FmtStyle::Strftime) => "%a",
             ('a', FmtStyle::Mysql) => "%a",
             ('a', FmtStyle::Pg) => "FMDy",
             ('a', FmtStyle::Java) => "EEE",
+            // .NET spells a weekday with `d`, not `E`; `EEE` on a real SQL Server
+            // came back as the literal text `EEE`.
+            ('a', FmtStyle::DotNet) => "ddd",
             ('A', FmtStyle::Strftime) => "%A",
             ('A', FmtStyle::Mysql) => "%W",
             ('A', FmtStyle::Pg) => "FMDay",
             ('A', FmtStyle::Java) => "EEEE",
+            ('A', FmtStyle::DotNet) => "dddd",
             ('j', FmtStyle::Strftime | FmtStyle::Sqlite) => "%j",
             ('j', FmtStyle::Mysql) => "%j",
             ('j', FmtStyle::Pg) => "DDD",
             ('j', FmtStyle::Java) => "DDD",
+            // A day of the year has no .NET token, and `DDD` came back literal from
+            // a real SQL Server; `tsql_format` splits the format instead.
+            ('j', FmtStyle::DotNet) => {
+                return Err(
+                    "a day of the year has no .NET format token; T-SQL's `%j` is built \
+                     from `DATEPART(DAYOFYEAR, …)` instead"
+                        .to_string(),
+                )
+            }
             _ => {
                 return Err(format!(
                     "`%{spec}` is not a format specifier this language translates; the \
@@ -443,9 +468,83 @@ fn fmt_style(f: Fam) -> FmtStyle {
         // specifiers but has no name specifiers at all.
         Fam::Sqlite => FmtStyle::Sqlite,
         Fam::Trino | Fam::Mysql => FmtStyle::Mysql,
-        Fam::Spark | Fam::Tsql => FmtStyle::Java,
+        Fam::Spark => FmtStyle::Java,
+        Fam::Tsql => FmtStyle::DotNet,
         Fam::Ansi | Fam::Snowflake => FmtStyle::Pg,
     }
+}
+
+/// `formatDate`/`formatTimestamp` on T-SQL when the format names a day of the year.
+///
+/// SQL Server's `FORMAT` reads .NET custom patterns, and .NET has no day-of-year
+/// token: an unrecognised token is copied literally, so `FORMAT(d, 'DDD')` answered
+/// `DDD` on a real SQL Server. The format is a compile-time literal, so it is split
+/// at `%j`: every other run is one `FORMAT`, and `%j` becomes
+/// `RIGHT('00' + CAST(DATEPART(DAYOFYEAR, x) AS VARCHAR(3)), 3)`. The runs are joined
+/// with `+` rather than `CONCAT`, because `CONCAT` reads NULL as an empty string and a
+/// NULL date would come back as text instead of NULL.
+fn tsql_format(fmt: &str, value: &Expr) -> Result<Expr, String> {
+    let mut parts: Vec<Expr> = Vec::new();
+    let mut run = String::new();
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            run.push(c);
+            continue;
+        }
+        let Some(spec) = chars.next() else {
+            return Err(format!(
+                "`{fmt}` ends with `%`, which is not a format specifier; write `%%` for a \
+                 literal percent"
+            ));
+        };
+        match spec {
+            // Kept escaped here; `translate_format` turns it into the quoted literal
+            // .NET wants.
+            '%' => run.push_str("%%"),
+            'j' => {
+                if !run.is_empty() {
+                    parts.push(tsql_format_run(&run, value)?);
+                    run.clear();
+                }
+                let day = func("DATEPART", vec![kw("DAYOFYEAR"), value.clone()]);
+                parts.push(func(
+                    "RIGHT",
+                    vec![
+                        bin(
+                            s("00"),
+                            BinaryOperator::Plus,
+                            cast(day, DataType::Varchar(Some(3))),
+                        ),
+                        n("3"),
+                    ],
+                ));
+            }
+            other => {
+                run.push('%');
+                run.push(other);
+            }
+        }
+    }
+    if !run.is_empty() {
+        parts.push(tsql_format_run(&run, value)?);
+    }
+    let mut parts = parts.into_iter();
+    let Some(mut out) = parts.next() else {
+        // An empty format has no part to hold the value's nullness; one empty
+        // `FORMAT` keeps the NULL answer.
+        return tsql_format_run(fmt, value);
+    };
+    for part in parts {
+        out = bin(atomic(out), BinaryOperator::Plus, atomic(part));
+    }
+    Ok(out)
+}
+
+/// One `%j`-free run of a T-SQL format, as a `FORMAT` call.
+fn tsql_format_run(text: &str, value: &Expr) -> Result<Expr, String> {
+    let translated = translate_format(text, FmtStyle::DotNet)?;
+    Ok(func("FORMAT", vec![value.clone(), s(&translated)]))
 }
 
 /// `parseDate` / `formatDate`: one interface, the target's own function
@@ -523,6 +622,11 @@ fn parse_or_format(name: &str, args: &[Expr], f: Fam) -> Result<Expr, String> {
     // (`FORMAT`), so only the parse half needs this.
     if f == Fam::Tsql && parse {
         return slice_parse(fmt, value, timestamp, f);
+    }
+    // T-SQL's `FORMAT` has no day-of-year token, and `%j` is the one specifier that
+    // needs more than a spelling: split the format and concatenate.
+    if !parse && f == Fam::Tsql && fmt.contains("%j") {
+        return tsql_format(fmt, value);
     }
     let style = fmt_style(f);
     let fmt = translate_format(fmt, style)?;

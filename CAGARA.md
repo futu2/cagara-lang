@@ -524,9 +524,10 @@ A `[..]` written where a *value* is expected is a `list a` — `list int`, `list
 so it can be selected (`select { xs = [1, 2, 3] }`), compared (`[1, 2] == [1, 2]`), and passed to the
 list functions in §4.7, including `listMap`/`listFilter` with an ordinary lambda. What it still has
 no first-class function for is building one incrementally: there is no `append` and no cons cell;
-`arrayAgg`, `<>` and a literal are how a list is made. A list function needs a target with list
-lambdas — PostgreSQL compiles it to a subquery over the list's indexes, DuckDB to `list_transform` —
-and a target with no array type or no lambda refuses at compile time.
+`arrayAgg`, `<>` and a literal are how a list is made. A list function needs a target that can
+express a per-element scope — PostgreSQL compiles it to a subquery over the list's indexes, DuckDB
+to `list_transform`, BigQuery to `ARRAY(SELECT …)` — and a target with no array type refuses at
+compile time.
 
 ### 4.5 Conditionals
 
@@ -676,14 +677,17 @@ the first, and a position past the end is `nothing` rather than an error. `listL
 Presto, Athena, Spark, Databricks, ClickHouse and BigQuery as well; their spellings
 are the target's (`size`/`collect_list`/`groupArray`, `element_at`, `has`,
 `arrayMap`/`ARRAY_LENGTH`/`SAFE_OFFSET`, …). BigQuery has no lambda, so
-`listMap`/`listFilter` refuse there; `filtered` over `arrayAgg` is
-`ARRAY_AGG(CASE … IGNORE NULLS)`, which is the filtering because the aggregate's
-input type is non-null.
-Two things remain narrower than the type: `unnest` is lowered everywhere the list type is
-(ANSI/PostgreSQL/DuckDB use a LATERAL subquery, Trino `CROSS JOIN UNNEST`, ClickHouse
-`ARRAY JOIN`, Spark/Databricks `LATERAL VIEW explode`), and `arrayAggBy` on ClickHouse sorts a collected tuple by its keys, so ascending keys
-work; a `desc` key is refused, because `arraySort` has no comparator form. Spark
-and Databricks sort collected structs with a comparator. `arrayAgg` (unordered)
+`listMap`/`listFilter` become correlated `ARRAY(SELECT …)` subqueries;
+`filtered` over `arrayAgg` is `ARRAY_AGG(CASE … IGNORE NULLS)`, which is the
+filtering because the aggregate's input type is non-null.
+`unnest` is lowered everywhere the list type is (ANSI/PostgreSQL/DuckDB use a
+LATERAL subquery, Trino `CROSS JOIN UNNEST`, ClickHouse `ARRAY JOIN`,
+Spark/Databricks `LATERAL VIEW explode`). `arrayAggBy` on ClickHouse sorts a
+collected tuple by its keys: an all-ascending key list uses `arraySort` and an
+all-descending one `arrayReverseSort` (with a NULL-last flag, because reversing
+would otherwise move the NULLs to the front), while a mixed `asc`/`desc` list is
+refused because one sort cannot run in two directions. Spark and Databricks sort
+collected structs with a comparator, so they take any mix. `arrayAgg` (unordered)
 works everywhere the type does.
 
 `listMap f xs` applies `f` to every element, `listFilter p xs` keeps the elements where `p`
@@ -703,7 +707,8 @@ prelude function, or the caller's own definition. The body may read the enclosin
 has no lambda, so it lowers to a subquery over the list's indexes (ordered, and `'{}'` for an empty
 list); DuckDB lowers to `list_transform`/`list_filter`/`flatten`. `listFlatMap` uses a native flatten of an
 array of arrays (or PostgreSQL's ordered `UNNEST ... WITH ORDINALITY`), and
-BigQuery — which has no lambda — refuses it. A list built by an aggregate in the same
+BigQuery expands the inner list with a second correlated `UNNEST` inside
+`ARRAY(SELECT …)`. A list built by an aggregate in the same
 stage is refused — put `agg` in one stage and the list function in the next, so the array is a
 column.
 
@@ -715,7 +720,7 @@ takes a literal.
 
 The SQL follows the dialect: `ARRAY[1, 2, 3]`, `ARRAY_AGG(n)` and `a || b` on PostgreSQL;
 `list_value(1, 2, 3)`, `list(n)` and `list_concat(a, b)` on DuckDB. A dialect with no array type
-(SQLite, MySQL, T-SQL, BigQuery, Snowflake, Trino, Spark) **refuses** a query that uses one, naming
+(SQLite, MySQL, T-SQL, Snowflake) **refuses** a query that uses one, naming
 what needs an array — a `list` is never silently written as JSON text, because that would change the
 type without saying so.
 

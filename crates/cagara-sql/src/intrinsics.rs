@@ -40,9 +40,9 @@
 use crate::dialect::{fam, support, Cap, Fam};
 use crate::stage::atomic;
 use sqlglot_rust::ast::{
-    BinaryOperator, Cte, DataType, DateTimeField, Expr, FromClause, OrderByItem, QuoteStyle,
-    SelectItem, SelectStatement, SetOperationStatement, SetOperationType, Statement, TableRef,
-    TableSource, TypedFunction, UnaryOperator,
+    BinaryOperator, Cte, DataType, DateTimeField, Expr, FromClause, JoinClause, JoinType,
+    OrderByItem, QuoteStyle, SelectItem, SelectStatement, SetOperationStatement, SetOperationType,
+    Statement, TableRef, TableSource, TypedFunction, UnaryOperator,
 };
 use sqlglot_rust::Dialect;
 
@@ -151,11 +151,23 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
             return Ok(atomic(func(marker, vec![case])));
         }
     }
+    // BigQuery's aggregate `ORDER BY` takes `ASC`/`DESC` but not `NULLS LAST`,
+    // and its default is NULLS FIRST ascending — the opposite of the language's
+    // promise. An ascending key therefore gains a leading `key IS NULL` key; a
+    // descending one already defaults to NULLS LAST, so it only drops the
+    // clause. This runs before the target-specific ordered lowering below, so
+    // the keys that reach `with_aggregate_modifiers` are BigQuery's spelling.
+    let order_by = if upper == "CAGARA_ARRAY_AGG" && to == Dialect::BigQuery && !order_by.is_empty()
+    {
+        bigquery_ordered_keys(order_by)
+    } else {
+        order_by
+    };
     // `arrayAggBy` carries its keys inside the aggregate call. DuckDB,
     // PostgreSQL, Trino and BigQuery read `ARRAY_AGG(x ORDER BY k)`. Spark's
     // `collect_list` does not, so the rows are collected as structs and
     // `array_sort` with a comparator does the ordering; ClickHouse's
-    // `groupArray` has no comparator form and is refused.
+    // `groupArray` has no comparator form and takes a separate key sort.
     if upper == "CAGARA_ARRAY_AGG" && !order_by.is_empty() {
         match to {
             Dialect::Spark | Dialect::Databricks => {
@@ -184,11 +196,14 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
                         args.len()
                     ));
                 };
-                if order_by.iter().any(|k| !k.ascending) {
-                    return Err("`arrayAggBy` with a `desc` key is not lowered for \
-                                ClickHouse: `arraySort` takes a key function, not a \
-                                comparator, so only ascending keys are expressible. \
-                                `arrayAgg` (unordered) still works there"
+                let ascending = order_by.iter().any(|k| k.ascending);
+                let descending = order_by.iter().any(|k| !k.ascending);
+                if ascending && descending {
+                    return Err("`arrayAggBy` with both `asc` and `desc` keys is not \
+                                lowered for ClickHouse: `arraySort` and \
+                                `arrayReverseSort` each sort the whole array one way, \
+                                so only an all-ascending or all-descending key list is \
+                                expressible. `arrayAgg` (unordered) still works there"
                         .into());
                 }
                 return Ok(atomic(clickhouse_ordered_array(value, &order_by)));
@@ -334,6 +349,14 @@ fn list_lambda(
                 list,
             ],
         )),
+        // BigQuery has no lambda, but an array subquery binds the element just
+        // as one would: `ARRAY(SELECT body FROM UNNEST(xs) AS x)`. The body may
+        // read the enclosing row, which is a correlated reference inside the
+        // subquery, and the empty list becomes an empty array. sqlglot has no
+        // node for `ARRAY(subquery)`, so a marker carries it to `finalize`.
+        Fam::BigQuery => Some(bigquery_list_subquery(
+            list, body, param, index, filter, false,
+        )),
         Fam::Ansi if matches!(to, Dialect::Postgres) => {
             let index_column = Expr::Column {
                 table: None,
@@ -402,14 +425,124 @@ fn list_lambda(
     }
 }
 
-/// `arrayAggBy` on ClickHouse, for ascending keys.
+/// BigQuery's spelling of the language's NULLS LAST for an aggregate's
+/// `ORDER BY`: the clause is not accepted inside `ARRAY_AGG`, an ascending key
+/// defaults to NULLS FIRST, and a descending one already defaults to NULLS
+/// LAST. An ascending key therefore gets `key IS NULL ASC` ahead of it; a
+/// descending key only loses the unsupported clause.
+fn bigquery_ordered_keys(keys: Vec<OrderByItem>) -> Vec<OrderByItem> {
+    let mut out = Vec::with_capacity(keys.len() * 2);
+    for mut key in keys {
+        key.nulls_first = None;
+        if key.ascending {
+            out.push(OrderByItem {
+                expr: Expr::IsNull {
+                    expr: Box::new(key.expr.clone()),
+                    negated: false,
+                },
+                ascending: true,
+                nulls_first: None,
+            });
+        }
+        out.push(key);
+    }
+    out
+}
+
+/// `listMap` / `listFilter` / `listFlatMap` on BigQuery, which has no lambda
+/// but does have array subqueries. `UNNEST`'s range variable is the bind: the
+/// body's symbolic element becomes a column of the subquery, and the enclosing
+/// row is still visible as a correlated reference.
 ///
-/// `groupArray(tuple(value, key…))` keeps the rows; `arraySort` is stable only in
-/// the sense that it sorts by a key function, and a tuple of the keys is
-/// lexicographic. `arrayMap` projects the value back out. A descending key has no
-/// key-function spelling (`arraySort` has no comparator), so it is refused before
-/// this point.
+/// ```text
+/// listMap      -> ARRAY(SELECT body FROM UNNEST(xs) AS x)
+/// listFilter   -> ARRAY(SELECT x FROM UNNEST(xs) AS x WHERE body)
+/// listFlatMap  -> ARRAY(SELECT y FROM UNNEST(xs) AS x, UNNEST(body) AS y)
+/// ```
+///
+/// An empty list gives an empty array, not NULL, which is what the language's
+/// list functions promise. The second `UNNEST` of a flat map is a correlated
+/// comma join in GoogleSQL: the array it expands may read the outer element.
+/// sqlglot renders an expression subquery as `(SELECT …)` and has no
+/// `ARRAY(subquery)` node, so the call is a marker that `finalize` rewrites.
+fn bigquery_list_subquery(
+    list: Expr,
+    body: Expr,
+    param: String,
+    index: String,
+    filter: bool,
+    flat_map: bool,
+) -> Expr {
+    let column = |name: &str| Expr::Column {
+        table: None,
+        name: name.to_string(),
+        quote_style: QuoteStyle::None,
+        table_quote_style: QuoteStyle::None,
+    };
+    let unnest = |expr: Expr, alias: String| TableSource::Unnest {
+        expr: Box::new(expr),
+        alias: Some(alias),
+        alias_quote_style: QuoteStyle::None,
+        with_offset: false,
+    };
+    let (item, where_clause, joins) = if flat_map {
+        (
+            column(&index),
+            None,
+            vec![JoinClause {
+                join_type: JoinType::Cross,
+                table: unnest(body, index),
+                on: None,
+                using: Vec::new(),
+            }],
+        )
+    } else if filter {
+        (column(&param), Some(body), Vec::new())
+    } else {
+        (body, None, Vec::new())
+    };
+    let select = SelectStatement {
+        comments: Vec::new(),
+        ctes: Vec::new(),
+        distinct: false,
+        top: None,
+        columns: vec![SelectItem::Expr {
+            expr: item,
+            alias: None,
+            alias_quote_style: QuoteStyle::None,
+        }],
+        from: Some(FromClause {
+            source: unnest(list, param),
+        }),
+        joins,
+        where_clause,
+        group_by: Vec::new(),
+        having: None,
+        order_by: Vec::new(),
+        limit: None,
+        offset: None,
+        fetch_first: None,
+        qualify: None,
+        window_definitions: Vec::new(),
+        query_options: None,
+    };
+    func(
+        "CAGARA_BQ_ARRAY_SUBQUERY",
+        vec![Expr::Subquery(Box::new(Statement::Select(select)))],
+    )
+}
+
+/// `arrayAggBy` on ClickHouse.
+///
+/// `groupArray(tuple(value, key…))` keeps the rows; the keys select the order and
+/// a tuple of them is lexicographic. `arraySort` sorts ascending and
+/// `arrayReverseSort` sorts ascending then reverses, so an all-descending key
+/// list is one `arrayReverseSort` — with a leading `isNotNull` flag per key,
+/// because the reverse would otherwise put the NULLs (which ClickHouse sorts
+/// last ascending) first. `arrayMap` projects the value back out. A mixed
+/// `asc`/`desc` list cannot be one sort, and is refused before this point.
 fn clickhouse_ordered_array(value: &Expr, keys: &[OrderByItem]) -> Expr {
+    let descending = keys.first().is_some_and(|k| !k.ascending);
     let mut tuple_items = vec![value.clone()];
     tuple_items.extend(keys.iter().map(|k| k.expr.clone()));
     let grouped = func("groupArray", vec![func("tuple", tuple_items)]);
@@ -428,20 +561,29 @@ fn clickhouse_ordered_array(value: &Expr, keys: &[OrderByItem]) -> Expr {
             ],
         )
     };
-    let sort_key = if keys.len() == 1 {
-        field(2)
+    let key_items: Vec<Expr> = (0..keys.len())
+        .flat_map(|i| {
+            let key = field(i + 2);
+            if descending {
+                vec![func("isNotNull", vec![key.clone()]), key]
+            } else {
+                vec![key]
+            }
+        })
+        .collect();
+    let sort_key = if key_items.len() == 1 {
+        // A one-key ascending list sorts on the value itself; the descending
+        // form added its `isNotNull` flag, so it takes the tuple branch.
+        key_items.into_iter().next().expect("one key")
     } else {
-        func("tuple", keys.iter().map(|_| field(2)).collect())
-    };
-    // `tupleElement(x, 2)` for every key would repeat the first key; the map
-    // above needs the index of each key in the grouped tuple.
-    let sort_key = if keys.len() == 1 {
-        sort_key
-    } else {
-        func("tuple", (0..keys.len()).map(|i| field(i + 2)).collect())
+        func("tuple", key_items)
     };
     let sorted = func(
-        "arraySort",
+        if descending {
+            "arrayReverseSort"
+        } else {
+            "arraySort"
+        },
         vec![
             Expr::Lambda {
                 params: vec!["x".into()],
@@ -1142,7 +1284,7 @@ fn no_list(name: &str, d: Dialect) -> String {
     format!(
         "`{name}` needs a dialect with an array type, and `{}` has none; \
          `list` values need ANSI, PostgreSQL, DuckDB, Trino, Presto, Athena, Spark, \
-         Databricks or ClickHouse",
+         Databricks, ClickHouse or BigQuery",
         crate::dialect::name(d)
     )
 }
@@ -1189,6 +1331,13 @@ fn list_flatmap(
                     list,
                 ],
             )],
+        )),
+        // The same array subquery, with the body's list expanded by a second,
+        // correlated `UNNEST`: `ARRAY(SELECT y FROM UNNEST(xs) AS x,
+        // UNNEST(body) AS y)`. Comma joins are correlated in GoogleSQL, so the
+        // inner array may read the element of the outer one.
+        Fam::BigQuery => Some(bigquery_list_subquery(
+            list, body, param, index, false, true,
         )),
         // PostgreSQL has no flatten, but it has ordered UNNEST. The mapped
         // array is built as in `listMap`; `WITH ORDINALITY` gives the order the
@@ -1336,12 +1485,13 @@ fn list_flatmap_refusal(name: &str, to: Dialect) -> Option<String> {
             | Dialect::Spark
             | Dialect::Databricks
             | Dialect::ClickHouse
+            | Dialect::BigQuery
     );
     (!supported && has_list(to)).then(|| {
         concat!(
-            "`listFlatMap` needs a target with a native flatten of an array of arrays; ",
-            "DuckDB, PostgreSQL, Trino, Spark and ClickHouse have one, and this target ",
-            "does not. `listMap` still works there"
+            "`listFlatMap` needs a target that can flatten an array of arrays; DuckDB, ",
+            "PostgreSQL, Trino, Spark, ClickHouse and BigQuery can, and this target ",
+            "cannot. `listMap` still works there"
         )
         .to_string()
     })
@@ -1366,6 +1516,7 @@ fn list_lambda_refusal(name: &str, to: Dialect) -> Option<String> {
             | Dialect::Spark
             | Dialect::Databricks
             | Dialect::ClickHouse
+            | Dialect::BigQuery
     );
     (!supported).then(|| {
         let function = if name == "CAGARA_LIST_MAP" {
@@ -1374,9 +1525,10 @@ fn list_lambda_refusal(name: &str, to: Dialect) -> Option<String> {
             "`listFilter`"
         };
         format!(
-            "{function} needs a target that can run a lambda over a list; DuckDB, \
-             PostgreSQL, Trino, Spark and ClickHouse can, and {} cannot. A pipeline \
-             can still map over rows with `select`/`agg` there.",
+            "{function} needs a target that can give each element its own scope (a \
+             lambda, an indexed subquery, or an array subquery); DuckDB, PostgreSQL, \
+             Trino, Spark, ClickHouse and BigQuery can, and {} cannot. A pipeline can \
+             still map over rows with `select`/`agg` there.",
             crate::dialect::name(to)
         )
     })

@@ -103,25 +103,33 @@ well, with each target's own functions: `size`/`collect_list`/`element_at`/`arra
 on Spark, `length`/`groupArray`/`has`/`arrayElement`/`arrayConcat` on ClickHouse, and
 `cardinality`/`array_agg`/`element_at`/`contains`/`concat` on Trino. BigQuery uses `[…]`,
 `ARRAY_AGG`, `ARRAY_LENGTH`, `value IN UNNEST(xs)`, `SAFE_OFFSET`,
-`ARRAY_CONCAT`, and an `UNNEST` whose alias names the element. It has no lambda, so `listMap` and
-`listFilter` refuse; a filtered `arrayAgg` is `ARRAY_AGG(CASE … IGNORE NULLS)`, the CASE's NULLs
-being exactly the rows the predicate rejects. ClickHouse's out-of-range
-subscript is the type's default rather than NULL, so `listAt` there is guarded and answers NULL.
-`arrayAggBy` on ClickHouse sorts `groupArray(tuple(value, key…))` with `arraySort`, so ascending
-keys work; a descending key is refused because `arraySort` has no comparator form. Spark and
-Databricks collect the rows as structs and use `array_sort` with a comparator. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a LATERAL subquery,
+`ARRAY_CONCAT`, and an `UNNEST` whose alias names the element. It has no lambda, so `listMap`,
+`listFilter` and `listFlatMap` become correlated `ARRAY(SELECT …)` subqueries; a filtered
+`arrayAgg` is `ARRAY_AGG(CASE … IGNORE NULLS)`, the CASE's NULLs being exactly the rows the
+predicate rejects. `ARRAY_AGG`'s `ORDER BY` takes no `NULLS LAST` and defaults to NULLS FIRST
+ascending, so an ascending `arrayAggBy` key gains a leading `key IS NULL` key and a descending one
+drops the clause; ClickHouse's out-of-range subscript is the type's default rather than NULL, so
+`listAt` there is guarded and answers NULL. `arrayAggBy` on ClickHouse sorts
+`groupArray(tuple(value, key…))` with `arraySort` for an all-ascending key list and
+`arrayReverseSort` for an all-descending one (with a leading `isNotNull` flag per key, so the
+reverse keeps NULLs last); a mixed `asc`/`desc` list is refused, because one sort cannot run in two
+directions. Spark and Databricks collect the rows as structs and use `array_sort` with a
+comparator, so they take any mix. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a LATERAL subquery,
 Trino/Presto/Athena and BigQuery `CROSS JOIN UNNEST(...)`, ClickHouse `ARRAY JOIN xs AS value`, and
 Spark/Databricks `LATERAL VIEW explode(xs) t AS value`.
 
-`listMap`/`listFilter`/`listFlatMap` need the target to run a lambda (and, for the flat map, a
-native flatten of an array of arrays): DuckDB uses
+`listMap`/`listFilter`/`listFlatMap` need the target to give the body a per-element scope (and,
+for the flat map, a way to flatten): DuckDB uses
 `list_transform`/`list_filter` with the current `lambda x: …`; Trino/Presto/Athena and
 Spark/Databricks use `transform`/`filter` with `x -> …`; ClickHouse uses
 `arrayMap`/`arrayFilter`/`arrayFlatten(arrayMap(…))` with the lambda first. PostgreSQL, which has no lambda, lowers `listMap`/`listFilter` to an
 ordered scalar subquery over `generate_subscripts(xs, 1)` with `array_agg`, and coalesces the
 empty result to `'{}'` (array_agg is NULL on no rows), and `listFlatMap` to an ordered
-`UNNEST(...) WITH ORDINALITY` plus `array_agg`. ANSI and BigQuery have the array type but no lambda,
-so they refuse with a message naming the targets that have one. A list produced by `arrayAgg` in the
+`UNNEST(...) WITH ORDINALITY` plus `array_agg`. BigQuery has no lambda either, so it uses a
+correlated array subquery: `ARRAY(SELECT body FROM UNNEST(xs) AS x)` for a map,
+`ARRAY(SELECT x FROM UNNEST(xs) AS x WHERE body)` for a filter, and a second correlated `UNNEST`
+for a flat map. ANSI has the array type but neither a lambda nor an array subquery, so it refuses
+with a message naming the targets that can. A list produced by `arrayAgg` in the
 same `agg` stage is refused too: the aggregate is not a column yet, and the SQL lambda cannot read
 it there.
 

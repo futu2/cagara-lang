@@ -88,7 +88,7 @@ column list so an outer column cannot be shadowed.
 | Trino, Spark | `transform(xs, x -> f[x])` |
 | ClickHouse | `arrayMap(x -> f[x], xs)` |
 | PostgreSQL | `COALESCE((SELECT array_agg(f[x] ORDER BY i) FROM generate_subscripts(xs, 1) AS i), '{}')` |
-| BigQuery | refused: the type exists, the lambda does not |
+| BigQuery | `ARRAY(SELECT f[x] FROM UNNEST(xs) AS x)` |
 | ANSI | refused: the type exists, the lambda does not |
 | every other target | refused: no `list` type, as before |
 
@@ -102,7 +102,8 @@ there; an `agg` followed by a stage that maps the resulting column is the spelli
 `listFlatMap` followed: the function returns a `list ?b` and the target's native
 flatten concatenates the packets, so no second quantified expression is needed.
 PostgreSQL spells it with ordered `UNNEST ... WITH ORDINALITY` and `array_agg`;
-BigQuery has no lambda and refuses.
+BigQuery, which has no lambda either, expands the body with a second correlated
+`UNNEST` inside `ARRAY(SELECT …)`.
 
 `unnest` is lowered on every list target. The Trino spelling is
 `CROSS JOIN UNNEST(xs) AS t(value)`, which sqlglot cannot build past the table
@@ -110,11 +111,16 @@ alias, so the lowerer emits a marker and `finalize` adds the column list;
 ClickHouse's `ARRAY JOIN xs AS value` and Spark's `LATERAL VIEW explode(xs) t AS
 value` are different clauses, so their markers are rewritten there instead.
 Spark's clause is not a join, so a `generator` flag makes a later join wrap the
-stage. `arrayAggBy` is refused on ClickHouse — `groupArray` has no comparator form
-— while Spark/Databricks collect structs and sort them with `array_sort` and a
-comparator. The unordered `arrayAgg`, `distinctAgg` and `filtered` work everywhere
-the type does (`collect_set`, `groupArray(DISTINCT)`, or a `CASE` that drops
-NULLs, respectively).
+stage. ClickHouse sorts a collected tuple with `arraySort` when every key is
+ascending and with `arrayReverseSort` when every key is descending (the key gains
+an `isNotNull` flag so the reverse keeps NULLs last); a mixed `asc`/`desc` list is
+refused, because one sort cannot run in two directions. Spark/Databricks collect
+structs and sort them with `array_sort` and a comparator, so they take any mix.
+BigQuery's `ARRAY_AGG` ordering has no `NULLS LAST` and defaults to NULLS FIRST
+ascending, so an ascending key gains a leading `key IS NULL` key there.
+The unordered `arrayAgg`, `distinctAgg` and `filtered` work everywhere the type
+does (`collect_set`, `groupArray(DISTINCT)`, or a `CASE` that drops NULLs,
+respectively).
 
 ## Decimal arithmetic
 

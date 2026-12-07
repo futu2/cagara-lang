@@ -2,13 +2,32 @@
 
 ## Unreleased
 
+- **The list functions now reach BigQuery, and ClickHouse takes `desc`
+  keys.** BigQuery has no lambda, but it does have array subqueries: `listMap`,
+  `listFilter` and `listFlatMap` lower to correlated
+  `ARRAY(SELECT … FROM UNNEST(xs) AS x)`, with a second `UNNEST` for the flat
+  map and a `WHERE` for the filter. The element is the `UNNEST` range variable,
+  so an outer column is still a correlated reference and the empty list is an
+  empty array. sqlglot has no `ARRAY(subquery)` node, so the backend emits a
+  `CAGARA_BQ_ARRAY_SUBQUERY` marker and `finalize` rewrites it. ClickHouse's
+  `arrayAggBy` previously refused every `desc` key because `arraySort` has no
+  comparator; an all-descending key list is now one `arrayReverseSort`, with a
+  leading `isNotNull` flag per key so the reverse keeps NULLs last, and an
+  all-ascending list still uses `arraySort`. A mixed `asc`/`desc` list cannot be
+  one sort and is refused, naming the boundary. BigQuery's `ARRAY_AGG … ORDER BY`
+  takes no `NULLS LAST`, and its ascending default is NULLS FIRST, so an
+  ascending key gains a leading `key IS NULL` key and a descending key simply
+  drops the clause (its default is already NULLS LAST).
+  ANSI remains the one list target with neither a lambda nor an array subquery,
+  and refuses both.
 - **`listFlatMap` maps to a list and flattens one level.** One symbolic element
   is still enough: the function's body is a `list ?b`, and the target's own
   flatten concatenates the packets — DuckDB `flatten(list_transform(…))`, Trino
   and Spark `flatten(transform(…))`, ClickHouse
   `arrayFlatten(arrayMap(…))`. PostgreSQL has no flatten function either, so it
   uses ordered `UNNEST(...) WITH ORDINALITY` plus `array_agg`; BigQuery has no
-  lambda and refuses, naming the targets that have a flatten. The `__list` primitive gains a `flatMap` tag; the surface count
+  flatten either, so it expands the inner list with a second correlated `UNNEST`
+  (see the entry above). The `__list` primitive gains a `flatMap` tag; the surface count
   is unchanged.
 - **DuckDB 2 is the only DuckDB now, and its lambda syntax is the current one.**
   DuckDB 2 reads `lambda x: body`; the `x -> body` form that 1.x used is a
@@ -34,15 +53,15 @@
   `groupArray` drop the NULLs the `CASE` makes, so it keeps its meaning.
   **BigQuery follows the same round**: `[…]` literals, `ARRAY_AGG`, `ARRAY_LENGTH`,
   `value IN UNNEST(xs)`, `SAFE_OFFSET`, `ARRAY_CONCAT`, and
-  `CROSS JOIN UNNEST(xs) AS value`. It has no lambda, so `listMap`/`listFilter`
-  refuse. A filtered `arrayAgg` is `ARRAY_AGG(CASE … IGNORE NULLS)`: the CASE's
+  `CROSS JOIN UNNEST(xs) AS value`. It has no lambda, so the mapping functions
+  use the array subquery described above. A filtered `arrayAgg` is
+  `ARRAY_AGG(CASE … IGNORE NULLS)`: the CASE's
   NULLs are exactly the rows the predicate rejects, and IGNORE NULLS drops them.
   `arrayAggBy` works on Spark/Databricks by collecting
   `named_struct('v', value, 'k0', key0, …)` and sorting it with `array_sort` and
   a comparator that walks the keys in order and puts NULL last in both
-  directions. ClickHouse sorts `groupArray(tuple(value, key…))` with `arraySort`,
-  so ascending keys work; a `desc` key is refused because `arraySort` has no
-  comparator form. `unnest` is also lowered for
+  directions. ClickHouse sorts `groupArray(tuple(value, key…))` with
+  `arraySort`/`arrayReverseSort`, as the entry above describes. `unnest` is also lowered for
   Trino/Presto/Athena: `CROSS JOIN UNNEST(xs) AS t(value)` names its column with
   a column list sqlglot's `TableSource` cannot express, so the lowerer emits a
   `CAGARA_UNNEST` marker and `finalize` appends `(value)` after the alias.

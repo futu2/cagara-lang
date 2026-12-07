@@ -4461,7 +4461,10 @@ fn a_list_can_be_mapped_and_filtered() {
         assert!(e.contains("`listMap`"), "{d}: {e}");
     }
     let e = dialect(src, "a", "ansi").unwrap_err();
-    assert!(e.contains("needs a target that can run a lambda"), "{e}");
+    assert!(
+        e.contains("needs a target that can give each element its own scope"),
+        "{e}"
+    );
 }
 
 /// Trino has arrays and higher-order functions, so the list vocabulary is spelled
@@ -4516,6 +4519,7 @@ fn a_list_on_spark_and_clickhouse_uses_their_array_functions() {
         "e = t & agg { k = group .k, xs = distinctAgg (arrayAgg .k) }\n",
         "f = t & agg { k = group .k, xs = arrayAggBy [asc .k] .k }\n",
         "h = t & agg { k = group .k, xs = arrayAggBy [desc .k] .k }\n",
+        "i = t & agg { k = group .k, xs = arrayAggBy [asc .k, desc .k] .k }\n",
         "g = t & agg { k = group .k, xs = filtered (.k > 1) (arrayAgg .k) }\n",
         "u = t & unnest .xs\n",
     );
@@ -4582,8 +4586,8 @@ fn a_list_on_spark_and_clickhouse_uses_their_array_functions() {
         dialect(src, "u", "spark").unwrap(),
         "SELECT k, xs, t1.value FROM s.t LATERAL VIEW explode(xs) t1 AS value"
     );
-    // Spark orders collected structs with a comparator; ClickHouse has no
-    // comparator form for its array aggregate and still refuses.
+    // Spark orders collected structs with a comparator; ClickHouse sorts a
+    // collected tuple, using `arrayReverseSort` for a descending key list.
     let ordered = dialect(src, "f", "spark").unwrap();
     assert!(
         ordered.contains("collect_list(named_struct('v', k, 'k0', k))"),
@@ -4597,11 +4601,15 @@ fn a_list_on_spark_and_clickhouse_uses_their_array_functions() {
          arraySort(x -> tupleElement(x, 2), groupArray(tuple(k, k)))) AS xs FROM s.t \
          GROUP BY k SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
     );
-    let e = dialect(src, "h", "clickhouse").unwrap_err();
-    assert!(
-        e.contains("`desc` key is not lowered for ClickHouse"),
-        "{e}"
+    assert_eq!(
+        dialect(src, "h", "clickhouse").unwrap(),
+        "SELECT k, arrayMap(x -> tupleElement(x, 1), \
+         arrayReverseSort(x -> tuple(isNotNull(tupleElement(x, 2)), \
+         tupleElement(x, 2)), groupArray(tuple(k, k)))) AS xs FROM s.t \
+         GROUP BY k SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
     );
+    let e = dialect(src, "i", "clickhouse").unwrap_err();
+    assert!(e.contains("both `asc` and `desc` keys"), "{e}");
 }
 
 /// A Spark generator is a `LATERAL VIEW` clause, not a join, so a join after an
@@ -4655,29 +4663,38 @@ fn a_list_can_be_flat_mapped_on_the_targets_with_flatten() {
         "{postgres}"
     );
     assert!(postgres.contains("ARRAY_AGG(v ORDER BY ord)"), "{postgres}");
-    let e = dialect(src, "q", "bigquery").unwrap_err();
+    assert_eq!(
+        dialect(src, "q", "bigquery").unwrap(),
+        "SELECT ARRAY(SELECT cagara_idx_1 FROM UNNEST(xs) AS cagara_elem_1 \
+         CROSS JOIN UNNEST([cagara_elem_1, (cagara_elem_1 + 1)]) AS cagara_idx_1) \
+         AS ys FROM s.t"
+    );
+    // ANSI has the array type but neither a lambda nor a way to flatten one.
+    let e = dialect(src, "q", "ansi").unwrap_err();
     assert!(
-        e.contains("`listFlatMap` needs a target with a native flatten"),
+        e.contains("`listFlatMap` needs a target that can flatten"),
         "{e}"
     );
 }
 
 /// BigQuery's array vocabulary is its own: `[…]` literals, `ARRAY_LENGTH`,
-/// `value IN (SELECT v FROM UNNEST(xs) AS v)`, `SAFE_OFFSET`, and an UNNEST
-/// whose alias names the element. It has no lambda, so `listMap`/`listFilter`
-/// refuse; a filtered `arrayAgg` also refuses because `ARRAY_AGG` keeps the
-/// NULLs the portable `CASE` would add.
+/// `value IN UNNEST(xs)`, `SAFE_OFFSET`, and an UNNEST whose alias names the
+/// element. It has no lambda, so `listMap`/`listFilter`/`listFlatMap` become
+/// correlated `ARRAY(SELECT …)` subqueries; a filtered `arrayAgg` is
+/// `ARRAY_AGG(CASE … IGNORE NULLS)`.
 #[test]
 fn a_list_on_bigquery_uses_its_array_functions() {
     let src = concat!(
-        "t : query { k = int, xs = list int } = table \"s\" \"t\"\n",
+        "t : query { k = int, xs = list int, factor = int } = table \"s\" \"t\"\n",
         "a = t & select { n = listLength .xs, has = listContains .xs 2, at = listAt 1 .xs, ys = [1, 2] <> .xs }\n",
         "b = t & agg { k = group .k, xs = arrayAgg .k }\n",
         "c = t & unnest .xs\n",
-        "d = t & select { m = listMap (x => x + 1) .xs }\n",
+        "d = t & select { m = listMap (x => x + .factor) .xs, f = listFilter (x => x > 2) .xs, g = listFlatMap (x => [x, x]) .xs }\n",
         "e = t & agg { k = group .k, xs = filtered (.k > 1) (arrayAgg .k) }\n",
         "f = t & agg { k = group .k, xs = distinctAgg (arrayAgg .k) }\n",
         "g = t & agg { k = group .k, xs = arrayAggBy [asc .k] .k }\n",
+        "h = t & agg { k = group .k, xs = arrayAggBy [desc .k] .k }\n",
+        "i = t & agg { k = group .k, xs = arrayAggBy [asc .k, desc .k] .k }\n",
     );
     assert_eq!(
         dialect(src, "a", "bigquery").unwrap(),
@@ -4690,18 +4707,36 @@ fn a_list_on_bigquery_uses_its_array_functions() {
     );
     assert_eq!(
         dialect(src, "c", "bigquery").unwrap(),
-        "SELECT k, xs, value FROM s.t CROSS JOIN UNNEST(xs) AS value"
+        "SELECT k, xs, factor, value FROM s.t CROSS JOIN UNNEST(xs) AS value"
     );
     assert_eq!(
         dialect(src, "f", "bigquery").unwrap(),
         "SELECT k, ARRAY_AGG(DISTINCT k) AS xs FROM s.t GROUP BY k"
     );
+    // `ARRAY_AGG` takes `ASC`/`DESC` but not `NULLS LAST`, and ascending
+    // defaults to NULLS FIRST, so an ascending key gains an `IS NULL` key; a
+    // descending key already defaults to NULLS LAST.
     assert_eq!(
         dialect(src, "g", "bigquery").unwrap(),
-        "SELECT k, ARRAY_AGG(k ORDER BY k NULLS LAST) AS xs FROM s.t GROUP BY k"
+        "SELECT k, ARRAY_AGG(k ORDER BY k IS NULL, k) AS xs FROM s.t GROUP BY k"
     );
-    let e = dialect(src, "d", "bigquery").unwrap_err();
-    assert!(e.contains("needs a target that can run a lambda"), "{e}");
+    assert_eq!(
+        dialect(src, "h", "bigquery").unwrap(),
+        "SELECT k, ARRAY_AGG(k ORDER BY k DESC) AS xs FROM s.t GROUP BY k"
+    );
+    assert_eq!(
+        dialect(src, "i", "bigquery").unwrap(),
+        "SELECT k, ARRAY_AGG(k ORDER BY k IS NULL, k, k DESC) AS xs FROM s.t GROUP BY k"
+    );
+    assert_eq!(
+        dialect(src, "d", "bigquery").unwrap(),
+        "SELECT ARRAY(SELECT (cagara_elem_1 + factor) FROM UNNEST(xs) AS cagara_elem_1) AS m, \
+         ARRAY(SELECT cagara_elem_2 FROM UNNEST(xs) AS cagara_elem_2 \
+         WHERE (cagara_elem_2 > 2)) AS f, \
+         ARRAY(SELECT cagara_idx_3 FROM UNNEST(xs) AS cagara_elem_3 \
+         CROSS JOIN UNNEST([cagara_elem_3, cagara_elem_3]) AS cagara_idx_3) AS g \
+         FROM s.t"
+    );
     assert_eq!(
         dialect(src, "e", "bigquery").unwrap(),
         "SELECT k, ARRAY_AGG(CASE WHEN k > 1 THEN k END IGNORE NULLS) AS xs \

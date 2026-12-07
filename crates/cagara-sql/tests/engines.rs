@@ -786,6 +786,20 @@ const CASES: &[(&str, &[&str])] = &[
         "list_at_first = (dupes & agg { xs = arrayAggBy [asc .id] .id }) & select { a = listAt 1 .xs, b = listAt 4 .xs }",
         &["1|3"],
     ),
+    // The mapping functions end to end: BigQuery reaches them through a
+    // correlated `ARRAY(SELECT …)`, the lambda targets through their own
+    // function. A filter that drops one element and a flat map that doubles the
+    // list are the shapes a forgotten element or a missing flatten gets wrong.
+    (
+        "list_fn = orders & agg { xs = arrayAggBy [asc .id] .id, n = count } & select { ys = listMap (x => x + .n) .xs, zs = listFilter (x => x > 10) .xs, ws = listFlatMap (x => [x, x]) .xs } & select { a = listAt 1 .ys, n = listLength .zs, w = listLength .ws }",
+        &["13|2|6"],
+    ),
+    // A descending ordered list, so the ClickHouse `arrayReverseSort` direction
+    // and every target's `ARRAY_AGG … ORDER BY … DESC` answer the same rows.
+    (
+        "list_ordered = orders & agg { xs = arrayAggBy [desc .id] .id } & select { n = listLength .xs, first = listAt 1 .xs, last = listAt 3 .xs }",
+        &["3|12|10"],
+    ),
     // The string functions the prelude gained. Each was checked on four engines
     // while being written, and two of them needed a different spelling per target:
     // `repeat` is `replace(hex(zeroblob(n)), '00', s)` on SQLite and
@@ -2033,8 +2047,11 @@ fn engines_agree() {
                 } else {
                     e.shell.to_string()
                 };
-                let expects_array_refusal =
-                    opts.dialect == Dialect::Sqlite && matches!(name, "list_at" | "list_at_first");
+                let expects_array_refusal = opts.dialect == Dialect::Sqlite
+                    && matches!(
+                        name,
+                        "list_at" | "list_at_first" | "list_fn" | "list_ordered"
+                    );
                 let sql = match compile(rel, opts) {
                     Err(message)
                         if expects_array_refusal
@@ -3176,6 +3193,7 @@ const EMULATION_BLIND: &[(&str, &str)] = &[
     // checks this case.
     ("list_at", "ansi"),
     ("list_at_first", "ansi"),
+    ("list_ordered", "ansi"),
 ];
 
 /// The statements the emulation cannot *run*, pinned so that a statement which used

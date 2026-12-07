@@ -710,7 +710,8 @@ is a list literal, `<>` concatenates two — the same combining operator the str
 type is also on Trino, Spark/Databricks, ClickHouse and BigQuery; `unnest` is lowered everywhere the
 list type is — PostgreSQL/DuckDB/ANSI use a LATERAL subquery, Trino `CROSS JOIN UNNEST`, ClickHouse
 `ARRAY JOIN`, Spark `LATERAL VIEW explode`, BigQuery `CROSS JOIN UNNEST` — and a target without the
-type refuses the query. BigQuery has no lambda, so `listMap`/`listFilter` refuse there.
+type refuses the query. BigQuery has no lambda, so `listMap`/`listFilter`/`listFlatMap` become
+correlated `ARRAY(SELECT …)` subqueries there.
 
 `asc` / `desc` take an expression, not another sort key: `asc (desc .x)` is a
 type error. A key without a direction is one too: `order [.a]` is refused with

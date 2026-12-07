@@ -641,11 +641,16 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
     }
 }
 
-/// Rewrite `CAGARA_BQ_ARRAY(…)` markers to BigQuery's `[…]` literals.
+/// Rewrite BigQuery's list markers: `CAGARA_BQ_ARRAY(…)` to `[…]` literals,
+/// `CAGARA_BQ_IN_UNNEST(…)` to `value IN UNNEST(list)`, the `IGNORE NULLS`
+/// aggregate spellings, and `CAGARA_BQ_ARRAY_SUBQUERY((SELECT …))` to
+/// `ARRAY(SELECT …)`.
 ///
 /// sqlglot writes `ARRAY[…]` for every target; BigQuery's literal is `[…]`, and
-/// its nested literal is `[[…]]` as well. The marker keeps the conversion out of
-/// the generic generator and the scan is quote-aware and balanced.
+/// its nested literal is `[[…]]` as well. It has no node for `ARRAY(subquery)`,
+/// so the backend wraps the expression subquery in a marker. The marker keeps
+/// both conversions out of the generic generator and the scan is quote-aware
+/// and balanced.
 fn bigquery_arrays(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 4);
@@ -676,6 +681,20 @@ fn bigquery_arrays(sql: &str) -> String {
             quote = Some(c);
             out.push(c);
             i += 1;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_ARRAY_SUBQUERY") {
+            // The inner text is sqlglot's expression subquery, `(SELECT …)`.
+            // `ARRAY` takes the statement without its own parentheses.
+            let inner = inner.trim();
+            let inner = inner
+                .strip_prefix('(')
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or(inner);
+            out.push_str("ARRAY(");
+            out.push_str(&bigquery_arrays(inner));
+            out.push(')');
+            i = next;
             continue;
         }
         if let Some((inner, next)) =
@@ -1936,8 +1955,9 @@ mod tests {
         );
     }
 
-    /// BigQuery's three list markers: `[…]`, `IN UNNEST(…)`, and the
-    /// `IGNORE NULLS` array aggregate that spells a filtered list.
+    /// BigQuery's list markers: `[…]`, `IN UNNEST(…)`, the `ARRAY(SELECT …)`
+    /// array subquery, and the `IGNORE NULLS` array aggregate that spells a
+    /// filtered list.
     #[test]
     fn bigquery_list_markers_become_its_syntax() {
         assert_eq!(bigquery_arrays("CAGARA_BQ_ARRAY(1, 2)"), "[1, 2]");
@@ -1948,6 +1968,10 @@ mod tests {
         assert_eq!(
             bigquery_arrays("CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS(CASE WHEN k > 1 THEN k END)"),
             "ARRAY_AGG(CASE WHEN k > 1 THEN k END IGNORE NULLS)"
+        );
+        assert_eq!(
+            bigquery_arrays("CAGARA_BQ_ARRAY_SUBQUERY((SELECT x + 1 FROM UNNEST(xs) AS x))"),
+            "ARRAY(SELECT x + 1 FROM UNNEST(xs) AS x)"
         );
         assert_eq!(
             bigquery_arrays(

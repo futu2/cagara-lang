@@ -29,9 +29,13 @@
 //! Paths are walked exactly as `cagara check` and `cagara fmt` walk one, so the
 //! three commands cannot disagree about what a directory means. `build` reads
 //! files only: stdin is one program, not a tree.
+//!
+//! The run takes its defaults from `cagara.toml` (`config`), so a project states
+//! its dialect, its parameters and its output directory once. `--dialect`,
+//! `--out` and `--no-config` are the per-run exceptions.
 
 use crate::check::Found;
-use crate::{display, done, eprint, out, usage, USAGE};
+use crate::{config, display, done, eprint, out, usage, USAGE};
 use cagara_hir::{check, compile_checked, Workspace};
 use cagara_sql::Dialect;
 use std::collections::{BTreeMap, HashSet};
@@ -44,13 +48,17 @@ use std::process::ExitCode;
 struct Options {
     /// The sources the user named: files, or directories to walk.
     paths: Vec<PathBuf>,
-    dialect: Dialect,
+    /// The `--dialect` flag, when it was given: the manifest and ANSI fill in
+    /// otherwise.
+    dialect: Option<Dialect>,
     pretty: bool,
     optimize: bool,
     /// One JSON document on stdout, instead of text blocks.
     json: bool,
     /// Write one `.sql` per definition under this directory.
     out: Option<PathBuf>,
+    /// Ignore `cagara.toml` for this run.
+    no_config: bool,
 }
 
 /// What parsing the arguments produced.
@@ -89,6 +97,17 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         Parsed::Help => return out(USAGE).map(|()| ExitCode::SUCCESS),
         Parsed::Usage(message) => return Ok(usage(&message)),
     };
+    // The project's defaults sit between a flag and the built-in default.
+    let config = match config::load(opts.no_config) {
+        Ok(config) => config,
+        Err(e) => {
+            eprint!("{e}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let dialect = opts.dialect.or(config.dialect).unwrap_or(Dialect::Ansi);
+    let params = config.params_text();
+    let out_dir = opts.out.clone().or(config.build_out);
     // A path means the sources under it, exactly as `cagara check` and `cagara
     // fmt` read one. Two paths that name the same file — `src` and `src/q.cagara`
     // — are one build of that file, not two.
@@ -125,7 +144,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
 
     let mut built: Vec<Built> = files
         .iter()
-        .map(|file| build_file(file, &file.display().to_string(), &opts))
+        .map(|file| build_file(file, &file.display().to_string(), &opts, dialect, &params))
         .collect();
 
     // One diagnostic, once: a file that imports another sees that file's errors
@@ -142,14 +161,14 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         }
     }
 
-    if let Some(dir) = &opts.out {
+    if let Some(dir) = &out_dir {
         failed |= write_artifacts(&mut built, dir)?;
     }
 
     if opts.json {
-        out(&json_document(&built, &opts, &diagnostics))?;
+        out(&json_document(&built, dialect, &diagnostics))?;
     } else {
-        if opts.out.is_none() {
+        if out_dir.is_none() {
             let mut printed = false;
             for source in &built {
                 for query in &source.queries {
@@ -179,8 +198,21 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
 /// The diagnostics are returned rather than printed so the caller can dedupe a
 /// report that arrives from two files' workspaces, and so a JSON run can put
 /// them in the document.
-fn build_file(file: &Path, shown: &str, opts: &Options) -> Built {
-    let ws = Workspace::open(file);
+fn build_file(file: &Path, shown: &str, opts: &Options, dialect: Dialect, params: &str) -> Built {
+    // The manifest's parameters are definitions the source may leave to its
+    // caller, so they are injected exactly as `--param` injects them. A file
+    // that cannot be read is a report like any other rather than a panic of the
+    // whole run.
+    let ws = match crate::open_with_injection(file, None, params) {
+        Ok(ws) => ws,
+        Err(e) => {
+            return Built {
+                path: shown.to_string(),
+                queries: Vec::new(),
+                diagnostics: vec![Found::path_error(shown, format!("cannot read file: {e}"))],
+            }
+        }
+    };
     let loaded = ws.modules[ws.root].path.display().to_string();
     let mut diagnostics = Vec::new();
     if !ws.diags.is_empty() {
@@ -201,7 +233,7 @@ fn build_file(file: &Path, shown: &str, opts: &Options) -> Built {
         push_diag(&ws, &mut diagnostics, &w.diag, &loaded, shown);
     }
     let options = cagara_sql::Options {
-        dialect: opts.dialect,
+        dialect,
         pretty: opts.pretty,
         optimize: opts.optimize,
     };
@@ -313,7 +345,7 @@ fn artifact_name(source: &str, definition: &str) -> String {
 /// are top-level because they are not per-file — a file that failed to parse has
 /// no queries and is named by its diagnostics — and they are the same objects
 /// `check --json` writes, one per line.
-fn json_document(built: &[Built], opts: &Options, diagnostics: &[Found]) -> String {
+fn json_document(built: &[Built], dialect: Dialect, diagnostics: &[Found]) -> String {
     let files: Vec<serde_json::Value> = built
         .iter()
         .filter(|source| !source.queries.is_empty())
@@ -336,7 +368,7 @@ fn json_document(built: &[Built], opts: &Options, diagnostics: &[Found]) -> Stri
         .collect();
     let diagnostics: Vec<serde_json::Value> = diagnostics.iter().map(Found::value).collect();
     serde_json::to_string_pretty(&serde_json::json!({
-        "dialect": cagara_sql::dialect::name(opts.dialect),
+        "dialect": cagara_sql::dialect::name(dialect),
         "files": files,
         "diagnostics": diagnostics,
     }))
@@ -344,11 +376,12 @@ fn json_document(built: &[Built], opts: &Options, diagnostics: &[Found]) -> Stri
 }
 
 fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
-    let mut dialect_name = String::from("ansi");
+    let mut dialect_name: Option<String> = None;
     let mut pretty = false;
     let mut optimize = false;
     let mut json = false;
     let mut out = None;
+    let mut no_config = false;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut args = args;
     while let Some(a) = args.next() {
@@ -358,7 +391,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
             Some("--optimize") => optimize = true,
             Some("--dialect") => match args.next() {
                 Some(value) => match value.into_string() {
-                    Ok(value) => dialect_name = value,
+                    Ok(value) => dialect_name = Some(value),
                     Err(value) => {
                         return Parsed::Usage(format!(
                             "`--dialect` is not valid UTF-8: `{}`",
@@ -368,6 +401,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
                 },
                 None => return Parsed::Usage("`--dialect` needs a value".into()),
             },
+            Some("--no-config") => no_config = true,
             Some("--out") => match args.next() {
                 Some(value) => out = Some(PathBuf::from(value)),
                 None => return Parsed::Usage("`--out` needs a directory".into()),
@@ -389,11 +423,17 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
             _ => paths.push(PathBuf::from(a)),
         }
     }
-    let Some(dialect) = cagara_sql::dialect(&dialect_name) else {
-        return Parsed::Usage(format!(
-            "unknown dialect `{dialect_name}`; the targets are {}",
-            cagara_sql::DIALECT_NAMES.join(", ")
-        ));
+    let dialect = match &dialect_name {
+        Some(name) => match cagara_sql::dialect(name) {
+            Some(dialect) => Some(dialect),
+            None => {
+                return Parsed::Usage(format!(
+                    "unknown dialect `{name}`; the targets are {}",
+                    cagara_sql::DIALECT_NAMES.join(", ")
+                ))
+            }
+        },
+        None => None,
     };
     if paths.is_empty() {
         return Parsed::Usage("`cagara build` needs a file or a directory".into());
@@ -405,6 +445,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
         optimize,
         json,
         out,
+        no_config,
     })
 }
 

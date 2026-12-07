@@ -58,6 +58,7 @@ example, `cagara examples/report.cagara --only adults`.
 - A formatter (`cagara fmt`) and a language server (`cagara lsp`) with diagnostics, hover, go-to-definition, references, highlights, symbols, completion, formatting, quick fixes for the two diagnostic kinds that are mechanical to fix (a bare sort key, a name a "did you mean" resolved) and inlay hints for the inferred type of a definition that does not write one.
 - Documentation carried by the source: `---` above a definition and `--!` above the file, printed by `cagara doc` as markdown or JSON — and shown on hover, so the words are written once. `cagara doc --prelude` prints the whole prelude reference, and `cagara doc --check` lists what is not documented yet.
 - A build mode for a tree of sources: `cagara build` compiles **every** root query under a path, where `cagara file.cagara` compiles one file's `main`. The default prints a `-- path: name` block per query, `--json` is one document for the whole run (diagnostics included) so a build system needs no second parser, and `--out DIR` writes one `<source stem>.<definition>.sql` per definition.
+- A project manifest: `cagara.toml` at or above the working directory supplies the default dialect, the project parameters (`check` and `doc` read them too) and `build`'s output directory. A flag wins over it and `--no-config` ignores it.
 
 Cagara is intentionally a query language rather than a general-purpose
 language: its types are built in, and users cannot declare new types.
@@ -104,6 +105,32 @@ cagara --version
 `check`, `fmt`, `doc` and `build` accept a directory as well as a file: the
 sources under it are the ones with a `.cagara` extension, found by the same
 walk.
+
+### Project defaults
+
+A `cagara.toml` at or above the working directory is read by `cagara`, `cagara
+check`, `cagara doc` and `cagara build`:
+
+```toml
+[defaults]
+dialect = "postgres"
+
+[params]
+rows_n = 5
+
+[build]
+out = "build/sql"
+```
+
+`dialect` is the target when `--dialect` is absent. `params` are definitions the
+sources leave to their caller, written exactly as `--param` writes them, so a
+file may declare `rows_n : int = 5` and the project supply the value while
+keeping the declared type. `build.out` is where `cagara build` writes when
+`--out` is absent, resolved against the manifest's own directory so a command
+run deeper in the tree still writes to the project. A flag wins over the file,
+`--no-config` ignores it for one run, and a manifest that cannot be read or does
+not parse fails the run rather than falling back to ANSI. `cagara fmt` and the
+language server do not read it.
 
 `cagara fmt` normalizes line endings to LF and preserves a leading UTF-8 BOM.
 

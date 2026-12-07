@@ -6,7 +6,7 @@
 //! mode need. It compiles nothing to SQL: a file is checked as a *library*, so a
 //! directory of table declarations is reportable without one of them being `main`.
 
-use crate::{display, done, eprint, out, usage, USAGE};
+use crate::{config, display, done, eprint, out, usage, USAGE};
 use cagara_hir::{check, compile_checked, Workspace};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -166,10 +166,12 @@ fn fixes(ws: &Workspace, d: &cagara_hir::workspace::Diag) -> Vec<(String, String
 /// called me wrong" differently.
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
     let mut json = false;
+    let mut no_config = false;
     let mut paths: Vec<PathBuf> = Vec::new();
     for a in args {
         match a.to_str() {
             Some("--json") => json = true,
+            Some("--no-config") => no_config = true,
             Some("-h") | Some("--help") => {
                 out(USAGE)?;
                 return Ok(ExitCode::SUCCESS);
@@ -186,6 +188,16 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
     if paths.is_empty() {
         return Ok(usage("`cagara check` needs a file or a directory"));
     }
+    // A project's parameters are definitions its sources leave to the caller, so
+    // the checker has to see them or it reports a use of a name the project
+    // supplies as unknown.
+    let params = match config::load(no_config) {
+        Ok(config) => config.params_text(),
+        Err(e) => {
+            eprint!("{e}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     let mut files = Vec::new();
     for p in &paths {
         match crate::walk::sources_under(p) {
@@ -214,7 +226,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
     // Measured on the icmidle port (733 files, 16.5 MB of imports each): 48.2 s
     // serial, 6.5 s across 16 threads. The work per file is dominated by parsing
     // its import closure, so the threads are almost entirely CPU-bound.
-    let reports: Vec<Vec<Found>> = check_all(&files, json);
+    let reports: Vec<Vec<Found>> = check_all(&files, json, &params);
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut failed = false;
@@ -241,8 +253,16 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
 ///
 /// A free function rather than a method so `check_all` can run it on any thread:
 /// it takes a path and returns owned values, and touches nothing shared.
-fn check_file(file: &Path) -> Vec<Found> {
-    let ws = Workspace::open(file);
+fn check_file(file: &Path, params: &str) -> Vec<Found> {
+    let ws = match crate::open_with_injection(file, None, params) {
+        Ok(ws) => ws,
+        Err(e) => {
+            return vec![Found::path_error(
+                &file.display().to_string(),
+                format!("cannot read file: {e}"),
+            )]
+        }
+    };
     let root_path = ws.modules[ws.root].path.display().to_string();
     let mut found: Vec<Found> = Vec::new();
     for d in &ws.diags {
@@ -334,13 +354,13 @@ fn check_file(file: &Path) -> Vec<Found> {
 /// salsa database across threads, which the workspace does not offer — and the
 /// measured cost of not sharing it is small next to the cost of the parse, which
 /// is what the threads overlap.
-fn check_all(files: &[PathBuf], _json: bool) -> Vec<Vec<Found>> {
+fn check_all(files: &[PathBuf], _json: bool, params: &str) -> Vec<Vec<Found>> {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
         .min(files.len().max(1));
     if threads <= 1 || files.len() <= 1 {
-        return files.iter().map(|f| check_file(f)).collect();
+        return files.iter().map(|f| check_file(f, params)).collect();
     }
     // A cursor per thread, not a chunk per thread: files are wildly uneven (a
     // 74-line module that imports a 9.6 MB library, next to a 10k-line leaf), so
@@ -354,7 +374,7 @@ fn check_all(files: &[PathBuf], _json: bool) -> Vec<Vec<Found>> {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(file) = files.get(i) else { break };
-                let found = check_file(file);
+                let found = check_file(file, params);
                 *slots[i].lock().expect("a slot is only written once") = Some(found);
             });
         }
@@ -556,9 +576,9 @@ mod tests {
         };
         let serial: Vec<Vec<String>> = files
             .iter()
-            .map(|f| check_file(f).iter().map(|d| d.text()).collect())
+            .map(|f| check_file(f, "").iter().map(|d| d.text()).collect())
             .collect();
-        let parallel: Vec<Vec<String>> = check_all(&files, false)
+        let parallel: Vec<Vec<String>> = check_all(&files, false, "")
             .into_iter()
             .map(|found| found.iter().map(|d| d.text()).collect())
             .collect();

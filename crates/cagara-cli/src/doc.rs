@@ -16,7 +16,7 @@
 //! from the source means an undocumented definition still shows its type, and
 //! a documented one cannot disagree with the checker.
 
-use crate::eprint;
+use crate::{config, eprint};
 use cagara_hir::{check, Workspace};
 use cagara_syntax::docs::{item_doc, module_doc, Docs, FieldDoc};
 use std::ffi::OsString;
@@ -66,6 +66,8 @@ struct Options {
     prelude: bool,
     check: bool,
     json: bool,
+    /// Ignore `cagara.toml` for this run.
+    no_config: bool,
 }
 
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
@@ -75,6 +77,16 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         Parsed::Usage(message) => {
             eprint!("error: {message}\n{DOC_USAGE}");
             return Ok(ExitCode::from(2));
+        }
+    };
+    // The same parameters a compile would inject. Without them a definition that
+    // reads a project parameter would be documented with the checker's "unknown
+    // name" instead of its type.
+    let params = match config::load(opts.no_config) {
+        Ok(config) => config.params_text(),
+        Err(e) => {
+            eprint!("{e}");
+            return Ok(ExitCode::FAILURE);
         }
     };
 
@@ -118,7 +130,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         }
     }
     for (path, shown) in &files {
-        match crate::open_source(path) {
+        match crate::open_with_injection(path, None, &params) {
             Ok(ws) => document(&ws, shown, &opts, &mut documented, &mut failed)?,
             Err(e) => {
                 eprint!("{shown}: {e}");
@@ -423,9 +435,11 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
     let mut prelude = false;
     let mut check = false;
     let mut json = false;
+    let mut no_config = false;
     for a in args {
         match a.to_str() {
             Some("--prelude") => prelude = true,
+            Some("--no-config") => no_config = true,
             Some("--check") => check = true,
             Some("--json") => json = true,
             Some("-h") | Some("--help") => return Parsed::Help,
@@ -455,6 +469,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
         prelude,
         check,
         json,
+        no_config,
     })
 }
 

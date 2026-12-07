@@ -28,6 +28,18 @@
   names every file written. A scalar helper is not a query and produces no
   artifact, so a directory of table declarations builds to nothing and
   succeeds; a warning is reported and does not fail the run.
+- **`cagara.toml` states a project's defaults.** The nearest `cagara.toml` at or
+  above the working directory supplies the dialect a run compiles for when
+  `--dialect` is absent, the definitions a source leaves to its caller
+  (`[params]`, the same injection `--param` performs, including replacing a
+  declared default while keeping the declared type), and the directory
+  `cagara build --out` writes to when the flag is absent — relative to the
+  manifest, so a command run deeper in the tree writes to the project. A flag
+  wins over the file and `--no-config` ignores it for one run. Unknown keys, an
+  unknown dialect, a non-scalar parameter or a file that does not parse fail the
+  run instead of falling back to ANSI. `check` and `doc` read the parameters
+  too, so a source that uses one is not reported as an unknown name by the tools
+  that inspect it; `fmt` and the language server do not read the file.
 - **`cagara doc` walks a directory.** `cagara doc --check prelude` — the
   command the manual tells a writer to run — failed with `Is a directory
   (os error 21)`, while `cagara fmt --check prelude` walked the same tree. The

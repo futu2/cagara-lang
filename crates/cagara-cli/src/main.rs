@@ -1,5 +1,5 @@
 //! `cagara <file.cagara|-> [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]…
-//! [--pretty] [--optimize] [--types] [--list]`
+//! [--param NAME[=VALUE]]… [--pretty] [--optimize] [--types] [--list] [--no-config]`
 //! `cagara fmt [--check] <files...|->`
 //! `cagara doc <path...|-> [--json] | --prelude | --check`
 //! `cagara build [--json] [--out DIR] <path>...`
@@ -14,6 +14,7 @@
 
 mod build;
 mod check;
+mod config;
 mod doc;
 mod fmt;
 mod walk;
@@ -65,7 +66,12 @@ const USAGE: &str =
        cagara build [--json] [--out DIR] [--dialect NAME] [--pretty] [--optimize] <path>...
                                          every root query under `path`, as SQL or JSON
        cagara lsp    run the language server over stdio
-       cagara --version";
+       cagara --version
+
+       `--no-config` (on `cagara`, `doc`, `check` and `build`) ignores `cagara.toml`
+       for this run; without it the nearest file at or above the working
+       directory supplies the default dialect, the project parameters and the
+       build output directory.";
 
 /// The path a source read from stdin is reported as, so a diagnostic still
 /// names a file. A real file of that name is not consulted: `open_source`
@@ -164,7 +170,10 @@ fn is_version_flag(a: &OsStr) -> bool {
 /// `cagara FILE` options, parsed and validated.
 struct Options {
     file: PathBuf,
+    /// The target to compile for; `--dialect`, the manifest, then ANSI, in that
+    /// order. `dialect_given` is what tells the last two apart.
     dialect: cagara_sql::Dialect,
+    dialect_given: bool,
     only: Option<String>,
     pretty: bool,
     types: bool,
@@ -177,9 +186,17 @@ struct Options {
     /// to its caller. Written into the file as ordinary definitions, so a
     /// parameter is a name like any other.
     params: Vec<String>,
+    /// The names the flags above assign, so a manifest parameter of the same
+    /// name does not also write one.
+    param_names: HashSet<String>,
     /// The name to label the output with when `--arg` built a call: the
     /// definition the user asked for, not the wrapper.
     label: Option<String>,
+    /// Ignore `cagara.toml` for this run.
+    no_config: bool,
+    /// The injected definitions that can fail on their own, as `(name, how to
+    /// name it in a message)`: `--param` flags and manifest parameters.
+    injected: Vec<(String, String)>,
 }
 
 /// What parsing `cagara FILE`'s arguments produced.
@@ -197,6 +214,8 @@ enum Parsed {
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
     let mut file: Option<PathBuf> = None;
     let mut dialect_name = String::from("ansi");
+    let mut dialect_given = false;
+    let mut no_config = false;
     let mut only: Option<String> = None;
     let mut pretty = false;
     let mut types = false;
@@ -210,7 +229,10 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
         match a.to_str() {
             Some("--dialect") => match args.next() {
                 Some(d) => match d.into_string() {
-                    Ok(d) => dialect_name = d,
+                    Ok(d) => {
+                        dialect_name = d;
+                        dialect_given = true;
+                    }
                     Err(d) => {
                         return Parsed::Usage(format!(
                             "`--dialect` is not valid UTF-8: `{}`",
@@ -271,6 +293,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
                 },
                 None => return Parsed::Usage("--param needs name=value".into()),
             },
+            Some("--no-config") => no_config = true,
             Some("--list") => list = true,
             Some("--pretty") => pretty = true,
             Some("--types") => types = true,
@@ -302,6 +325,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
     Parsed::Options(Options {
         file,
         dialect,
+        dialect_given,
         only,
         pretty,
         types,
@@ -309,7 +333,10 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
         list,
         values,
         params,
+        param_names,
         label: None,
+        no_config,
+        injected: Vec::new(),
     })
 }
 
@@ -324,6 +351,22 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
     };
 
     let mut opts = opts;
+    // The project's defaults sit between a flag and the built-in default: an
+    // explicit `--dialect` wins, then `cagara.toml`, then ANSI. A manifest that
+    // cannot be read or does not parse fails the run rather than falling back,
+    // because the fallback would compile for a target the file did not name.
+    let config = match config::load(opts.no_config) {
+        Ok(config) => config,
+        Err(e) => {
+            eprint!("{e}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    if !opts.dialect_given {
+        if let Some(dialect) = config.dialect {
+            opts.dialect = dialect;
+        }
+    }
     // Two requests need a definition that is not in the file: arguments for a
     // definition (`--arg`), and a definition in an imported module
     // (`--only alias.name`). Both are one more line at the end of the file —
@@ -331,12 +374,34 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
     // support: it is compiled like any other definition, so a bad argument or
     // an unknown name is reported by the ordinary checker.
     let qualified = opts.only.clone().unwrap_or_else(|| ENTRY_POINT.to_string());
+    // Project parameters first, then the flags: a `--param` of the same name
+    // replaces the manifest's, because the command line is the narrower request.
     let mut params = String::new();
+    for (name, definition) in &config.params {
+        if !opts.param_names.contains(name) {
+            params.push_str(definition);
+            opts.injected.push((
+                name.clone(),
+                format!(
+                    "{path}: `params.{name}`",
+                    path = config.path.as_ref().map_or_else(
+                        || crate::config::FILE_NAME.to_string(),
+                        |p| p.display().to_string()
+                    )
+                ),
+            ));
+        }
+    }
     for flag in &opts.params {
         match param_definition(flag) {
-            Ok(def) => params.push_str(&def),
+            Ok(def) => {
+                params.push_str(&def);
+            }
             // `parse_param` already validated the shape when the flag was read.
             Err(e) => return Ok(usage(&e)),
+        }
+        if let Ok((name, _, _)) = parse_param(flag) {
+            opts.injected.push((name, format!("`--param {flag}`")));
         }
     }
     // Only `--arg` and a dotted `--only` need the wrapper: they name a *call*
@@ -346,7 +411,7 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
     // with an unused parameter into "unknown name `main`" and made a scalar `main`
     // pass because the wrapper hid the entry-point check.
     let needs_wrapper = !opts.values.is_empty() || qualified.contains('.');
-    if !opts.params.is_empty() || needs_wrapper {
+    if !params.is_empty() || needs_wrapper {
         let body = needs_wrapper.then(|| call_with_literals(&qualified, &opts.values));
         if needs_wrapper {
             opts.only = Some(ARG_ENTRY.to_string());
@@ -402,23 +467,21 @@ fn run(ws: &Workspace, opts: &Options) -> std::io::Result<ExitCode> {
         eprint!("{}", render(&e.diag));
         failed = true;
     }
-    // A parameter that does not check is the *flag's* problem, not the file's:
+    // A parameter that does not check is the *caller's* problem, not the file's:
     // the definition it came from is not in the file, so its line number would
-    // point past the end of what the user wrote.
-    for flag in &opts.params {
-        let Ok((name, _, _)) = parse_param(flag) else {
-            continue;
-        };
+    // point past the end of what the user wrote. The message names where it came
+    // from — the flag, or the manifest key.
+    for (name, source) in &opts.injected {
         let Some(i) = ws.modules[ws.root]
             .module
             .defs
             .iter()
-            .position(|d| d.name == name)
+            .position(|d| &d.name == name)
         else {
             continue;
         };
         if let Some(e) = tc.error_for(ws.root, i) {
-            eprint!("error: `--param {flag}`: {}", e.message);
+            eprint!("error: {source}: {}", e.message);
             failed = true;
         }
     }
@@ -460,7 +523,7 @@ fn source_name(path: &Path) -> String {
 /// `false`, otherwise a quoted string — because a definition's parameters are
 /// ordinary values and the checker decides what fits (`date` accepts a string
 /// literal, `string` accepts a string).
-fn open_with_injection(
+pub(crate) fn open_with_injection(
     path: &Path,
     body: Option<&str>,
     params: &str,
@@ -586,6 +649,17 @@ fn param_definition(flag: &str) -> Result<String, String> {
     })
 }
 
+/// Whether `s` is a definition name: an ASCII letter or `_`, then letters,
+/// digits and `_`. The same rule `--param` and `cagara.toml` use, so a name one
+/// accepts cannot be one the other refuses.
+pub(crate) fn is_identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// `name=value` or `name:type=value`, as the flag spells it.
 ///
 /// The value is written the way `--arg` writes one: as the literal it looks
@@ -601,14 +675,7 @@ fn parse_param(flag: &str) -> Result<(String, Option<String>, String), String> {
         Some((n, t)) => (n.to_string(), Some(t.to_string())),
         None => (lhs.to_string(), None),
     };
-    let ident = |s: &str| {
-        !s.is_empty()
-            && s.chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
-    if !ident(&name) {
+    if !is_identifier(&name) {
         return Err(format!(
             "`--param` needs a definition name, and `{name}` is not one"
         ));

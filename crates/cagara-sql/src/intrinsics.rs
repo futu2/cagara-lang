@@ -102,10 +102,7 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     if let Some(msg) = list_refusal(&upper, to) {
         return Err(msg);
     }
-    if let Some(msg) = list_lambda_refusal(&upper, to) {
-        return Err(msg);
-    }
-    if let Some(msg) = list_flatmap_refusal(&upper, to) {
+    if let Some(msg) = list_lowering_refusal(&upper, to) {
         return Err(msg);
     }
     if let Some(msg) = decimal_refusal(&upper, to) {
@@ -347,6 +344,14 @@ fn list_lambda(
         Fam::BigQuery => Some(bigquery_list_subquery(
             list, body, param, index, filter, false,
         )),
+        // ANSI has no lambda, but it does have `UNNEST ... WITH ORDINALITY` and
+        // `ARRAY_AGG`: the element is a column of the nested table, and the
+        // ordinality column keeps the input order. The empty list is the
+        // standard empty-array constructor. sqlglot cannot express the column
+        // list of the UNNEST, so a marker carries it to `finalize`.
+        Fam::Ansi if matches!(to, Dialect::Ansi) => {
+            Some(ansi_list_lambda(list, body, param, index, filter))
+        }
         Fam::Ansi if matches!(to, Dialect::Postgres) => {
             let index_column = Expr::Column {
                 table: None,
@@ -1444,6 +1449,12 @@ fn list_flatmap(
         Fam::BigQuery => Some(bigquery_list_subquery(
             list, body, param, index, false, true,
         )),
+        // The same two ordered UNNESTs as PostgreSQL, but in the standard
+        // spelling: the outer one carries the ordinality of the original list
+        // and the inner one the order within each returned list.
+        Fam::Ansi if matches!(to, Dialect::Ansi) => {
+            Some(ansi_list_flatmap(list, body, param, index))
+        }
         // PostgreSQL has no flatten, but it has ordered UNNEST. The mapped
         // array is built as in `listMap`; `WITH ORDINALITY` gives the order the
         // flatten has to keep, and the marker is rewritten in `finalize`
@@ -1575,15 +1586,148 @@ fn pg_list_map(list: Expr, body: Expr, param: &str, index: &str) -> Expr {
     ])
 }
 
-/// The refusal for `listFlatMap` on a list target with no native flatten.
-fn list_flatmap_refusal(name: &str, to: Dialect) -> Option<String> {
-    if name != "CAGARA_LIST_FLATMAP" {
-        return None;
-    }
+/// `listMap` / `listFilter` on ANSI: a scalar subquery over
+/// `UNNEST(list) WITH ORDINALITY`, aggregating in index order.
+///
+/// ANSI has no lambda, but the element is a column of the nested table and the
+/// ordinality column is the order. The empty list is the empty-array
+/// constructor, because `ARRAY_AGG` returns NULL on no rows. The UNNEST's column
+/// list is the part sqlglot's table function cannot express, so a marker carries
+/// it to `finalize`.
+fn ansi_list_lambda(list: Expr, body: Expr, param: String, index: String, filter: bool) -> Expr {
+    let element = Expr::Column {
+        table: Some("cagara_unnest".into()),
+        name: param.clone(),
+        quote_style: QuoteStyle::None,
+        table_quote_style: QuoteStyle::None,
+    };
+    let order = Expr::Column {
+        table: Some("cagara_unnest".into()),
+        name: index.clone(),
+        quote_style: QuoteStyle::None,
+        table_quote_style: QuoteStyle::None,
+    };
+    let (value, where_clause) = if filter {
+        (element, Some(body))
+    } else {
+        (body, None)
+    };
+    let source = TableSource::TableFunction {
+        name: "CAGARA_ANSI_UNNEST".into(),
+        args: vec![list, Expr::StringLiteral(param), Expr::StringLiteral(index)],
+        alias: None,
+        alias_quote_style: QuoteStyle::None,
+    };
+    ansi_list_aggregate(value, vec![order], source, where_clause)
+}
+
+/// `listFlatMap` on ANSI: the outer list's ordinality, then each returned list's
+/// ordinality, is the flattened order.
+fn ansi_list_flatmap(list: Expr, body: Expr, param: String, index: String) -> Expr {
+    let inner_elem = format!("{index}_elem");
+    let inner_ord = format!("{index}_ord");
+    let value = Expr::Column {
+        table: Some("cagara_unnest_inner".into()),
+        name: inner_elem,
+        quote_style: QuoteStyle::None,
+        table_quote_style: QuoteStyle::None,
+    };
+    let order = vec![
+        Expr::Column {
+            table: Some("cagara_unnest".into()),
+            name: index.clone(),
+            quote_style: QuoteStyle::None,
+            table_quote_style: QuoteStyle::None,
+        },
+        Expr::Column {
+            table: Some("cagara_unnest_inner".into()),
+            name: inner_ord,
+            quote_style: QuoteStyle::None,
+            table_quote_style: QuoteStyle::None,
+        },
+    ];
+    let source = TableSource::TableFunction {
+        name: "CAGARA_ANSI_UNNEST_FLAT".into(),
+        args: vec![
+            list,
+            body,
+            Expr::StringLiteral(param),
+            Expr::StringLiteral(index),
+        ],
+        alias: None,
+        alias_quote_style: QuoteStyle::None,
+    };
+    ansi_list_aggregate(value, order, source, None)
+}
+
+/// The ordered aggregate both ANSI list functions share.
+fn ansi_list_aggregate(
+    value: Expr,
+    order: Vec<Expr>,
+    source: TableSource,
+    where_clause: Option<Expr>,
+) -> Expr {
+    let aggregate = Expr::Function {
+        name: "ARRAY_AGG".into(),
+        args: vec![value],
+        distinct: false,
+        filter: None,
+        over: None,
+        order_by: order
+            .into_iter()
+            .map(|expr| OrderByItem {
+                expr,
+                ascending: true,
+                nulls_first: None,
+            })
+            .collect(),
+        within_group: false,
+    };
+    let select = SelectStatement {
+        comments: Vec::new(),
+        ctes: Vec::new(),
+        distinct: false,
+        top: None,
+        columns: vec![SelectItem::Expr {
+            expr: aggregate,
+            alias: None,
+            alias_quote_style: QuoteStyle::None,
+        }],
+        from: Some(FromClause { source }),
+        joins: Vec::new(),
+        where_clause,
+        group_by: Vec::new(),
+        having: None,
+        order_by: Vec::new(),
+        limit: None,
+        offset: None,
+        fetch_first: None,
+        qualify: None,
+        window_definitions: Vec::new(),
+        query_options: None,
+    };
+    Expr::Coalesce(vec![
+        Expr::Subquery(Box::new(Statement::Select(select))),
+        Expr::ArrayLiteral(Vec::new()),
+    ])
+}
+
+/// The list targets whose `listMap`/`listFilter`/`listFlatMap` lowering has not
+/// been written. Materialize and RisingWave have the array type, so a list query
+/// reaches this point; saying "unknown intrinsic" would hide that the gap is the
+/// compiler's, not the target's.
+fn list_lowering_refusal(name: &str, to: Dialect) -> Option<String> {
+    let operation = match name {
+        "CAGARA_LIST_MAP" => "`listMap`",
+        "CAGARA_LIST_FILTER" => "`listFilter`",
+        "CAGARA_LIST_FLATMAP" => "`listFlatMap`",
+        _ => return None,
+    };
     let supported = matches!(
         to,
-        Dialect::DuckDb
+        Dialect::Ansi
             | Dialect::Postgres
+            | Dialect::DuckDb
             | Dialect::Trino
             | Dialect::Presto
             | Dialect::Athena
@@ -1593,47 +1737,8 @@ fn list_flatmap_refusal(name: &str, to: Dialect) -> Option<String> {
             | Dialect::BigQuery
     );
     (!supported && has_list(to)).then(|| {
-        concat!(
-            "`listFlatMap` needs a target that can flatten an array of arrays; DuckDB, ",
-            "PostgreSQL, Trino, Spark, ClickHouse and BigQuery can, and this target ",
-            "cannot. `listMap` still works there"
-        )
-        .to_string()
-    })
-}
-
-/// The refusal for a list function that needs the target to run a lambda.
-///
-/// `list` itself is wider: ANSI has the type but no lambda, so its answer is
-/// this message rather than a missing type. A target with no array type was
-/// already refused by [`list_refusal`] with a message about the list.
-fn list_lambda_refusal(name: &str, to: Dialect) -> Option<String> {
-    if !matches!(name, "CAGARA_LIST_MAP" | "CAGARA_LIST_FILTER") {
-        return None;
-    }
-    let supported = matches!(
-        to,
-        Dialect::DuckDb
-            | Dialect::Postgres
-            | Dialect::Trino
-            | Dialect::Presto
-            | Dialect::Athena
-            | Dialect::Spark
-            | Dialect::Databricks
-            | Dialect::ClickHouse
-            | Dialect::BigQuery
-    );
-    (!supported).then(|| {
-        let function = if name == "CAGARA_LIST_MAP" {
-            "`listMap`"
-        } else {
-            "`listFilter`"
-        };
         format!(
-            "{function} needs a target that can give each element its own scope (a \
-             lambda, an indexed subquery, or an array subquery); DuckDB, PostgreSQL, \
-             Trino, Spark, ClickHouse and BigQuery can, and {} cannot. A pipeline can \
-             still map over rows with `select`/`agg` there.",
+            "{operation} has no lowering for `{}` yet, although that target has an array type; `arrayAgg`, `listLength`, `listContains` and `listAt` still work there",
             crate::dialect::name(to)
         )
     })

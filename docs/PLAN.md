@@ -89,21 +89,25 @@ column list so an outer column cannot be shadowed.
 | ClickHouse | `arrayMap(x -> f[x], xs)` |
 | PostgreSQL | `COALESCE((SELECT array_agg(f[x] ORDER BY i) FROM generate_subscripts(xs, 1) AS i), '{}')` |
 | BigQuery | `ARRAY(SELECT f[x] FROM UNNEST(xs) AS x)` |
-| ANSI | refused: the type exists, the lambda does not |
+| ANSI | `COALESCE((SELECT ARRAY_AGG(f[x] ORDER BY i) FROM UNNEST(xs) WITH ORDINALITY AS u(x, i)), ARRAY[])` |
+| Materialize, RisingWave | refused: the array type exists, but no mapping lowering is written |
 | every other target | refused: no `list` type, as before |
 
 `f[x]` means "the checked body with the symbolic element `x`". PostgreSQL has no
 lambda, so it reads the element through the list's index; `generate_subscripts`
 keeps the result in order, which a bare `unnest` does not promise, and `array_agg`
-returns NULL on an empty list, so `'{}'` is the other branch. `listFilter` is the
-same lowering with a `bool` body. A list produced by an aggregate in the *same*
+returns NULL on an empty list, so `'{}'` is the other branch. ANSI has no lambda
+either, but it has standard `UNNEST ... WITH ORDINALITY`: the element is a column
+of the nested table, the ordinality is the order, and `ARRAY[]` is the empty
+branch. `listFilter` is the same lowering with a `bool` body. A list produced by an aggregate in the *same*
 stage is refused: the aggregate is not a column yet, and the lambda cannot read it
 there; an `agg` followed by a stage that maps the resulting column is the spelling.
 `listFlatMap` followed: the function returns a `list ?b` and the target's native
 flatten concatenates the packets, so no second quantified expression is needed.
 PostgreSQL spells it with ordered `UNNEST ... WITH ORDINALITY` and `array_agg`;
-BigQuery, which has no lambda either, expands the body with a second correlated
-`UNNEST` inside `ARRAY(SELECT …)`.
+ANSI uses the same two ordinalities in standard spelling (outer list order, then
+each returned list's order); BigQuery, which has no lambda either, expands the
+body with a second correlated `UNNEST` inside `ARRAY(SELECT …)`.
 
 `unnest` is lowered on every list target. The Trino spelling is
 `CROSS JOIN UNNEST(xs) AS t(value)`, which sqlglot cannot build past the table
@@ -178,6 +182,8 @@ it would take:
   which is sqlglot's to add ([Current boundaries](#current-boundaries));
 - JSON-facing list functions, which need their own intrinsic per dialect
   ([Lists](#lists));
+- `listMap`/`listFilter`/`listFlatMap` on Materialize and RisingWave, which have
+  the array type but no mapping lowering yet ([Lists](#lists));
 - an explicit binder for type parameters, so a one-letter typo is reportable
   ([Current boundaries](#current-boundaries)).
 

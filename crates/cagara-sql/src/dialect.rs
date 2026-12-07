@@ -637,6 +637,7 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
         // call and this pass appends `(value)`.
         Dialect::Trino | Dialect::Presto | Dialect::Athena => trino_unnest(&sql),
         Dialect::Postgres => pg_unnest_ord(&sql),
+        Dialect::Ansi => ansi_list_unnest(&sql),
         _ => sql,
     }
 }
@@ -825,6 +826,124 @@ fn pg_unnest_ord(sql: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// Rewrite the ANSI list markers to standard `UNNEST ... WITH ORDINALITY`.
+///
+/// `CAGARA_ANSI_UNNEST(xs, 'elem', 'idx')` becomes
+/// `UNNEST(xs) WITH ORDINALITY AS cagara_unnest(elem, idx)`; the flat-map marker
+/// also expands the body as a correlated `LATERAL UNNEST`, whose own ordinality
+/// keeps the inner order. sqlglot's table function has only a table alias, so
+/// the column list is written here.
+fn ansi_list_unnest(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 32);
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_ANSI_UNNEST_FLAT") {
+            let Some((list, rest)) = split_top_level_comma(&inner) else {
+                out.push_str("CAGARA_ANSI_UNNEST_FLAT(");
+                out.push_str(&inner);
+                out.push(')');
+                i = next;
+                continue;
+            };
+            let Some((body, names)) = split_top_level_comma(rest) else {
+                out.push_str("CAGARA_ANSI_UNNEST_FLAT(");
+                out.push_str(&inner);
+                out.push(')');
+                i = next;
+                continue;
+            };
+            let Some((elem, idx)) = split_top_level_comma(names) else {
+                out.push_str("CAGARA_ANSI_UNNEST_FLAT(");
+                out.push_str(&inner);
+                out.push(')');
+                i = next;
+                continue;
+            };
+            let elem = generated_name(elem);
+            let idx = generated_name(idx);
+            out.push_str("UNNEST(");
+            out.push_str(&ansi_list_unnest(list.trim()));
+            out.push_str(") WITH ORDINALITY AS cagara_unnest(");
+            out.push_str(elem);
+            out.push_str(", ");
+            out.push_str(idx);
+            out.push_str("), LATERAL UNNEST(");
+            out.push_str(&ansi_list_unnest(body.trim()));
+            out.push_str(") WITH ORDINALITY AS cagara_unnest_inner(");
+            out.push_str(idx);
+            out.push_str("_elem, ");
+            out.push_str(idx);
+            out.push_str("_ord)");
+            i = next;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_ANSI_UNNEST") {
+            let Some((list, names)) = split_top_level_comma(&inner) else {
+                out.push_str("CAGARA_ANSI_UNNEST(");
+                out.push_str(&inner);
+                out.push(')');
+                i = next;
+                continue;
+            };
+            let Some((elem, idx)) = split_top_level_comma(names) else {
+                out.push_str("CAGARA_ANSI_UNNEST(");
+                out.push_str(&inner);
+                out.push(')');
+                i = next;
+                continue;
+            };
+            out.push_str("UNNEST(");
+            out.push_str(&ansi_list_unnest(list.trim()));
+            out.push_str(") WITH ORDINALITY AS cagara_unnest(");
+            out.push_str(generated_name(elem));
+            out.push_str(", ");
+            out.push_str(generated_name(idx));
+            out.push(')');
+            i = next;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// The name from a generated string-literal marker argument.
+fn generated_name(text: &str) -> &str {
+    let text = text.trim();
+    text.strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .unwrap_or(text)
 }
 
 /// Rewrite `CAGARA_LAMBDA(param, body)` markers to DuckDB's `lambda param: body`.

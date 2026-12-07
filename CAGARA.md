@@ -526,8 +526,8 @@ list functions in §4.7, including `listMap`/`listFilter` with an ordinary lambd
 no first-class function for is building one incrementally: there is no `append` and no cons cell;
 `arrayAgg`, `<>` and a literal are how a list is made. A list function needs a target that can
 express a per-element scope — PostgreSQL compiles it to a subquery over the list's indexes, DuckDB
-to `list_transform`, BigQuery to `ARRAY(SELECT …)` — and a target with no array type refuses at
-compile time.
+to `list_transform`, ANSI to ordered `UNNEST` with `ARRAY_AGG`, BigQuery to `ARRAY(SELECT …)` — and
+a target with no array type refuses at compile time.
 
 ### 4.5 Conditionals
 
@@ -676,8 +676,9 @@ the first, and a position past the end is `nothing` rather than an error. `listL
 `listContains` measure and search a list. The array *type* is available on Trino,
 Presto, Athena, Spark, Databricks, ClickHouse and BigQuery as well; their spellings
 are the target's (`size`/`collect_list`/`groupArray`, `element_at`, `has`,
-`arrayMap`/`ARRAY_LENGTH`/`SAFE_OFFSET`, …). BigQuery has no lambda, so
-`listMap`/`listFilter` become correlated `ARRAY(SELECT …)` subqueries;
+`arrayMap`/`ARRAY_LENGTH`/`SAFE_OFFSET`, …). ANSI has no lambda, so
+`listMap`/`listFilter` use standard ordered `UNNEST` and `ARRAY_AGG`; BigQuery
+has no lambda either, so it uses correlated `ARRAY(SELECT …)` subqueries;
 `filtered` over `arrayAgg` is `ARRAY_AGG(CASE … IGNORE NULLS)`, which is the
 filtering because the aggregate's input type is non-null.
 `unnest` is lowered everywhere the list type is (ANSI/PostgreSQL/DuckDB use a
@@ -707,7 +708,7 @@ The function is compile-time Cagara, applied to a symbolic element, so it can be
 prelude function, or the caller's own definition. The body may read the enclosing row. PostgreSQL
 has no lambda, so it lowers to a subquery over the list's indexes (ordered, and `'{}'` for an empty
 list); DuckDB lowers to `list_transform`/`list_filter`/`flatten`. `listFlatMap` uses a native flatten of an
-array of arrays (or PostgreSQL's ordered `UNNEST ... WITH ORDINALITY`), and
+array of arrays (or PostgreSQL's/ANSI's ordered `UNNEST ... WITH ORDINALITY`), and
 BigQuery expands the inner list with a second correlated `UNNEST` inside
 `ARRAY(SELECT …)`. A list built by an aggregate in the same
 stage is refused — put `agg` in one stage and the list function in the next, so the array is a

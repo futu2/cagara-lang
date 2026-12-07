@@ -3200,6 +3200,7 @@ const EMULATION_BLIND: &[(&str, &str)] = &[
     ("list_at_first", "ansi"),
     ("list_ordered", "ansi"),
     ("list_mixed", "ansi"),
+    ("list_fn", "ansi"),
 ];
 
 /// The statements the emulation cannot *run*, pinned so that a statement which used

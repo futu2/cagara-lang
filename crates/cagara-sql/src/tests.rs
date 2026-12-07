@@ -4444,6 +4444,21 @@ fn a_list_can_be_mapped_and_filtered() {
          FROM GENERATE_SUBSCRIPTS(xs, 1) AS cagara_idx_1 \
          WHERE (xs[cagara_idx_1] > 2)), '{}')) AS ys FROM s.t"
     );
+    // ANSI has no lambda, but ordered `UNNEST` and `ARRAY_AGG` are standard: the
+    // element is a column of the nested table and the ordinality is the order.
+    assert_eq!(
+        dialect(src, "a", "ansi").unwrap(),
+        "SELECT (COALESCE((SELECT ARRAY_AGG((cagara_elem_1 + factor) \
+         ORDER BY cagara_unnest.cagara_idx_1) FROM UNNEST(xs) WITH ORDINALITY \
+         AS cagara_unnest(cagara_elem_1, cagara_idx_1)), ARRAY[])) AS ys FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "b", "ansi").unwrap(),
+        "SELECT (COALESCE((SELECT ARRAY_AGG(cagara_unnest.cagara_elem_1 \
+         ORDER BY cagara_unnest.cagara_idx_1) FROM UNNEST(xs) WITH ORDINALITY \
+         AS cagara_unnest(cagara_elem_1, cagara_idx_1) \
+         WHERE (cagara_elem_1 > 2)), ARRAY[])) AS ys FROM s.t"
+    );
     // A literal list needs no column.
     assert_eq!(
         dialect(src, "c", "duckdb").unwrap(),
@@ -4454,17 +4469,9 @@ fn a_list_can_be_mapped_and_filtered() {
     // lambda: the aggregate is not a column yet. The fix is a later stage.
     let e = dialect(src, "d", "duckdb").unwrap_err();
     assert!(e.contains("already a column"), "{e}");
-    // Targets without a list lambda refuse, naming the operation and the two
-    // that have one.
-    for d in ["ansi", "sqlite"] {
-        let e = dialect(src, "a", d).unwrap_err();
-        assert!(e.contains("`listMap`"), "{d}: {e}");
-    }
-    let e = dialect(src, "a", "ansi").unwrap_err();
-    assert!(
-        e.contains("needs a target that can give each element its own scope"),
-        "{e}"
-    );
+    // A target with no array type refuses before the list operation is reached.
+    let e = dialect(src, "a", "sqlite").unwrap_err();
+    assert!(e.contains("needs a dialect with an array type"), "{e}");
 }
 
 /// Trino has arrays and higher-order functions, so the list vocabulary is spelled
@@ -4678,11 +4685,15 @@ fn a_list_can_be_flat_mapped_on_the_targets_with_flatten() {
          CROSS JOIN UNNEST([cagara_elem_1, (cagara_elem_1 + 1)]) AS cagara_idx_1) \
          AS ys FROM s.t"
     );
-    // ANSI has the array type but neither a lambda nor a way to flatten one.
-    let e = dialect(src, "q", "ansi").unwrap_err();
-    assert!(
-        e.contains("`listFlatMap` needs a target that can flatten"),
-        "{e}"
+    assert_eq!(
+        dialect(src, "q", "ansi").unwrap(),
+        "SELECT (COALESCE((SELECT ARRAY_AGG(cagara_unnest_inner.cagara_idx_1_elem \
+         ORDER BY cagara_unnest.cagara_idx_1, \
+         cagara_unnest_inner.cagara_idx_1_ord) FROM UNNEST(xs) WITH ORDINALITY \
+         AS cagara_unnest(cagara_elem_1, cagara_idx_1), LATERAL UNNEST(\
+         ARRAY[cagara_elem_1, (cagara_elem_1 + 1)]) WITH ORDINALITY \
+         AS cagara_unnest_inner(cagara_idx_1_elem, cagara_idx_1_ord)), ARRAY[])) AS ys \
+         FROM s.t"
     );
 }
 

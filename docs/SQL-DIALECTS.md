@@ -126,11 +126,12 @@ Spark/Databricks use `transform`/`filter` with `x -> …`; ClickHouse uses
 `arrayMap`/`arrayFilter`/`arrayFlatten(arrayMap(…))` with the lambda first. PostgreSQL, which has no lambda, lowers `listMap`/`listFilter` to an
 ordered scalar subquery over `generate_subscripts(xs, 1)` with `array_agg`, and coalesces the
 empty result to `'{}'` (array_agg is NULL on no rows), and `listFlatMap` to an ordered
-`UNNEST(...) WITH ORDINALITY` plus `array_agg`. BigQuery has no lambda either, so it uses a
-correlated array subquery: `ARRAY(SELECT body FROM UNNEST(xs) AS x)` for a map,
+`UNNEST(...) WITH ORDINALITY` plus `array_agg`. ANSI has no lambda either, but standard
+`UNNEST(...) WITH ORDINALITY` and `ARRAY_AGG` express the same thing, with `ARRAY[]` as the empty
+branch; the flat map chains a second correlated ordered `UNNEST`. BigQuery has no lambda either, so
+it uses a correlated array subquery: `ARRAY(SELECT body FROM UNNEST(xs) AS x)` for a map,
 `ARRAY(SELECT x FROM UNNEST(xs) AS x WHERE body)` for a filter, and a second correlated `UNNEST`
-for a flat map. ANSI has the array type but neither a lambda nor an array subquery, so it refuses
-with a message naming the targets that can. A list produced by `arrayAgg` in the
+for a flat map. A list produced by `arrayAgg` in the
 same `agg` stage is refused too: the aggregate is not a column yet, and the SQL lambda cannot read
 it there.
 

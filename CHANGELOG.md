@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **ANSI lists can be mapped, filtered and flattened.** ANSI has arrays but no
+  lambda, so `listMap`/`listFilter` lower to a scalar subquery over standard
+  `UNNEST(xs) WITH ORDINALITY`, aggregating in index order with `ARRAY_AGG`; the
+  empty list is the empty-array constructor, because `ARRAY_AGG` answers NULL on
+  no rows. `listFlatMap` chains a second correlated ordered `UNNEST` and orders
+  by the outer then inner ordinality. The `UNNEST` column list is the part
+  sqlglot's table function cannot express, so a `CAGARA_ANSI_UNNEST` marker (and
+  a flat-map variant) carries it to `finalize`. ANSI is no longer a target that
+  refuses these functions; only a dialect with no array type does.
 - **The list functions now reach BigQuery, and ClickHouse sorts any key
   list.** BigQuery has no lambda, but it does have array subqueries: `listMap`,
   `listFilter` and `listFlatMap` lower to correlated

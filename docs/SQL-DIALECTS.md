@@ -102,13 +102,14 @@ The array *type* is native on Trino/Presto/Athena, Spark/Databricks, ClickHouse 
 well, with each target's own functions: `size`/`collect_list`/`element_at`/`array_contains`/`concat`
 on Spark, `length`/`groupArray`/`has`/`arrayElement`/`arrayConcat` on ClickHouse, and
 `cardinality`/`array_agg`/`element_at`/`contains`/`concat` on Trino. BigQuery uses `[…]`,
-`ARRAY_AGG`, `ARRAY_LENGTH`, `value IN (SELECT v FROM UNNEST(xs) AS v)`, `SAFE_OFFSET`,
+`ARRAY_AGG`, `ARRAY_LENGTH`, `value IN UNNEST(xs)`, `SAFE_OFFSET`,
 `ARRAY_CONCAT`, and an `UNNEST` whose alias names the element; it has no lambda, so `listMap` and
 `listFilter` refuse, and a filtered `arrayAgg` refuses because `ARRAY_AGG` keeps the NULLs the
 portable `CASE` would add. ClickHouse's out-of-range
 subscript is the type's default rather than NULL, so `listAt` there is guarded and answers NULL.
-`arrayAggBy` is refused on Spark, Databricks and ClickHouse: their array aggregates take no
-`ORDER BY`. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a LATERAL subquery,
+`arrayAggBy` is refused on ClickHouse: `groupArray` has no comparator form. Spark and Databricks
+collect the rows as structs and use `array_sort` with a comparator, so the ordered aggregate works
+there. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a LATERAL subquery,
 Trino/Presto/Athena and BigQuery `CROSS JOIN UNNEST(...)`, ClickHouse `ARRAY JOIN xs AS value`, and
 Spark/Databricks `LATERAL VIEW explode(xs) t AS value`.
 

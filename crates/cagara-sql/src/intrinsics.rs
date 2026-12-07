@@ -121,21 +121,36 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
         );
     }
     // `arrayAggBy` carries its keys inside the aggregate call. DuckDB,
-    // PostgreSQL and Trino read `ARRAY_AGG(x ORDER BY k)`; Spark's
-    // `collect_list` and ClickHouse's `groupArray` have no such argument form.
-    if upper == "CAGARA_ARRAY_AGG"
-        && !order_by.is_empty()
-        && matches!(
-            to,
-            Dialect::Spark | Dialect::Databricks | Dialect::ClickHouse
-        )
-    {
-        return Err(format!(
-            "`arrayAggBy` needs a target whose array aggregate can take an ORDER BY; \
-             DuckDB, PostgreSQL and Trino can, and {} cannot. `arrayAgg` (unordered) \
-             still works there",
-            crate::dialect::name(to)
-        ));
+    // PostgreSQL, Trino and BigQuery read `ARRAY_AGG(x ORDER BY k)`. Spark's
+    // `collect_list` does not, so the rows are collected as structs and
+    // `array_sort` with a comparator does the ordering; ClickHouse's
+    // `groupArray` has no comparator form and is refused.
+    if upper == "CAGARA_ARRAY_AGG" && !order_by.is_empty() {
+        match to {
+            Dialect::Spark | Dialect::Databricks => {
+                if distinct || filter.is_some() {
+                    return Err("`arrayAggBy` cannot take `filtered` or `distinctAgg`; \
+                                the ordered aggregate rewrites its argument"
+                        .into());
+                }
+                let [value] = args.as_slice() else {
+                    return Err(format!(
+                        "unknown SQL intrinsic `{upper}` with {} argument(s)",
+                        args.len()
+                    ));
+                };
+                return Ok(atomic(spark_ordered_array(value, &order_by)));
+            }
+            Dialect::ClickHouse => {
+                return Err(format!(
+                    "`arrayAggBy` needs a target whose array aggregate can take an ORDER BY; \
+                     DuckDB, PostgreSQL, Trino and BigQuery can, and {} cannot. \
+                     `arrayAgg` (unordered) still works there",
+                    crate::dialect::name(to)
+                ));
+            }
+            _ => {}
+        }
     }
     // A format conversion takes a *format string*, which the language writes in
     // one vocabulary and each target spells in its own; that translation is
@@ -343,51 +358,82 @@ fn list_lambda(
     }
 }
 
-/// `value IN (SELECT v FROM UNNEST(list) AS v)` — BigQuery's membership test.
+/// `arrayAggBy` on Spark, where `collect_list` has no `ORDER BY`.
 ///
-/// The standard `= ANY` spelling and a `contains(array, value)` function do not
-/// exist there; `IN UNNEST` is the form, and sqlglot's AST has no node for it, so
-/// it is a subquery over the table source it can build.
-fn bigquery_in_unnest(list: &Expr, value: &Expr) -> Expr {
-    let select = SelectStatement {
-        comments: Vec::new(),
-        ctes: Vec::new(),
-        distinct: false,
-        top: None,
-        columns: vec![SelectItem::Expr {
-            expr: Expr::Column {
-                table: None,
-                name: "v".into(),
-                quote_style: QuoteStyle::None,
-                table_quote_style: QuoteStyle::None,
-            },
-            alias: None,
-            alias_quote_style: QuoteStyle::None,
-        }],
-        from: Some(FromClause {
-            source: TableSource::Unnest {
-                expr: Box::new(list.clone()),
-                alias: Some("v".into()),
-                alias_quote_style: QuoteStyle::None,
-                with_offset: false,
-            },
-        }),
-        joins: Vec::new(),
-        where_clause: None,
-        group_by: Vec::new(),
-        having: None,
-        order_by: Vec::new(),
-        limit: None,
-        offset: None,
-        fetch_first: None,
-        qualify: None,
-        window_definitions: Vec::new(),
-        query_options: None,
+/// The rows are collected as `named_struct('v', value, 'k0', key0, …)`, sorted
+/// with `array_sort` and a comparator that walks the keys in order and treats
+/// NULL as larger (the language's NULLS LAST in both directions), then projected
+/// back to `v`.
+fn spark_ordered_array(value: &Expr, keys: &[OrderByItem]) -> Expr {
+    let mut fields = vec![Expr::StringLiteral("v".into()), value.clone()];
+    for (i, key) in keys.iter().enumerate() {
+        fields.push(Expr::StringLiteral(format!("k{i}")));
+        fields.push(key.expr.clone());
+    }
+    let collected = func("collect_list", vec![func("named_struct", fields)]);
+
+    let mut arms = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        let cmp = spark_key_comparison(i, key.ascending);
+        arms.push((bin(atomic(cmp.clone()), BinaryOperator::Neq, n("0")), cmp));
+    }
+    let comparator = Expr::Case {
+        operand: None,
+        when_clauses: arms,
+        else_clause: Some(Box::new(n("0"))),
     };
-    Expr::InSubquery {
-        expr: Box::new(value.clone()),
-        subquery: Box::new(Statement::Select(select)),
+    let sorted = func(
+        "array_sort",
+        vec![
+            collected,
+            Expr::Lambda {
+                params: vec!["a".into(), "b".into()],
+                body: Box::new(comparator),
+            },
+        ],
+    );
+    func(
+        "transform",
+        vec![
+            sorted,
+            Expr::Lambda {
+                params: vec!["x".into()],
+                body: Box::new(Expr::Column {
+                    table: Some("x".into()),
+                    name: "v".into(),
+                    quote_style: QuoteStyle::None,
+                    table_quote_style: QuoteStyle::None,
+                }),
+            },
+        ],
+    )
+}
+
+/// One key's comparison for [`spark_ordered_array`]: NULLS LAST in both
+/// directions, then the value in the requested direction.
+fn spark_key_comparison(index: usize, ascending: bool) -> Expr {
+    let key = |side: &str| Expr::Column {
+        table: Some(side.into()),
+        name: format!("k{index}"),
+        quote_style: QuoteStyle::None,
+        table_quote_style: QuoteStyle::None,
+    };
+    let null = |e: &Expr| Expr::IsNull {
+        expr: Box::new(e.clone()),
         negated: false,
+    };
+    let (left, right) = (key("a"), key("b"));
+    let (lt, gt) = if ascending { ("-1", "1") } else { ("1", "-1") };
+    Expr::Case {
+        operand: None,
+        when_clauses: vec![
+            (bin(null(&left), BinaryOperator::And, null(&right)), n("0")),
+            (null(&left), n("1")),
+            (null(&right), n("-1")),
+            (bin(left.clone(), BinaryOperator::Lt, right.clone()), n(lt)),
+            (bin(left, BinaryOperator::Gt, right), n(gt)),
+        ],
+        else_clause: Some(Box::new(n("0"))),
     }
 }
 
@@ -1739,8 +1785,9 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             (Fam::Spark, _) => func("array_contains", a.to_vec()),
             (Fam::Trino, _) => func("contains", a.to_vec()),
             // BigQuery has no `contains(array, value)`; membership is
-            // `value IN (SELECT v FROM UNNEST(array) AS v)`.
-            (Fam::BigQuery, _) => bigquery_in_unnest(&a[0], &a[1]),
+            // `value IN UNNEST(array)`. sqlglot has no node for that form, so
+            // the marker is rewritten in `finalize`.
+            (Fam::BigQuery, _) => func("CAGARA_BQ_IN_UNNEST", vec![a[1].clone(), a[0].clone()]),
             // `x = ANY(list)` is the standard spelling; it is a comparison
             // rather than a function call, so it is built as one.
             _ => Expr::AnyOp {

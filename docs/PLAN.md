@@ -107,10 +107,11 @@ alias, so the lowerer emits a marker and `finalize` adds the column list;
 ClickHouse's `ARRAY JOIN xs AS value` and Spark's `LATERAL VIEW explode(xs) t AS
 value` are different clauses, so their markers are rewritten there instead.
 Spark's clause is not a join, so a `generator` flag makes a later join wrap the
-stage. `arrayAggBy` is refused on Spark, Databricks and ClickHouse for the same
-kind of reason — their array aggregates have no `ORDER BY` argument form — while
-the unordered `arrayAgg`, `distinctAgg` and `filtered` work (`collect_set`,
-`groupArray(DISTINCT)`, or a `CASE` that drops NULLs, respectively).
+stage. `arrayAggBy` is refused on ClickHouse — `groupArray` has no comparator form
+— while Spark/Databricks collect structs and sort them with `array_sort` and a
+comparator. The unordered `arrayAgg`, `distinctAgg` and `filtered` work everywhere
+the type does (`collect_set`, `groupArray(DISTINCT)`, or a `CASE` that drops
+NULLs, respectively).
 
 ## Decimal arithmetic
 

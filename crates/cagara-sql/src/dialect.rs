@@ -684,10 +684,58 @@ fn bigquery_arrays(sql: &str) -> String {
             i = next;
             continue;
         }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_IN_UNNEST") {
+            if let Some((value, list)) = split_top_level_comma(&inner) {
+                out.push_str(&bigquery_arrays(value.trim()));
+                out.push_str(" IN UNNEST(");
+                out.push_str(&bigquery_arrays(list.trim()));
+                out.push(')');
+                i = next;
+                continue;
+            }
+        }
         out.push(c);
         i += 1;
     }
     out
+}
+
+/// Split one marker's arguments at the first top-level comma.
+fn split_top_level_comma(inner: &str) -> Option<(&str, &str)> {
+    let chars: Vec<char> = inner.chars().collect();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == '\\' {
+                i += 2;
+                continue;
+            }
+            if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                let byte = chars[..i].iter().map(|c| c.len_utf8()).sum();
+                return Some((&inner[..byte], &inner[byte + 1..]));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Rewrite `CAGARA_LAMBDA(param, body)` markers to DuckDB's `lambda param: body`.

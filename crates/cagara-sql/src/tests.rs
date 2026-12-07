@@ -4581,10 +4581,17 @@ fn a_list_on_spark_and_clickhouse_uses_their_array_functions() {
         dialect(src, "u", "spark").unwrap(),
         "SELECT k, xs, t1.value FROM s.t LATERAL VIEW explode(xs) t1 AS value"
     );
-    for d in ["spark", "clickhouse"] {
-        let e = dialect(src, "f", d).unwrap_err();
-        assert!(e.contains("`arrayAggBy`"), "{d}: {e}");
-    }
+    // Spark orders collected structs with a comparator; ClickHouse has no
+    // comparator form for its array aggregate and still refuses.
+    let ordered = dialect(src, "f", "spark").unwrap();
+    assert!(
+        ordered.contains("collect_list(named_struct('v', k, 'k0', k))"),
+        "{ordered}"
+    );
+    assert!(ordered.contains("(a, b) -> CASE"), "{ordered}");
+    assert!(ordered.contains("x -> x.v"), "{ordered}");
+    let e = dialect(src, "f", "clickhouse").unwrap_err();
+    assert!(e.contains("`arrayAggBy`"), "{e}");
 }
 
 /// A Spark generator is a `LATERAL VIEW` clause, not a join, so a join after an
@@ -4623,7 +4630,7 @@ fn a_list_on_bigquery_uses_its_array_functions() {
     );
     assert_eq!(
         dialect(src, "a", "bigquery").unwrap(),
-        "SELECT ARRAY_LENGTH(xs) AS n, (2 IN (SELECT v FROM UNNEST(xs) AS v)) AS has, \
+        "SELECT ARRAY_LENGTH(xs) AS n, 2 IN UNNEST(xs) AS has, \
          (xs[SAFE_OFFSET(1 - 1)]) AS at, ARRAY_CONCAT([1, 2], xs) AS ys FROM s.t"
     );
     assert_eq!(

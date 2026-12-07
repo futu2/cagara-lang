@@ -25,12 +25,15 @@
   `filtered` is already the portable `CASE` on both, and `collect_list`/
   `groupArray` drop the NULLs the `CASE` makes, so it keeps its meaning.
   **BigQuery follows the same round**: `[…]` literals, `ARRAY_AGG`, `ARRAY_LENGTH`,
-  `value IN (SELECT v FROM UNNEST(xs) AS v)`, `SAFE_OFFSET`, `ARRAY_CONCAT`, and
+  `value IN UNNEST(xs)`, `SAFE_OFFSET`, `ARRAY_CONCAT`, and
   `CROSS JOIN UNNEST(xs) AS value`. It has no lambda, so `listMap`/`listFilter`
   refuse, and `filtered` over `arrayAgg` refuses because BigQuery has no `FILTER`
   clause and its `ARRAY_AGG` keeps the NULLs the portable `CASE` would add.
-  `arrayAggBy` is refused on Spark, Databricks and ClickHouse because their array
-  aggregates have no `ORDER BY` argument form. `unnest` is also lowered for
+  `arrayAggBy` works on Spark/Databricks by collecting
+  `named_struct('v', value, 'k0', key0, …)` and sorting it with `array_sort` and
+  a comparator that walks the keys in order and puts NULL last in both
+  directions; ClickHouse still refuses because `groupArray` has no comparator
+  form. `unnest` is also lowered for
   Trino/Presto/Athena: `CROSS JOIN UNNEST(xs) AS t(value)` names its column with
   a column list sqlglot's `TableSource` cannot express, so the lowerer emits a
   `CAGARA_UNNEST` marker and `finalize` appends `(value)` after the alias.

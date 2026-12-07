@@ -681,8 +681,8 @@ because BigQuery has no `FILTER` clause and its `ARRAY_AGG` keeps the NULLs a
 portable `CASE` would add.
 Two things remain narrower than the type: `unnest` is lowered everywhere the list type is
 (ANSI/PostgreSQL/DuckDB use a LATERAL subquery, Trino `CROSS JOIN UNNEST`, ClickHouse
-`ARRAY JOIN`, Spark/Databricks `LATERAL VIEW explode`), and `arrayAggBy` is refused on Spark, Databricks and
-ClickHouse, whose array aggregate takes no `ORDER BY`. `arrayAgg` (unordered)
+`ARRAY JOIN`, Spark/Databricks `LATERAL VIEW explode`), and `arrayAggBy` is refused on ClickHouse, whose `groupArray` has no comparator form;
+Spark and Databricks sort collected structs with a comparator. `arrayAgg` (unordered)
 works everywhere the type does.
 
 `listMap f xs` applies `f` to every element and `listFilter p xs` keeps the elements where `p`

@@ -102,9 +102,6 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     if let Some(msg) = list_refusal(&upper, to) {
         return Err(msg);
     }
-    if let Some(msg) = list_lowering_refusal(&upper, to) {
-        return Err(msg);
-    }
     if let Some(msg) = decimal_refusal(&upper, to) {
         return Err(msg);
     }
@@ -349,8 +346,21 @@ fn list_lambda(
         // ordinality column keeps the input order. The empty list is the
         // standard empty-array constructor. sqlglot cannot express the column
         // list of the UNNEST, so a marker carries it to `finalize`.
-        Fam::Ansi if matches!(to, Dialect::Ansi) => {
-            Some(ansi_list_lambda(list, body, param, index, filter))
+        Fam::Ansi
+            if matches!(
+                to,
+                Dialect::Ansi | Dialect::Materialize | Dialect::RisingWave
+            ) =>
+        {
+            // Materialize and RisingWave are PostgreSQL-flavoured, so their
+            // empty array is the untyped `'{}'` literal rather than ANSI's
+            // `ARRAY[]`.
+            let empty = if to == Dialect::Ansi {
+                Expr::ArrayLiteral(Vec::new())
+            } else {
+                Expr::StringLiteral("{}".into())
+            };
+            Some(ansi_list_lambda(list, body, param, index, filter, empty))
         }
         Fam::Ansi if matches!(to, Dialect::Postgres) => {
             let index_column = Expr::Column {
@@ -1452,8 +1462,18 @@ fn list_flatmap(
         // The same two ordered UNNESTs as PostgreSQL, but in the standard
         // spelling: the outer one carries the ordinality of the original list
         // and the inner one the order within each returned list.
-        Fam::Ansi if matches!(to, Dialect::Ansi) => {
-            Some(ansi_list_flatmap(list, body, param, index))
+        Fam::Ansi
+            if matches!(
+                to,
+                Dialect::Ansi | Dialect::Materialize | Dialect::RisingWave
+            ) =>
+        {
+            let empty = if to == Dialect::Ansi {
+                Expr::ArrayLiteral(Vec::new())
+            } else {
+                Expr::StringLiteral("{}".into())
+            };
+            Some(ansi_list_flatmap(list, body, param, index, empty))
         }
         // PostgreSQL has no flatten, but it has ordered UNNEST. The mapped
         // array is built as in `listMap`; `WITH ORDINALITY` gives the order the
@@ -1594,7 +1614,14 @@ fn pg_list_map(list: Expr, body: Expr, param: &str, index: &str) -> Expr {
 /// constructor, because `ARRAY_AGG` returns NULL on no rows. The UNNEST's column
 /// list is the part sqlglot's table function cannot express, so a marker carries
 /// it to `finalize`.
-fn ansi_list_lambda(list: Expr, body: Expr, param: String, index: String, filter: bool) -> Expr {
+fn ansi_list_lambda(
+    list: Expr,
+    body: Expr,
+    param: String,
+    index: String,
+    filter: bool,
+    empty: Expr,
+) -> Expr {
     let element = Expr::Column {
         table: Some("cagara_unnest".into()),
         name: param.clone(),
@@ -1618,12 +1645,12 @@ fn ansi_list_lambda(list: Expr, body: Expr, param: String, index: String, filter
         alias: None,
         alias_quote_style: QuoteStyle::None,
     };
-    ansi_list_aggregate(value, vec![order], source, where_clause)
+    ansi_list_aggregate(value, vec![order], source, where_clause, empty)
 }
 
 /// `listFlatMap` on ANSI: the outer list's ordinality, then each returned list's
 /// ordinality, is the flattened order.
-fn ansi_list_flatmap(list: Expr, body: Expr, param: String, index: String) -> Expr {
+fn ansi_list_flatmap(list: Expr, body: Expr, param: String, index: String, empty: Expr) -> Expr {
     let inner_elem = format!("{index}_elem");
     let inner_ord = format!("{index}_ord");
     let value = Expr::Column {
@@ -1657,7 +1684,7 @@ fn ansi_list_flatmap(list: Expr, body: Expr, param: String, index: String) -> Ex
         alias: None,
         alias_quote_style: QuoteStyle::None,
     };
-    ansi_list_aggregate(value, order, source, None)
+    ansi_list_aggregate(value, order, source, None, empty)
 }
 
 /// The ordered aggregate both ANSI list functions share.
@@ -1666,6 +1693,7 @@ fn ansi_list_aggregate(
     order: Vec<Expr>,
     source: TableSource,
     where_clause: Option<Expr>,
+    empty: Expr,
 ) -> Expr {
     let aggregate = Expr::Function {
         name: "ARRAY_AGG".into(),
@@ -1708,40 +1736,8 @@ fn ansi_list_aggregate(
     };
     Expr::Coalesce(vec![
         Expr::Subquery(Box::new(Statement::Select(select))),
-        Expr::ArrayLiteral(Vec::new()),
+        empty,
     ])
-}
-
-/// The list targets whose `listMap`/`listFilter`/`listFlatMap` lowering has not
-/// been written. Materialize and RisingWave have the array type, so a list query
-/// reaches this point; saying "unknown intrinsic" would hide that the gap is the
-/// compiler's, not the target's.
-fn list_lowering_refusal(name: &str, to: Dialect) -> Option<String> {
-    let operation = match name {
-        "CAGARA_LIST_MAP" => "`listMap`",
-        "CAGARA_LIST_FILTER" => "`listFilter`",
-        "CAGARA_LIST_FLATMAP" => "`listFlatMap`",
-        _ => return None,
-    };
-    let supported = matches!(
-        to,
-        Dialect::Ansi
-            | Dialect::Postgres
-            | Dialect::DuckDb
-            | Dialect::Trino
-            | Dialect::Presto
-            | Dialect::Athena
-            | Dialect::Spark
-            | Dialect::Databricks
-            | Dialect::ClickHouse
-            | Dialect::BigQuery
-    );
-    (!supported && has_list(to)).then(|| {
-        format!(
-            "{operation} has no lowering for `{}` yet, although that target has an array type; `arrayAgg`, `listLength`, `listContains` and `listAt` still work there",
-            crate::dialect::name(to)
-        )
-    })
 }
 
 /// The dialects that can express a `list` at all.

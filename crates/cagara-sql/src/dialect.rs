@@ -637,7 +637,7 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
         // call and this pass appends `(value)`.
         Dialect::Trino | Dialect::Presto | Dialect::Athena => trino_unnest(&sql),
         Dialect::Postgres => pg_unnest_ord(&sql),
-        Dialect::Ansi => ansi_list_unnest(&sql),
+        Dialect::Ansi | Dialect::Materialize | Dialect::RisingWave => ansi_list_unnest(&sql),
         _ => sql,
     }
 }

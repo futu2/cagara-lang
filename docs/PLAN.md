@@ -90,7 +90,7 @@ column list so an outer column cannot be shadowed.
 | PostgreSQL | `COALESCE((SELECT array_agg(f[x] ORDER BY i) FROM generate_subscripts(xs, 1) AS i), '{}')` |
 | BigQuery | `ARRAY(SELECT f[x] FROM UNNEST(xs) AS x)` |
 | ANSI | `COALESCE((SELECT ARRAY_AGG(f[x] ORDER BY i) FROM UNNEST(xs) WITH ORDINALITY AS u(x, i)), ARRAY[])` |
-| Materialize, RisingWave | refused: the array type exists, but no mapping lowering is written |
+| Materialize, RisingWave | `COALESCE((SELECT ARRAY_AGG(f[x] ORDER BY i) FROM UNNEST(xs) WITH ORDINALITY AS u(x, i)), '{}')` |
 | every other target | refused: no `list` type, as before |
 
 `f[x]` means "the checked body with the symbolic element `x`". PostgreSQL has no
@@ -182,8 +182,6 @@ it would take:
   which is sqlglot's to add ([Current boundaries](#current-boundaries));
 - JSON-facing list functions, which need their own intrinsic per dialect
   ([Lists](#lists));
-- `listMap`/`listFilter`/`listFlatMap` on Materialize and RisingWave, which have
-  the array type but no mapping lowering yet ([Lists](#lists));
 - an explicit binder for type parameters, so a one-letter typo is reportable
   ([Current boundaries](#current-boundaries)).
 

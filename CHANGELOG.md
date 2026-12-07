@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Materialize and RisingWave get the list mapping functions.** Both are
+  PostgreSQL-flavoured and expose `UNNEST ... WITH ORDINALITY`, so
+  `listMap`/`listFilter`/`listFlatMap` use the same ordered-UNNEST lowering as
+  ANSI. Their empty array is the untyped `'{}'` literal rather than ANSI's
+  `ARRAY[]`. This closes the last target that had the array type without a
+  mapping lowering; the list functions now cover every target the capability
+  table gives arrays.
 - **ANSI lists can be mapped, filtered and flattened.** ANSI has arrays but no
   lambda, so `listMap`/`listFilter` lower to a scalar subquery over standard
   `UNNEST(xs) WITH ORDINALITY`, aggregating in index order with `ARRAY_AGG`; the

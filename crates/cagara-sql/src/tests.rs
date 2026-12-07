@@ -4474,6 +4474,47 @@ fn a_list_can_be_mapped_and_filtered() {
     assert!(e.contains("needs a dialect with an array type"), "{e}");
 }
 
+/// Materialize and RisingWave are PostgreSQL-flavoured and expose the ANSI
+/// ordered-UNNEST functions; their empty array is the untyped `'{}'` literal.
+#[test]
+fn a_list_on_materialize_and_risingwave_uses_ordered_unnest() {
+    let src = concat!(
+        "t : query { k = int, xs = list int, factor = int } = table \"s\" \"t\"\n",
+        "a = t & select { ys = listMap (x => x + .factor) .xs }\n",
+        "b = t & select { ys = listFilter (x => x > 2) .xs }\n",
+        "c = t & select { ys = listFlatMap (x => [x, x]) .xs }\n",
+    );
+    for d in [Dialect::Materialize, Dialect::RisingWave] {
+        let out = run_in(src, d);
+        let sql = |name: &str| {
+            out.iter()
+                .find(|(n, _)| n == name)
+                .and_then(|(_, r)| r.clone().ok())
+                .unwrap_or_else(|| panic!("{d:?}: {name}"))
+        };
+        let map = sql("a");
+        assert!(
+            map.contains("UNNEST(xs) WITH ORDINALITY AS cagara_unnest("),
+            "{d:?}: {map}"
+        );
+        assert!(map.contains("'{}'"), "{d:?}: {map}");
+        assert!(
+            sql("b").contains("WHERE (cagara_elem_1 > 2)"),
+            "{d:?}: {}",
+            sql("b")
+        );
+        let flat = sql("c");
+        assert!(
+            flat.contains("LATERAL UNNEST(ARRAY[cagara_elem_1, cagara_elem_1])"),
+            "{d:?}: {flat}"
+        );
+        assert!(
+            flat.contains("cagara_unnest_inner(cagara_idx_1_elem, cagara_idx_1_ord)"),
+            "{d:?}: {flat}"
+        );
+    }
+}
+
 /// Trino has arrays and higher-order functions, so the list vocabulary is spelled
 /// with its own names rather than ANSI's.
 ///

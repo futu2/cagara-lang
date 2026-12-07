@@ -55,10 +55,6 @@ fn stderr(out: &Output) -> String {
 /// `VALUES` constructor and ANSI does not.
 const VALUES: &str = "main = values [{ id = 1 }]\n";
 
-/// A source that reads a parameter the file does not define.
-const PARAMETRIC: &str = "t : query { a = int } = table \"p\" \"t\"\n\
-                          main = t & limit rows_n\n";
-
 /// The manifest's dialect is the default; `--dialect` and `--no-config` are the
 /// two ways to ask for something else.
 #[test]
@@ -110,48 +106,23 @@ fn a_manifest_above_the_working_directory_is_found() {
     );
 }
 
-/// A project parameter is a definition the source leaves to its caller; a
-/// `--param` of the same name replaces the manifest's value.
+/// The old `[params]` table is gone, and a manifest that still has one is told so.
+///
+/// A parameter is now declared and typed at its use (`(param "name" : t)`), so a
+/// project-wide value table would be a second, weaker spelling of the same thing
+/// — and one that could disagree with the type the source stated.
 #[test]
-fn a_project_parameter_is_a_definition_the_file_reads() {
-    let dir = TempDir::new("params");
+fn the_params_table_is_refused() {
+    let dir = TempDir::new("params-gone");
     dir.write("cagara.toml", "[params]\nrows_n = 2\n");
-    dir.write("q.cagara", PARAMETRIC);
-
-    let out = cagara_in(dir.path(), &["q.cagara"]);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stdout(&out).contains("LIMIT 2"), "{}", stdout(&out));
-
-    let out = cagara_in(dir.path(), &["q.cagara", "--param", "rows_n=4"]);
-    assert!(out.status.success(), "{}", stderr(&out));
+    dir.write("v.cagara", VALUES);
+    let out = cagara_in(dir.path(), &["v.cagara"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
     assert!(
-        stdout(&out).contains("LIMIT 4"),
-        "the flag wins over the manifest: {}",
-        stdout(&out)
+        stderr(&out).contains("unknown field `params`"),
+        "{}",
+        stderr(&out)
     );
-}
-
-/// A file that declares the parameter keeps its declared type: the manifest
-/// supplies the value, not the definition.
-#[test]
-fn a_declared_parameter_keeps_its_type() {
-    let dir = TempDir::new("declared");
-    dir.write("cagara.toml", "[params]\nrows_n = 3\n");
-    dir.write(
-        "q.cagara",
-        "t : query { a = int } = table \"p\" \"t\"\n\
-         rows_n : int = 5\n\
-         main = t & limit rows_n\n",
-    );
-    let out = cagara_in(dir.path(), &["q.cagara"]);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stdout(&out).contains("LIMIT 3"), "{}", stdout(&out));
-
-    // The type is still the file's: a value of another type is a type error, not
-    // a silently retyped definition.
-    let out = cagara_in(dir.path(), &["q.cagara", "--param", "rows_n=\"x\""]);
-    assert!(!out.status.success(), "a string is not an int");
-    assert!(stderr(&out).contains("int"), "{}", stderr(&out));
 }
 
 /// A manifest that does not parse is an error for every command that reads it,
@@ -238,32 +209,4 @@ fn build_from_a_subdirectory_writes_to_the_project() {
         dir.path().join("sql/v.main.sql").is_file(),
         "the manifest's directory, not the working one"
     );
-}
-
-/// `check` and `doc` see the project's parameters too: a source that reads one is
-/// not reporting an unknown name to the tools that inspect it.
-#[test]
-fn check_and_doc_see_the_project_parameters() {
-    let dir = TempDir::new("tools");
-    dir.write("cagara.toml", "[params]\nrows_n = 2\n");
-    dir.write("q.cagara", PARAMETRIC);
-
-    let out = cagara_in(dir.path(), &["check", "q.cagara"]);
-    assert!(
-        out.status.success(),
-        "check resolves the project's parameter: {}",
-        stderr(&out)
-    );
-
-    let out = cagara_in(dir.path(), &["doc", "q.cagara"]);
-    assert!(
-        out.status.success(),
-        "doc resolves the project's parameter: {}",
-        stderr(&out)
-    );
-
-    // And `--no-config` is the way to see the file as it is without the project.
-    let out = cagara_in(dir.path(), &["check", "q.cagara", "--no-config"]);
-    assert!(!out.status.success());
-    assert!(stderr(&out).contains("unknown name"), "{}", stderr(&out));
 }

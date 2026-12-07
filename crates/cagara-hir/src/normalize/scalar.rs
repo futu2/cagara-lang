@@ -98,6 +98,9 @@ pub(crate) fn primitive<'a>(
         }
         // `table "s" "t"`: the only leaf. Its two arguments are labels; the
         // columns are the row the checker closed for the call.
+        // `(param "name" : t)`: a value the run supplies. The type is the
+        // ascription at the use site, so the primitive itself carries none.
+        crate::primitive::Prim::Param => Ok(Value::Param { origin }),
         crate::primitive::Prim::Table => Ok(Value::Table {
             args: Vec::new(),
             row: ev.row(module, expr),

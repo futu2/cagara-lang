@@ -192,6 +192,9 @@ pub(crate) enum Value<'a> {
         row: Option<Vec<(String, crate::core::ScalarType)>>,
         origin: Origin,
     },
+    /// `(param "name" : t)`, awaiting its name. The type comes from the
+    /// ascription at the use, not from the primitive.
+    Param { origin: Origin },
     /// A `symbol` argument: an affix, a removed column, a value wrapper, or a
     /// count.
     Label(Label),
@@ -464,6 +467,10 @@ pub(crate) struct Normalizer<'i, 'a> {
     /// normalization, so a nested list function cannot capture another's
     /// element.
     pub(crate) lambda_seq: usize,
+    /// The bind parameters seen so far in this definition, in first-use order.
+    /// The position is the index the SQL placeholder carries; a second use of a
+    /// name reuses it, and a second *type* for one name is an error.
+    pub(crate) params: Vec<(String, crate::core::ScalarType)>,
 }
 
 impl<'i, 'a> Normalizer<'i, 'a> {
@@ -478,6 +485,7 @@ impl<'i, 'a> Normalizer<'i, 'a> {
             sites: Vec::new(),
             definition_site: None,
             lambda_seq: 0,
+            params: Vec::new(),
             _marker: std::marker::PhantomData,
         }
     }

@@ -400,6 +400,7 @@ impl<'a> Normalizer<'a, 'a> {
             Value::Combine(combine) => self.apply_combine(combine, arg),
             Value::Template(template) => scalar::apply_template(self, template, arg),
             Value::AggModifier(m) => scalar::apply_agg_modifier(self, m, arg),
+            Value::Param { origin } => self.apply_param(arg, origin),
             Value::Table { args, origin, .. } => self.apply_table(&args, arg, origin),
             Value::Values { row, origin } => self.apply_values(arg, row, origin),
             // `sortKey "asc"`: the direction word is the first argument, and
@@ -934,6 +935,85 @@ impl<'a> Normalizer<'a, 'a> {
             }
             other => self.arg_expr(other, origin),
         }
+    }
+
+    /// `(param "name" : t)`: resolve the name against the run's parameters.
+    ///
+    /// The type is the ascription at the call site. A type the checker left
+    /// open is a program error, not a guess: nothing sensible can be emitted for
+    /// an `int` the source never said, and the checker leaves `param`'s result
+    /// open rather than inventing one.
+    ///
+    /// Literal mode substitutes the supplied value as a literal of that type;
+    /// bind mode keeps the use and numbers it. A value's *type* is checked here
+    /// as well as at the use: `--param rows=abc` for an `int` is an error that
+    /// names the flag, not a literal that reaches the server.
+    fn apply_param(&mut self, arg: Value<'a>, origin: Origin) -> Result<Value<'a>, Control> {
+        let Value::Label(label) = arg else {
+            return Err(Control::unsupported(
+                origin,
+                "`param` takes its name as a string: write `(param \"name\" : t)`",
+            ));
+        };
+        let name = label.text;
+        let call_origin = self.origin();
+        let ty = self
+            .call_site()
+            .and_then(|site| {
+                self.input
+                    .type_check()
+                    .typed_node_at(site.module, site.span)
+            })
+            .and_then(|node| node.ty());
+        let Some(ty) = ty.filter(|t| *t != ScalarType::Unknown && t.is_concrete()) else {
+            return Err(Control::Program(
+                Error::new(format!(
+                    "a `param` needs a type the compiler can see; write `(param \"{name}\" : t)`"
+                ))
+                .at(call_origin),
+            ));
+        };
+        // The slot is recorded in both modes: one name takes one type even when
+        // the value is inlined, because the run supplies one value for it.
+        let index = self.param_slot(&name, &ty, call_origin)?;
+        if self.input.bind() {
+            return Ok(Value::Scalar(CheckedExpr::param(
+                name,
+                index,
+                ty,
+                call_origin,
+            )));
+        }
+        let Some(raw) = self.input.value(&name) else {
+            return Err(Control::Program(
+                Error::new(format!(
+                    "parameter `{name}` has no value; pass `--param {name}=VALUE` or compile with `--bind`"
+                ))
+                .at(call_origin),
+            ));
+        };
+        let lit = param_literal(&name, raw, &ty, call_origin)?;
+        Ok(Value::Scalar(CheckedExpr::lit_as(lit, ty, call_origin)))
+    }
+
+    /// The index of a bind parameter, assigning the next one when the name is
+    /// new. One name takes one type: the host supplies one value, so two uses
+    /// that disagree would be a query no value could satisfy.
+    fn param_slot(&mut self, name: &str, ty: &ScalarType, origin: Origin) -> Result<u32, Control> {
+        if let Some(at) = self.params.iter().position(|(n, _)| n == name) {
+            let existing = &self.params[at].1;
+            if existing != ty {
+                return Err(Control::Program(
+                    Error::new(format!(
+                        "parameter `{name}` is used as `{existing}` and as `{ty}`; a parameter has one type"
+                    ))
+                    .at(origin),
+                ));
+            }
+            return Ok(at as u32 + 1);
+        }
+        self.params.push((name.to_string(), ty.clone()));
+        Ok(self.params.len() as u32)
     }
 
     /// `table "s" "t"`: two labels and the row the checker closed for the call.
@@ -1807,6 +1887,63 @@ fn definition_reaches(
     }
     false
 }
+/// The literal a supplied parameter value stands for, at the type the use gave
+/// it.
+///
+/// Only the types a literal can spell are accepted: a value supplied on the
+/// command line is text, and text has no `list`, `json`, `maybe` or `decimal`
+/// spelling here. Those are exactly the parameters `--bind` exists for.
+fn param_literal(
+    name: &str,
+    raw: &str,
+    ty: &ScalarType,
+    origin: Origin,
+) -> Result<crate::ir::Lit, Control> {
+    let lit = match ty {
+        ScalarType::Int => crate::ir::Lit::Int(raw.parse().map_err(|_| {
+            Control::Program(
+                Error::new(format!("`--param {name}={raw}` is not an `int`")).at(origin),
+            )
+        })?),
+        ScalarType::Float => {
+            raw.parse::<f64>().map_err(|_| {
+                Control::Program(
+                    Error::new(format!("`--param {name}={raw}` is not a `float`")).at(origin),
+                )
+            })?;
+            crate::ir::Lit::Float(raw.to_string())
+        }
+        ScalarType::Bool => match raw {
+            "true" => crate::ir::Lit::Bool(true),
+            "false" => crate::ir::Lit::Bool(false),
+            _ => {
+                return Err(Control::Program(
+                    Error::new(format!(
+                        "`--param {name}={raw}` is not a `bool`; write `true` or `false`"
+                    ))
+                    .at(origin),
+                ))
+            }
+        },
+        // A date and a timestamp are written as their string; the checker
+        // widens the same spelling in a definition, and the SQL for the value
+        // is the string it already is.
+        ScalarType::String | ScalarType::Date | ScalarType::Timestamp => {
+            crate::ir::Lit::Str(raw.to_string())
+        }
+        other => {
+            return Err(Control::Program(
+                Error::new(format!(
+                    "a `{other}` parameter cannot take a command-line value; compile with \
+                     `--bind` to leave it to the host"
+                ))
+                .at(origin),
+            ))
+        }
+    };
+    Ok(lit)
+}
+
 /// A value moved into an accumulator's argument list.
 ///
 /// Every value an accumulator can hold is owned already — an index, an
@@ -1835,6 +1972,7 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
             row: row.clone(),
             origin: *origin,
         },
+        Value::Param { origin } => Value::Param { origin: *origin },
         Value::Direction {
             ascending,
             nulls_first,
@@ -1903,6 +2041,7 @@ pub(crate) fn value_class(value: &Value<'_>) -> &'static str {
         Value::AggModifier(_) => "an aggregate modifier",
         Value::Table { .. } => "a table",
         Value::Values { .. } => "a `values` table awaiting its rows",
+        Value::Param { .. } => "a parameter awaiting its name",
         Value::Label(_) => "a label",
         Value::Direction { .. } => "a sort direction",
         Value::SortKey(..) => "a sort key",

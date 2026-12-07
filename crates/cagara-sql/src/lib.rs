@@ -10,6 +10,7 @@ mod visit;
 
 pub use sqlglot_rust::Dialect;
 
+use cagara_hir::core::ScalarType;
 use cagara_hir::ir::Rel;
 use dialect::{support, Cap, Support};
 use visit::{any_expr, any_rel, locate};
@@ -77,6 +78,19 @@ impl Default for Options {
     }
 }
 
+/// One bind parameter of a compiled statement, in the order the host supplies
+/// them.
+///
+/// `placeholder` is the target's own spelling (`$1`, `?1`, `@p1`, …); the name
+/// and type are what the source declared, so a host can bind by type and a
+/// build can report what the statement expects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundParam {
+    pub name: String,
+    pub ty: ScalarType,
+    pub placeholder: String,
+}
+
 /// Compile `rel` for `opts.dialect`, with the message only.
 ///
 /// A caller that has somewhere to put a position — `cagara check`, the CLI's error
@@ -115,6 +129,55 @@ pub fn compile(rel: &Rel, opts: Options) -> Result<String, String> {
 /// SQLite and then failed at the server with `no such function: ROLLUP`. See
 /// `visit`'s module documentation.
 pub fn compile_located(
+    rel: &Rel,
+    opts: Options,
+) -> Result<String, (Option<cagara_hir::ir::Loc>, String)> {
+    compile_inner(rel, opts)
+}
+
+/// Compile `rel` and report the bind parameters it declares.
+///
+/// `--bind` compiles a `(param "name" : t)` use to a placeholder rather than to
+/// its value; the returned list is the host's side of that contract, in the
+/// order the placeholders are numbered. A target whose placeholders are only
+/// positional (`?`) refuses the query rather than renumbering it silently: the
+/// index is carried by the placeholder, and a positional `?` could not state it.
+pub fn compile_with_params(
+    rel: &Rel,
+    opts: Options,
+) -> Result<(String, Vec<BoundParam>), (Option<cagara_hir::ir::Loc>, String)> {
+    let params = collect_params(rel);
+    // Bind parameters are numbered by the target's placeholder, so a target that
+    // has no numbered (or named) spelling cannot express them. This belongs to
+    // the bind output, not to lowering: `cagara check` lowers the relation to
+    // validate it, and it is not answering for a target.
+    if !params.is_empty() {
+        if opts.optimize {
+            return Err((
+                None,
+                "`--bind` cannot be combined with `--optimize`: the optimizer may remove or \
+                 duplicate a placeholder, and the host supplies values by position"
+                    .to_string(),
+            ));
+        }
+        if dialect::placeholder(opts.dialect, 1).is_none() {
+            return Err((None, dialect::bind_refusal(opts.dialect)));
+        }
+    }
+    let sql = compile_inner(rel, opts)?;
+    let bound = params
+        .into_iter()
+        .map(|(index, name, ty)| BoundParam {
+            name,
+            ty,
+            placeholder: dialect::placeholder(opts.dialect, index)
+                .expect("the target's placeholder was checked before lowering"),
+        })
+        .collect();
+    Ok((sql, bound))
+}
+
+fn compile_inner(
     rel: &Rel,
     opts: Options,
 ) -> Result<String, (Option<cagara_hir::ir::Loc>, String)> {
@@ -164,6 +227,36 @@ pub fn compile_located(
     };
     // The one fixup that has to happen after generation: see `dialect::finalize`.
     Ok(dialect::finalize(sql, opts.dialect))
+}
+
+/// Every distinct bind parameter in `rel`, by index.
+///
+/// The unit is one parameter per `(param "name" : t)`, not one per occurrence:
+/// the same name used twice is one placeholder, which is what makes the host
+/// supply it once.
+pub(crate) fn collect_params(rel: &Rel) -> Vec<(u32, String, ScalarType)> {
+    fn expr(e: &cagara_hir::ir::Expr, out: &mut Vec<(u32, String, ScalarType)>) {
+        if let cagara_hir::ir::Expr::Param { name, ty, index } = e {
+            if !out.iter().any(|(i, _, _)| i == index) {
+                out.push((*index, name.clone(), ty.clone()));
+            }
+        }
+        for child in e.children() {
+            expr(child, out);
+        }
+    }
+    fn walk_rel(r: &Rel, out: &mut Vec<(u32, String, ScalarType)>) {
+        for e in visit::own_exprs(r) {
+            expr(e, out);
+        }
+        for child in r.children() {
+            walk_rel(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk_rel(rel, &mut out);
+    out.sort_by_key(|(index, _, _)| *index);
+    out
 }
 
 /// Refuse a window frame the target cannot read, naming the frame unit.

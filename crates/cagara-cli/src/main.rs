@@ -1,5 +1,6 @@
 //! `cagara <file.cagara|-> [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]…
-//! [--param NAME[=VALUE]]… [--pretty] [--optimize] [--types] [--list] [--no-config]`
+//! [--param NAME=VALUE]… [--bind] [--pretty] [--optimize] [--types] [--list]
+//! [--no-config]`
 //! `cagara fmt [--check] <files...|->`
 //! `cagara doc <path...|-> [--json] | --prelude | --check`
 //! `cagara build [--json] [--out DIR] <path>...`
@@ -20,7 +21,7 @@ mod fmt;
 mod walk;
 
 use cagara_hir::check::SchemeView;
-use cagara_hir::{compile_checked, TypeCheck, Workspace};
+use cagara_hir::{compile_checked_with, TypeCheck, Workspace};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -56,22 +57,24 @@ const BUILD: &str = concat!(
 
 const USAGE: &str =
     "usage: cagara <file.cagara|-> [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]…
-                                   [--param NAME[=VALUE]|NAME:TYPE=VALUE]… [--pretty] [--optimize]
+                                   [--param NAME=VALUE]… [--bind] [--pretty] [--optimize]
                                    [--types] [--list]
        cagara fmt [--check] <files...>   format files in place (`-` for stdin to stdout)
        cagara doc <path...|-> [--json]   the reference a file carries in `---` comments
        cagara doc --prelude              the built-in prelude, documented
        cagara doc <path...> --check      list definitions with no doc comment (warns only)
        cagara check [--json] <path>...    report every file under `path` that does not check
-       cagara build [--json] [--out DIR] [--dialect NAME] [--pretty] [--optimize] <path>...
+       cagara build [--json] [--out DIR] [--dialect NAME] [--param NAME=VALUE]… [--bind]
+                    [--pretty] [--optimize] <path>...
                                          every root query under `path`, as SQL or JSON
        cagara lsp    run the language server over stdio
        cagara --version
 
-       `--no-config` (on `cagara`, `doc`, `check` and `build`) ignores `cagara.toml`
-       for this run; without it the nearest file at or above the working
-       directory supplies the default dialect, the project parameters and the
-       build output directory.";
+       `--param NAME=VALUE` supplies a typed `param` use with a literal value;
+       `--bind` emits the target's placeholder instead. `--no-config` (on
+       `cagara`, `doc`, `check` and `build`) ignores `cagara.toml` for this run;
+       without it the nearest file at or above the working directory supplies
+       the default dialect and the build output directory.";
 
 /// The path a source read from stdin is reported as, so a diagnostic still
 /// names a file. A real file of that name is not consulted: `open_source`
@@ -182,21 +185,17 @@ struct Options {
     list: bool,
     /// Literal arguments for the selected definition, applied in order.
     values: Vec<String>,
-    /// `--param name=value` (or `name:type=value`): definitions the file leaves
-    /// to its caller. Written into the file as ordinary definitions, so a
-    /// parameter is a name like any other.
-    params: Vec<String>,
-    /// The names the flags above assign, so a manifest parameter of the same
-    /// name does not also write one.
-    param_names: HashSet<String>,
+    /// `--param name=value`: the values the file's `(param "name" : t)` uses
+    /// take. The type is the source's, so the flag carries only a name and a
+    /// value.
+    param_values: Vec<(String, String)>,
+    /// Emit `param` uses as the target's placeholders instead of literals.
+    bind: bool,
     /// The name to label the output with when `--arg` built a call: the
     /// definition the user asked for, not the wrapper.
     label: Option<String>,
     /// Ignore `cagara.toml` for this run.
     no_config: bool,
-    /// The injected definitions that can fail on their own, as `(name, how to
-    /// name it in a message)`: `--param` flags and manifest parameters.
-    injected: Vec<(String, String)>,
 }
 
 /// What parsing `cagara FILE`'s arguments produced.
@@ -222,8 +221,8 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
     let mut optimize = false;
     let mut list = false;
     let mut values: Vec<String> = Vec::new();
-    let mut params: Vec<String> = Vec::new();
-    let mut param_names: HashSet<String> = HashSet::new();
+    let mut param_values: Vec<(String, String)> = Vec::new();
+    let mut bind = false;
 
     while let Some(a) = args.next() {
         match a.to_str() {
@@ -269,19 +268,16 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
             Some("--param") => match args.next() {
                 Some(d) => match d.into_string() {
                     Ok(d) => match parse_param(&d) {
-                        // One value per name. Two edits for the same definition were
-                        // collected in one list and applied to each other's stale
-                        // offsets: the run either panicked (`range end index out of
-                        // range`) or, worse, silently emitted a wrong value —
-                        // `--param n=12345 --param n=2` became `LIMIT 245`. Refusing
-                        // the repeat is the only answer that cannot be a wrong query.
-                        Ok((name, _, _)) if !param_names.insert(name.clone()) => {
+                        // One value per name: two values for one parameter is a
+                        // typo in the command line, and picking either would be
+                        // a silently different query.
+                        Ok((name, _)) if param_values.iter().any(|(n, _)| *n == name) => {
                             return Parsed::Usage(format!(
                                 "`--param {name}` is given more than once; a parameter takes \
                                  one value"
                             ))
                         }
-                        Ok(_) => params.push(d),
+                        Ok((name, value)) => param_values.push((name, value)),
                         Err(e) => return Parsed::Usage(e),
                     },
                     Err(d) => {
@@ -293,6 +289,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
                 },
                 None => return Parsed::Usage("--param needs name=value".into()),
             },
+            Some("--bind") => bind = true,
             Some("--no-config") => no_config = true,
             Some("--list") => list = true,
             Some("--pretty") => pretty = true,
@@ -332,11 +329,10 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
         optimize,
         list,
         values,
-        params,
-        param_names,
+        param_values,
+        bind,
         label: None,
         no_config,
-        injected: Vec::new(),
     })
 }
 
@@ -374,50 +370,17 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
     // support: it is compiled like any other definition, so a bad argument or
     // an unknown name is reported by the ordinary checker.
     let qualified = opts.only.clone().unwrap_or_else(|| ENTRY_POINT.to_string());
-    // Project parameters first, then the flags: a `--param` of the same name
-    // replaces the manifest's, because the command line is the narrower request.
-    let mut params = String::new();
-    for (name, definition) in &config.params {
-        if !opts.param_names.contains(name) {
-            params.push_str(definition);
-            opts.injected.push((
-                name.clone(),
-                format!(
-                    "{path}: `params.{name}`",
-                    path = config.path.as_ref().map_or_else(
-                        || crate::config::FILE_NAME.to_string(),
-                        |p| p.display().to_string()
-                    )
-                ),
-            ));
-        }
-    }
-    for flag in &opts.params {
-        match param_definition(flag) {
-            Ok(def) => {
-                params.push_str(&def);
-            }
-            // `parse_param` already validated the shape when the flag was read.
-            Err(e) => return Ok(usage(&e)),
-        }
-        if let Ok((name, _, _)) = parse_param(flag) {
-            opts.injected.push((name, format!("`--param {flag}`")));
-        }
-    }
     // Only `--arg` and a dotted `--only` need the wrapper: they name a *call*
-    // that is not written anywhere. `--param` alone supplies definitions the file
-    // already reads, so appending them is enough and the selected definition stays
-    // the file's own `main`. Making the wrapper unconditional turned a library
-    // with an unused parameter into "unknown name `main`" and made a scalar `main`
-    // pass because the wrapper hid the entry-point check.
+    // that is not written anywhere. A `--param` is a value the compiler resolves
+    // at the use, not a definition appended to the file, so it needs no wrapper.
     let needs_wrapper = !opts.values.is_empty() || qualified.contains('.');
-    if !params.is_empty() || needs_wrapper {
+    if needs_wrapper {
         let body = needs_wrapper.then(|| call_with_literals(&qualified, &opts.values));
         if needs_wrapper {
             opts.only = Some(ARG_ENTRY.to_string());
             opts.label = Some(qualified);
         }
-        let ws = match open_with_injection(&opts.file, body.as_deref(), &params) {
+        let ws = match open_with_body(&opts.file, body.as_deref().unwrap_or_default()) {
             Ok(ws) => ws,
             Err(e) => {
                 eprint!("{}: {e}", source_name(&opts.file));
@@ -467,25 +430,6 @@ fn run(ws: &Workspace, opts: &Options) -> std::io::Result<ExitCode> {
         eprint!("{}", render(&e.diag));
         failed = true;
     }
-    // A parameter that does not check is the *caller's* problem, not the file's:
-    // the definition it came from is not in the file, so its line number would
-    // point past the end of what the user wrote. The message names where it came
-    // from — the flag, or the manifest key.
-    for (name, source) in &opts.injected {
-        let Some(i) = ws.modules[ws.root]
-            .module
-            .defs
-            .iter()
-            .position(|d| &d.name == name)
-        else {
-            continue;
-        };
-        if let Some(e) = tc.error_for(ws.root, i) {
-            eprint!("error: {source}: {}", e.message);
-            failed = true;
-        }
-    }
-
     if opts.types {
         report_types(ws, &tc, opts, failed)
     } else {
@@ -516,142 +460,29 @@ fn source_name(path: &Path) -> String {
     }
 }
 
-/// Open `path` with extra definitions: the `--param` values, and the wrapper
-/// that applies a definition to `--arg` values when there is one.
+/// Open `path` with one extra definition: the wrapper `--arg` and a dotted
+/// `--only` need.
 ///
-/// Each value is written as the literal it looks like — a number, a `true`/
-/// `false`, otherwise a quoted string — because a definition's parameters are
-/// ordinary values and the checker decides what fits (`date` accepts a string
-/// literal, `string` accepts a string).
-pub(crate) fn open_with_injection(
-    path: &Path,
-    body: Option<&str>,
-    params: &str,
-) -> std::io::Result<Workspace> {
+/// A `--param` value is **not** written into the file: `(param "name" : t)` is a
+/// use the compiler resolves against the run's values, so a value cannot collide
+/// with, or silently redefine, a definition the file already has.
+pub(crate) fn open_with_body(path: &Path, body: &str) -> std::io::Result<Workspace> {
     let mut text = String::new();
     if path == Path::new(STDIN_PATH) {
         std::io::stdin().read_to_string(&mut text)?;
     } else {
         text = std::fs::read_to_string(path)?;
     }
-    // A BOM is transport metadata everywhere else in the tool (the workspace strips
-    // it on load, `fmt` formats the body and puts it back), but `declared_span`
-    // parses this text directly. Left in place, a declared parameter was not found
-    // and the flag appended a second definition — "defined more than once" for a
-    // file that declares it once.
-    text = cagara_syntax::strip_bom(&text).to_string();
-    // A `--param` naming a definition the *file* declares overrides that
-    // definition's value, keeping its type.
-    //
-    // A parameter is a definition the file leaves to its caller, and the natural
-    // way to write one is in the file with a default — `limit_n : int = 5` — so
-    // `cagara q.cagara` works and `--param limit_n=2` changes it. Prepending the
-    // flag's definition instead collided with the file's own: `limit_n` would be
-    // defined twice, which is an overloading error, so a file could either declare
-    // its parameters or be overridden, never both.
-    //
-    // The replacement is textual and uses the definition's own body span, so the
-    // signature — and the doc comment above it — stay exactly as written. A wrong
-    // type is still the file's error, because the type is still the file's.
-    //
-    // Replacements are collected first and applied *from the end*, because a value
-    // of a different length moves every offset after it: applying them front to back
-    // made `--param limit_n=2 --param off_n=1` emit `LIMIT 1 OFFSET 1`, the first
-    // value written into the second's span.
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    let mut appended = String::new();
-    for def in param_definitions(params) {
-        match declared_span(&text, &def.name) {
-            Some((start, end)) => edits.push((start, end, def.value)),
-            None => {
-                // Not declared: the flag supplies the whole definition, type and all.
-                appended.push_str(&match def.ty {
-                    Some(ty) => format!("{} : {ty} = {}\n", def.name, def.value),
-                    None => format!("{} = {}\n", def.name, def.value),
-                });
-            }
-        }
-    }
-    edits.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
-    for (start, end, value) in edits {
-        text.replace_range(start..end, &value);
-    }
-    // Parameters first: the wrapper calls a definition, and that definition may
-    // read one. Cagara resolves forward references, so the order is for reading.
-    text.push_str(&appended);
-    if let Some(body) = body {
-        text.push_str(&format!("\n{ARG_ENTRY} = {body}\n"));
-    }
+    // A BOM is transport metadata: the workspace strips it when it loads a file,
+    // but this path builds the text itself and hands it to `open_with`.
+    let mut text = cagara_syntax::strip_bom(&text).to_string();
+    text.push_str(&format!("\n{ARG_ENTRY} = {body}\n"));
     Ok(Workspace::open_with(path, text))
 }
 
-/// One `--param` flag, as the pieces the wrapper needs.
-struct ParamDef {
-    name: String,
-    value: String,
-    /// The type the flag spelled, if it spelled one. The file's own declaration is
-    /// what supplies it otherwise, which is the case an override is about.
-    ty: Option<String>,
-}
-
-/// The value a `--param` flag supplies, and the name it supplies it for.
-fn param_definitions(params: &str) -> Vec<ParamDef> {
-    params
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_end();
-            if line.is_empty() {
-                return None;
-            }
-            let (lhs, value) = line.split_once(" = ")?;
-            let (name, ty) = match lhs.split_once(" : ") {
-                Some((n, t)) => (n.to_string(), Some(t.to_string())),
-                None => (lhs.to_string(), None),
-            };
-            Some(ParamDef {
-                name,
-                value: value.to_string(),
-                ty,
-            })
-        })
-        .collect()
-}
-
-/// The byte range of a definition's *body* in `text`, when the file declares it.
-///
-/// Read from the parsed file rather than by searching the text: the body's span is
-/// the one the parser recorded, so a name mentioned inside a string or a comment
-/// cannot be mistaken for the definition.
-fn declared_span(text: &str, name: &str) -> Option<(usize, usize)> {
-    // The span of the definition whose name is `name`, in the root file only: a
-    // parameter declared in an imported module is that module's business.
-    let (file, _errors) = cagara_syntax::ast::lower_source(text);
-    file.defs
-        .iter()
-        .find(|d| d.name == name)
-        .map(|d| (d.body.span.start as usize, d.body.span.end as usize))
-        .filter(|(start, end)| *start < text.len() && *end <= text.len() && start < end)
-}
-
-/// What a `--param` flag writes: `name = value`, or `name : type = value`.
-///
-/// A parameter is a **definition the file leaves to its caller**. That keeps
-/// the language as it is — no new syntax, no new kind — while making the value
-/// part of the compilation: it is checked against every use, and a wrong type
-/// is a type error rather than a runtime surprise. `--param d:date=2024-01-01`
-/// carries a signature when the literal alone would be too vague (a string
-/// literal widens to `date`, but nothing widens to `decimal(18,2)`).
-fn param_definition(flag: &str) -> Result<String, String> {
-    let (name, ty, value) = parse_param(flag)?;
-    Ok(match ty {
-        Some(ty) => format!("{name} : {ty} = {value}\n"),
-        None => format!("{name} = {value}\n"),
-    })
-}
-
 /// Whether `s` is a definition name: an ASCII letter or `_`, then letters,
-/// digits and `_`. The same rule `--param` and `cagara.toml` use, so a name one
-/// accepts cannot be one the other refuses.
+/// digits and `_`. The same rule a `param` name's spelling uses in the checker,
+/// so a name `--param` accepts cannot be one the source cannot declare.
 pub(crate) fn is_identifier(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
@@ -660,54 +491,24 @@ pub(crate) fn is_identifier(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `name=value` or `name:type=value`, as the flag spells it.
+/// `--param name=value`: the value supplied for one `(param "name" : t)` use.
 ///
-/// The value is written the way `--arg` writes one: as the literal it looks
-/// like. Validated here so a typo is a usage error at the flag rather than a
-/// syntax error in a file the user did not write.
-fn parse_param(flag: &str) -> Result<(String, Option<String>, String), String> {
-    let Some((lhs, value)) = flag.split_once('=') else {
+/// The type is the source's, not the flag's — a `param` declares it at the use —
+/// so the flag carries only a name and a value. The value stays text: the
+/// compiler converts it at the type the use gave it, which is where a value that
+/// does not fit is reported, against the flag that supplied it.
+pub(crate) fn parse_param(flag: &str) -> Result<(String, String), String> {
+    let Some((name, value)) = flag.split_once('=') else {
         return Err(format!(
             "`--param {flag}` needs a value: write `--param name=value`"
         ));
     };
-    let (name, ty) = match lhs.split_once(':') {
-        Some((n, t)) => (n.to_string(), Some(t.to_string())),
-        None => (lhs.to_string(), None),
-    };
-    if !is_identifier(&name) {
+    if !is_identifier(name) {
         return Err(format!(
-            "`--param` needs a definition name, and `{name}` is not one"
+            "`--param` needs a parameter name, and `{name}` is not one"
         ));
     }
-    if let Some(t) = &ty {
-        if t.is_empty() {
-            return Err("`--param name:type=value` needs a type".into());
-        }
-    }
-    Ok((name, ty, literal(value)))
-}
-
-/// A value written as the literal it looks like: a number, `true`/`false`, or a
-/// quoted string (which widens to `date`/`timestamp` where the signature says
-/// so).
-fn literal(v: &str) -> String {
-    let numeric = v.parse::<i64>().is_ok() || v.parse::<f64>().is_ok();
-    if numeric || v == "true" || v == "false" {
-        return v.to_string();
-    }
-    let mut out = String::from("\"");
-    for c in v.chars() {
-        match c {
-            '\\' | '"' => {
-                out.push('\\');
-                out.push(c);
-            }
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    Ok((name.to_string(), value.to_string()))
 }
 
 /// The call `--arg` writes: `definition value value …`, each value as the
@@ -802,7 +603,10 @@ fn report_types(
             }
         }
     }
-    for e in compile_checked(ws, tc)
+    // The erasure check runs in bind mode: it is the same pipeline, and it
+    // needs no values, so `--types` answers for a file whose parameters are left
+    // to the run.
+    for e in compile_checked_with(ws, tc, &[], true)
         .queries
         .iter()
         .filter_map(|q| q.result.as_ref().err().map(&render))
@@ -847,7 +651,12 @@ fn report_sql(
     // that uses it, so the same diagnostic can arrive more than once. Print
     // each distinct one once, in the order it first appears.
     let mut seen: HashSet<String> = HashSet::new();
-    let compiled = compile_checked(ws, tc);
+    let values: Vec<(&str, &str)> = opts
+        .param_values
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let compiled = compile_checked_with(ws, tc, &values, opts.bind);
     // Diagnostics are rendered against the path the user named, not the
     // canonical one the workspace loaded under: a run from the file's own
     // directory would otherwise print the whole absolute path back at someone
@@ -895,7 +704,7 @@ fn report_sql(
         let Ok(rel) = query.result else {
             continue;
         };
-        match cagara_sql::compile_located(
+        match cagara_sql::compile_with_params(
             &rel,
             cagara_sql::Options {
                 dialect: opts.dialect,
@@ -912,7 +721,7 @@ fn report_sql(
             let d = lowering_diag(ws, &name, loc, m);
             rebase_path(&d, &ws.modules[ws.root].path.display().to_string(), &shown)
         }) {
-            Ok(sql) => {
+            Ok((sql, params)) => {
                 // One statement per run: `main`, or the one `--only` named.
                 // Nothing separates it from anything, because there is nothing
                 // else — the blank line this used to print between queries has
@@ -921,36 +730,27 @@ fn report_sql(
                     out("")?;
                 }
                 let label = opts.label.clone().unwrap_or_else(|| name.clone());
-                out(&format!("-- {label}\n{sql};"))?;
+                // Bind mode reports the host's side of the contract above the
+                // statement: the placeholders are already in the SQL, and a
+                // reader needs to know which value each one takes. The line is a
+                // comment, so the output is still one runnable statement.
+                let mut block = format!("-- {label}\n");
+                if !params.is_empty() {
+                    let list = params
+                        .iter()
+                        .map(|p| format!("{} {} : {}", p.placeholder, p.name, p.ty))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    block.push_str(&format!("-- params: {list}\n"));
+                }
+                block.push_str(&format!("{sql};"));
+                out(&block)?;
                 printed = true;
             }
             Err(e) => {
                 failed = true;
                 if seen.insert(e.clone()) {
                     eprint!("{e}");
-                }
-            }
-        }
-    }
-    // `--only name` on a definition that is *not* a query: the manual says
-    // "another definition of any type", so a scalar is a legitimate request and
-    // the answer is its type. `x : int = 42` has no SQL to print, and refusing
-    // the request contradicted the one place the behaviour is documented.
-    if let (Some(o), false, false) = (&opts.only, printed, failed) {
-        if let Some((i, d)) = ws.modules[ws.root]
-            .module
-            .defs
-            .iter()
-            .enumerate()
-            .find(|(_, d)| &d.name == o)
-        {
-            if let Some(t) = tc.type_of(ws.root, i) {
-                // A definition with arguments is not printable this way; the
-                // query path below says so with the arity in the message.
-                if !t.contains("->") {
-                    let label = opts.label.clone().unwrap_or_else(|| d.name.clone());
-                    out(&format!("{label} : {t}"))?;
-                    printed = true;
                 }
             }
         }
@@ -977,6 +777,8 @@ fn report_sql(
             } else {
                 eprint!("`{name}` is not a query");
             }
+        } else if ws.modules[ws.root].module.defs.iter().any(|d| &d.name == o) {
+            eprint!("`{o}` is not a query; only query definitions compile");
         } else {
             eprint!("no query definition named `{o}`");
         }

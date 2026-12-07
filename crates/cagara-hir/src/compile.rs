@@ -14,10 +14,26 @@ use std::path::Path;
 /// The workspace remains the owner of Salsa storage, overlays, and cache
 /// identity. This view only bundles the cached source graph and its type-check
 /// result for normalization and erasure.
+/// The run-level inputs that are not source: the values a literal-mode compile
+/// substitutes for `param` uses, and whether uses become bind placeholders.
+///
+/// One value for the whole run, borrowed by every compilation in it. It sits
+/// behind a reference in [`CompilerInput`] so that input stays as small as the
+/// workspace pair it replaced: the normalizer copies it into a frame per
+/// definition, and the size of that copy is a cost on every nesting level.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RunParams<'a> {
+    pub values: &'a [(&'a str, &'a str)],
+    pub bind: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct CompilerInput<'a> {
     workspace: &'a Workspace,
     type_check: &'a TypeCheck,
+    /// `None` when the run supplied no parameters: the common case, and the one
+    /// whose copy is one word.
+    params: Option<&'a RunParams<'a>>,
 }
 
 impl<'a> CompilerInput<'a> {
@@ -25,7 +41,30 @@ impl<'a> CompilerInput<'a> {
         Self {
             workspace,
             type_check,
+            params: None,
         }
+    }
+
+    /// Compile with the run's parameter values (or placeholders).
+    pub fn with_params(mut self, params: &'a RunParams<'a>) -> Self {
+        self.params = Some(params);
+        self
+    }
+
+    /// The value supplied for `name`, when one was.
+    pub(crate) fn value(&self, name: &str) -> Option<&'a str> {
+        self.params.and_then(|params| {
+            params
+                .values
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, value)| *value)
+        })
+    }
+
+    /// Whether this compile emits bind placeholders.
+    pub(crate) fn bind(&self) -> bool {
+        self.params.is_some_and(|params| params.bind)
     }
 
     pub fn type_check(&self) -> &'a TypeCheck {
@@ -185,6 +224,18 @@ pub fn compile_checked(ws: &Workspace, tc: &TypeCheck) -> Compilation {
     compile_input(CompilerInput::new(ws, tc))
 }
 
+/// Compile with the parameters a run supplies: the values a literal-mode
+/// compile substitutes, and whether uses become bind placeholders.
+pub fn compile_checked_with(
+    ws: &Workspace,
+    tc: &TypeCheck,
+    values: &[(&str, &str)],
+    bind: bool,
+) -> Compilation {
+    let params = RunParams { values, bind };
+    compile_input(CompilerInput::new(ws, tc).with_params(&params))
+}
+
 /// Compile an immutable view over cached workspace data.
 pub fn compile_input(input: CompilerInput<'_>) -> Compilation {
     compile_reusing(input, HashMap::new())
@@ -311,7 +362,20 @@ fn compile_definition(
 ///
 /// The checker supplies the facts consumed by the production normalizer.
 pub fn root_queries_checked(ws: &Workspace, tc: &TypeCheck) -> Vec<(String, Result<Rel, Diag>)> {
-    compile_input(CompilerInput::new(ws, tc))
+    root_queries_checked_with(ws, tc, &[], false)
+}
+
+/// [`root_queries_checked`] with the run's parameters.
+///
+/// A caller that only wants the relations — the language server, `cagara check`
+/// — passes `bind = true`: the relation is the same, and no values are needed.
+pub fn root_queries_checked_with(
+    ws: &Workspace,
+    tc: &TypeCheck,
+    values: &[(&str, &str)],
+    bind: bool,
+) -> Vec<(String, Result<Rel, Diag>)> {
+    compile_checked_with(ws, tc, values, bind)
         .queries
         .into_iter()
         .map(|query| (query.name, query.result))

@@ -88,7 +88,9 @@ impl CheckedExpr {
     /// the normalizer uses this count to charge that expansion to its budget.
     pub(crate) fn node_count(&self) -> usize {
         1 + match &self.node {
-            CheckedExprNode::Column { .. } | CheckedExprNode::Lit(_) => 0,
+            CheckedExprNode::Column { .. }
+            | CheckedExprNode::Lit(_)
+            | CheckedExprNode::Param { .. } => 0,
             CheckedExprNode::Template { args, .. } => {
                 args.iter().map(CheckedExpr::node_count).sum()
             }
@@ -152,6 +154,33 @@ impl CheckedExpr {
             phase: Phase::Const,
             ty,
             node: CheckedExprNode::Lit(lit),
+            origin,
+        }
+    }
+
+    /// A literal with a type that is not the literal's own.
+    ///
+    /// `(param "d" : date)` with `--param d=2024-01-01` builds the string
+    /// literal `"2024-01-01"`; the checker widens the same spelling in a
+    /// definition, and this is the one place a literal is paired with the type
+    /// the call site gave it. SQL renders the string it is, exactly as it does
+    /// for a date-typed definition.
+    pub(crate) fn lit_as(lit: Lit, ty: ScalarType, origin: Origin) -> Self {
+        CheckedExpr {
+            phase: Phase::Const,
+            ty,
+            node: CheckedExprNode::Lit(lit),
+            origin,
+        }
+    }
+
+    /// A bind parameter. `Const` phase: the host supplies one value for the
+    /// whole statement, so it is as constant as a literal.
+    pub(crate) fn param(name: String, index: u32, ty: ScalarType, origin: Origin) -> Self {
+        CheckedExpr {
+            phase: Phase::Const,
+            ty,
+            node: CheckedExprNode::Param { name, index },
             origin,
         }
     }
@@ -411,6 +440,14 @@ pub(crate) enum CheckedExprNode {
         name: String,
     },
     Lit(Lit),
+    /// `(param "name" : t)` in `--bind` mode: a value the host supplies. The
+    /// index is the order normalization first saw the name in, which is what
+    /// the backend numbers placeholders by. Literal mode never builds this node
+    /// — it resolves the use to its value's literal.
+    Param {
+        name: String,
+        index: u32,
+    },
     Template {
         sql: String,
         args: Vec<CheckedExpr>,
@@ -459,7 +496,7 @@ impl CheckedExprNode {
     fn collect_columns(&self, out: &mut Vec<(Side, String)>) {
         match self {
             CheckedExprNode::Column { side, name } => out.push((*side, name.clone())),
-            CheckedExprNode::Lit(_) => {}
+            CheckedExprNode::Lit(_) | CheckedExprNode::Param { .. } => {}
             CheckedExprNode::Template { args, .. } | CheckedExprNode::AggTemplate { args, .. } => {
                 for a in args {
                     a.node.collect_columns(out);
@@ -677,10 +714,11 @@ pub(crate) fn update_place() -> Place {
 /// meant something. Nothing constructs a `Call` node (elaboration inlines
 /// every call), so the node and the `Result` are both gone.
 pub(crate) fn erase_expr(e: CheckedExpr) -> Expr {
-    let (_phase, _ty, node, _origin) = e.into_parts();
+    let (_phase, ty, node, _origin) = e.into_parts();
     match node {
         CheckedExprNode::Column { side, name } => Expr::Col(side, name),
         CheckedExprNode::Lit(l) => Expr::Lit(l),
+        CheckedExprNode::Param { name, index } => Expr::Param { name, ty, index },
         CheckedExprNode::Template { sql, args } => Expr::Tpl(sql, erase_exprs(args)),
         CheckedExprNode::AggTemplate {
             sql,

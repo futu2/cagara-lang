@@ -2096,13 +2096,15 @@ and `LIMIT` boundaries.
 ## 17. Command line
 
 ```
-cagara <file.cagara> [--dialect NAME] [--only DEF] [--arg VALUE]… [--param NAME[=VALUE]]…
-                     [--pretty] [--optimize] [--types] [--list]
+cagara <file.cagara> [--dialect NAME] [--only DEF] [--arg VALUE]…
+                     [--param NAME=VALUE]… [--bind] [--pretty] [--optimize]
+                     [--types] [--list] [--no-config]
 cagara fmt [--check] <files...>
-cagara doc <files...|-> [--json]
+cagara doc <path...|-> [--json]
 cagara doc --prelude
-cagara doc <files...> --check
+cagara doc <path...> --check
 cagara check [--json] <path>...
+cagara build [--json] [--out DIR] [--param NAME=VALUE]… [--bind] <path>...
 cagara lsp
 cagara --version
 ```
@@ -2112,7 +2114,9 @@ cagara --version
 | `--dialect NAME` | target a SQL dialect (`postgres`, `mysql`, `sqlite`, `duckdb`, `tsql`, `bigquery`, `snowflake`, `trino`, `spark`, ...) |
 | `--only DEF` | compile the named definition instead of `main`; `alias.DEF` reads one through an import alias |
 | `--arg VALUE` | supply a definition's argument, repeatable and applied in order |
-| `--param NAME[=VALUE]` | supply a definition the file leaves to its caller, as a literal |
+| `--param NAME=VALUE` | supply the value for a `(param "NAME" : t)` use, as a literal |
+| `--bind` | emit the target's placeholders instead of the values, and report the parameter list |
+| `--no-config` | ignore `cagara.toml` for this run |
 | `--types` | print inferred types instead of SQL |
 | `--pretty` | pretty-print the generated SQL |
 | `--optimize` | run the SQL optimizer |
@@ -2126,8 +2130,44 @@ A file is compiled for its **entry point**, the definition named `main`:
 that is the one statement printed, so helpers do not bury the answer, and a
 module of table declarations does not dump its whole schema. `main` must be a
 query; a scalar definition named `main` is an error rather than a silent
-no-output success. `--only DEF` reads a different definition of any type, which
-is how a helper is inspected.
+no-output success. `--only DEF` reads a different definition, which must be a
+query: only queries compile. `--types` is the report for a definition's type.
+
+### Parameters
+
+`(param "name" : t)` is a value supplied when the file is compiled or run:
+
+```cagara
+orders : query { id = int, amount = float, created_at = date } = table "public" "orders"
+
+main =
+  orders
+  & where (.created_at >= (param "since" : date))
+  & where (.amount > (param "floor" : float))
+```
+
+A literal-mode compile substitutes the values the flags give, so the SQL is
+finished and needs no host support:
+
+```sh
+cagara q.cagara --param since=2024-01-01 --param floor=10.5
+```
+
+`--bind` leaves them to the host, emitting the target's placeholders and
+reporting the list above the statement:
+
+```sh
+cagara q.cagara --bind --dialect postgres
+-- params: $1 since : date, $2 floor : float
+```
+
+A parameter's type is the ascription at the use, so `--param` carries only a
+value and a value that does not fit is a compile error. One name takes one type.
+A literal can spell `int`, `float`, `bool`, `string`, `date` and `timestamp`;
+`list`, `json`, `maybe` and `decimal` need `--bind`. A target whose only
+placeholder spelling is positional `?` refuses `--bind`, and a parameter cannot
+be the `limit`/`offset` count under `--bind` because SQL needs a literal
+there.
 
 A file with no `main` is a library: it prints nothing and exits 0, because
 compiling it succeeded. It is still checked as a whole — a broken helper in a

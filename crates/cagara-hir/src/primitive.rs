@@ -9,6 +9,9 @@ use crate::ir::{JoinKind, SetKind};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prim {
     Table,
+    /// `(param "name" : t)`: a value the run supplies. Its type is the
+    /// ascription at the use; the primitive only carries the name.
+    Param,
     /// `values rows`: a table made of literal rows. Its argument is a list of
     /// records, and the output row comes from the annotation or from the
     /// records' own fields.
@@ -109,6 +112,7 @@ pub enum Prim {
 /// definition's own body — the same fact a tagless primitive records.
 pub const PRIMS: &[(&str, Prim)] = &[
     ("__table", Prim::Table),
+    ("__param", Prim::Param),
     ("__values", Prim::Values),
     ("__where", Prim::Where),
     ("__lift", Prim::Lift),
@@ -357,9 +361,9 @@ impl Prim {
             Suffix => Contract::Suffix,
             Join => Contract::Join,
             Set => Contract::Set,
-            Table | Values | Unnest | Lift | In | Filtered | DistinctAgg | Over | MarkExists
-            | Group | Grouping | SortKey | NullsFirst | ArrayAggBy | Rename | ListOp | Order
-            | Limit | Offset | Distinct => return None,
+            Table | Param | Values | Unnest | Lift | In | Filtered | DistinctAgg | Over
+            | MarkExists | Group | Grouping | SortKey | NullsFirst | ArrayAggBy | Rename
+            | ListOp | Order | Limit | Offset | Distinct => return None,
         })
     }
 
@@ -392,15 +396,17 @@ impl Prim {
             Limit => RowStage::Limit,
             Offset => RowStage::Offset,
             Distinct => RowStage::Distinct,
-            Table | Values | In | Lift | Join | Set | MarkExists | Group | Grouping | SortKey
-            | NullsFirst | ArrayAggBy | Filtered | DistinctAgg | Over | ListOp => return None,
+            Table | Param | Values | In | Lift | Join | Set | MarkExists | Group | Grouping
+            | SortKey | NullsFirst | ArrayAggBy | Filtered | DistinctAgg | Over | ListOp => {
+                return None
+            }
         })
     }
 
     pub fn arity(self) -> usize {
         use Prim::*;
         match self {
-            Group | NullsFirst | Values => 1,
+            Group | NullsFirst | Values | Param => 1,
             Where | Unnest | Select | Update | Omit | AggStage | Order | Limit | Offset | Table
             | Prefix | Suffix | Lift | Grouping | SortKey => 2,
             Distinct => 1,

@@ -37,7 +37,7 @@ Counted from the source; the guardrails below keep the important ones visible.
 
 | Surface | Count | Where it lives |
 |---|---|---|
-| kernel primitives | **29** | `crates/cagara-hir/src/primitive.rs` (`PRIMS`) |
+| kernel primitives | **30** | `crates/cagara-hir/src/primitive.rs` (`PRIMS`) |
 | contract primitives (typed by the checker) | **9** | `Prim::contract` |
 | row stages (recorded for diagnostics/lowering) | **13** | `Prim::stage` |
 | infix operators | **20** | `crates/cagara-syntax/src/ops.rs` (`FIXITY`) |

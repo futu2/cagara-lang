@@ -959,6 +959,12 @@ pub fn lower_expr(e: &ir::Expr, r: &Resolver) -> Result<Expr, String> {
     match e {
         ir::Expr::Col(side, n) => r(*side, n),
         ir::Expr::Lit(l) => Ok(lit(l)),
+        // A parameter is emitted as a marker and turned into the target's
+        // placeholder text after the statement is generated (`dialect::finalize`):
+        // the spelling is a dialect rule, and the lowerer never chooses one.
+        // The index makes the marker unique, so the final pass never has to
+        // guess which parameter an occurrence is.
+        ir::Expr::Param { index, .. } => Ok(Expr::Parameter(format!("CAGARA_PARAM_{index}"))),
         ir::Expr::In(value, list, negated) => {
             // SQL has no empty `IN ()`: PostgreSQL, MySQL and the standard
             // reject it. An empty compile-time list is a constant truth value,

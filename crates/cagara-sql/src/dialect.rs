@@ -768,7 +768,7 @@ fn split_top_level_arguments(inner: &str) -> Vec<String> {
 }
 
 pub(crate) fn finalize(sql: String, to: Dialect) -> String {
-    match to {
+    let sql = match to {
         Dialect::BigQuery => bigquery_arrays(&backslash_escaped_literals(
             &explicit_set_operation_distinct(&sql),
         )),
@@ -812,7 +812,105 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
         Dialect::Ansi => ansi_list_unnest(&sql),
         Dialect::Materialize | Dialect::RisingWave => array_subqueries(&ansi_list_unnest(&sql)),
         _ => sql,
+    };
+    param_markers(&sql, to)
+}
+
+/// The placeholder text for parameter `index` on `to`, or `None` when the target
+/// has only positional `?` placeholders.
+///
+/// Numbered (or named) forms only: `--bind` reports an ordered parameter list,
+/// and a bare `?` cannot state which parameter it is. The supported targets are
+/// the ones whose client protocol numbers or names a parameter.
+pub(crate) fn placeholder(to: Dialect, index: u32) -> Option<String> {
+    Some(match to {
+        Dialect::Postgres | Dialect::Redshift | Dialect::DuckDb => format!("${index}"),
+        // SQLite's numbered form is `?NNN`, T-SQL's `sp_executesql` names are
+        // `@pNNN`, Oracle's bind variables are `:NNN`, and BigQuery's named
+        // parameters are `@name`.
+        Dialect::Sqlite => format!("?{index}"),
+        Dialect::Oracle => format!(":{index}"),
+        Dialect::Tsql | Dialect::BigQuery => format!("@p{index}"),
+        _ => return None,
+    })
+}
+
+/// Why `to` cannot carry bind parameters, for the refusal message.
+pub(crate) fn bind_refusal(to: Dialect) -> String {
+    format!(
+        "{} has only positional `?` placeholders, so `--bind` cannot number its parameters. \
+         Compile with `--param NAME=VALUE` to inline the values, or pick a target with numbered \
+         placeholders (postgres, redshift, duckdb, sqlite, oracle, tsql, bigquery)",
+        name(to)
+    )
+}
+
+/// Replace the lowerer's parameter markers with the target's placeholders.
+///
+/// The lowerer writes `CAGARA_PARAM_<n>` where a parameter belongs, because a
+/// `Parameter` node carries whatever text it is given and the number is not a
+/// spelling the generator knows. The scan is quote-aware, so a string literal
+/// that happens to spell a marker is left alone; the lowerer is the only
+/// producer, so a marker that cannot be read back is left as written rather
+/// than guessed at.
+fn param_markers(sql: &str, to: Dialect) -> String {
+    const PREFIX: &str = "CAGARA_PARAM_";
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if starts_with(&chars, i, PREFIX) {
+            let mut j = i + PREFIX.chars().count();
+            let start = j;
+            while chars.get(j).is_some_and(|c| c.is_ascii_digit()) {
+                j += 1;
+            }
+            let digits: String = chars[start..j].iter().collect();
+            match digits.parse::<u32>().ok().and_then(|n| placeholder(to, n)) {
+                Some(text) => out.push_str(&text),
+                None => out.extend(chars[i..j].iter()),
+            }
+            i = j;
+            continue;
+        }
+        out.push(c);
+        i += 1;
     }
+    out
+}
+
+fn starts_with(chars: &[char], at: usize, prefix: &str) -> bool {
+    prefix
+        .chars()
+        .enumerate()
+        .all(|(k, p)| chars.get(at + k) == Some(&p))
 }
 
 /// Rewrite BigQuery's list markers: `CAGARA_BQ_ARRAY(…)` to `[…]` literals,

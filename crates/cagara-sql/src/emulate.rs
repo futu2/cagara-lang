@@ -278,7 +278,7 @@ fn select_groups(e: &Expr, included: &[&Expr]) -> Expr {
             }
         }
         Expr::Group(key) => Expr::Group(Box::new(select_groups(key, included))),
-        Expr::Col(..) | Expr::Lit(_) => e.clone(),
+        Expr::Col(..) | Expr::Lit(_) | Expr::Param { .. } => e.clone(),
         Expr::Tpl(sql, args) => Expr::Tpl(
             sql.clone(),
             args.iter().map(|a| select_groups(a, included)).collect(),
@@ -356,7 +356,7 @@ fn swap_sides(e: &Expr) -> Expr {
         Expr::Col(Side::Left, n) => Expr::Col(Side::Right, n.clone()),
         Expr::Col(Side::Right, n) => Expr::Col(Side::Left, n.clone()),
         Expr::Col(Side::Single, n) => Expr::Col(Side::Single, n.clone()),
-        Expr::Lit(_) => e.clone(),
+        Expr::Lit(_) | Expr::Param { .. } => e.clone(),
         Expr::Tpl(sql, args) => Expr::Tpl(sql.clone(), args.iter().map(swap_sides).collect()),
         Expr::In(value, list, negated) => Expr::In(
             Box::new(swap_sides(value)),

@@ -17,6 +17,23 @@
   `=1.0.154` beside the workspace's pin, so the two could not be updated
   independently and `cargo update` failed once the workspace moved to 1.0.157;
   it now takes the workspace dependency like every other crate.
+- **Parameters are typed at the use: `(param "name" : t)`, with `--bind` for the
+  host.** The old `--param` — a definition appended to the file and rewritten
+  textually — and `cagara.toml [params]` are gone. A parameter is now declared
+  where it is used and typed by its ascription; the value is supplied per run. A
+  literal-mode compile substitutes it, and the value must fit one of `int`,
+  `float`, `bool`, `string`, `date` or `timestamp`. `--bind` instead emits the
+  target's placeholder (`$1`, `?1`, `:1`, `@p1`) and reports the ordered
+  `(name, type, placeholder)` list above the statement and in `build --json`.
+  One name takes one type, an untyped `param` is refused rather than guessed, a
+  target with only positional `?` placeholders refuses `--bind`, and `--bind`
+  refuses `--optimize`. `list`, `json`, `maybe` and `decimal` parameters are
+  available under `--bind` only. The kernel gains one primitive, `__param`; the
+  prelude's `param` is its one-line definition.
+- **Compilation only compiles queries.** `--only` on a definition that is not a
+  query is an error now, instead of printing the definition's type; `--types`
+  remains the explicit type report. A manifest that still has `[params]` is
+  refused as an unknown field, so a project cannot silently keep the old meaning.
 - **`cagara build` compiles a tree, not one `main`.** `cagara build <path>...`
   builds every root query in every source under the paths, in walk order, and
   prints one `-- path: name` block per query. `--json` is one document for the

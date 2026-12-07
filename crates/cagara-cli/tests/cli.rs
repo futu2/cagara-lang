@@ -31,16 +31,26 @@ fn types_reports_what_the_erasure_pass_refuses() {
     assert!(stdout(&out).contains("main : "), "{}", stdout(&out));
 }
 
-/// `--only` on a scalar definition answers with its type.
+/// `--only` on a scalar definition is an error: only query definitions compile.
 ///
-/// The manual says `--only name` compiles "another definition of any type", and a
-/// scalar has no SQL to print — so the answer is the type, which is what the
-/// definition is.
+/// It used to answer with the scalar's type, which made the command's output
+/// depend on what kind of definition was named. `--types` is the report for
+/// types; `cagara` compiles queries.
 #[test]
-fn only_accepts_a_definition_that_is_not_a_query() {
+fn only_refuses_a_definition_that_is_not_a_query() {
     let dir = TempDir::new("only-scalar");
     let f = dir.write("q.cagara", "x : int = 42\n");
     let out = cagara([f.as_os_str(), OsStr::new("--only"), OsStr::new("x")]);
+    assert!(!out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("is not a query"), "{}", stderr(&out));
+    // `--types` is the explicit report, and still answers.
+    let out = cagara([
+        f.as_os_str(),
+        OsStr::new("--types"),
+        OsStr::new("--only"),
+        OsStr::new("x"),
+    ]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(stdout(&out).trim(), "x : int");
 }
@@ -196,8 +206,8 @@ fn offset_without_limit_is_spelled_per_dialect() {
 // ── output modes ──────────────────────────────────────────────────────────
 
 /// A scalar `main` used to compile cleanly and print nothing. It is now an
-/// error: a file's entry point is a query. `--only` can still inspect a scalar
-/// helper, and a library is still allowed to have no `main` at all.
+/// error: a file's entry point is a query. A library is still allowed to have no
+/// `main` at all.
 #[test]
 fn main_must_be_a_query() {
     let dir = TempDir::new("main-scalar");
@@ -1157,109 +1167,30 @@ fn check_reports_a_whole_tree() {
     assert!(stdout(&out).is_empty() && stderr(&out).is_empty());
 }
 
-/// A `--param` overrides a value the *file* declares, keeping the file's type.
+/// `--param NAME=VALUE` supplies a value for a `(param "NAME" : t)` use.
 ///
-/// The natural way to write a parameter is in the file with a default, so that
-/// running the file works and a flag changes it. That used to be impossible: the
-/// flag's definition was prepended to the file, so a name the file already declared
-/// was defined twice — an overloading error — and a file could either declare its
-/// parameters or be overridden, never both.
-///
-/// The value replaces the definition's *body* and nothing else, so the signature and
-/// the doc comment above it stay exactly as written, and a wrong type is still the
-/// file's own error.
+/// The type is the source's ascription, so the flag carries only the value; a
+/// value that does not fit is reported against the flag, at the use it supplies.
 #[test]
-fn param_overrides_a_value_the_file_declares() {
-    let dir = TempDir::new("param-override");
-    let path = dir.write(
-        "q.cagara",
-        "--- How many rows to keep.\n\
-         rows_n : int = 5\n\
-         t : query { id = int } = table \"s\" \"t\"\n\
-         q = t & limit rows_n\n",
-    );
-    // The default, with no flag.
-    let out = run_with(&path, &["--only", "q"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stdout(&out).contains("LIMIT 5"), "{}", stdout(&out));
-    // Overridden.
-    let out = run_with(&path, &["--only", "q", "--param", "rows_n=2"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stdout(&out).contains("LIMIT 2"), "{}", stdout(&out));
-    // The type is still the file's: a string where it declared `int` is an error at
-    // the flag, and it says which signature refused it.
-    let out = run_with(&path, &["--only", "q", "--param", "rows_n=\"x\""]);
-    assert_eq!(out.status.code(), Some(1));
-    let err = stderr(&out);
-    assert!(err.contains("does not match its signature"), "{err}");
-    assert!(err.contains("expected int, found string"), "{err}");
-    // Two overrides land in their own definitions: a value of a different length
-    // moves the offsets after it, so applying them front to back wrote the first
-    // value into the second's span.
-    let two = dir.write(
-        "two.cagara",
-        "rows_n : int = 5\n\
-         skip_n : int = 0\n\
-         t : query { id = int } = table \"s\" \"t\"\n\
-         q = t & limit rows_n & offset skip_n\n",
-    );
-    // `rows_n` gets a *longer* value than the `5` it replaces, which is what makes
-    // the ordering observable: applied front to back, the two bytes it grows by push
-    // `skip_n`'s body out from under its span.
-    let out = run_with(
-        &two,
-        &[
-            "--only",
-            "q",
-            "--param",
-            "rows_n=300",
-            "--param",
-            "skip_n=1",
-        ],
-    );
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    // `limit 300 & offset 1` keeps rows 2..=300, which is `LIMIT 299 OFFSET 1`.
-    assert!(
-        stdout(&out).contains("LIMIT 299 OFFSET 1"),
-        "{}",
-        stdout(&out)
-    );
-    // A name the file does *not* declare is still supplied whole, type and all.
-    let open = dir.write(
-        "open.cagara",
-        "t : query { id = int } = table \"s\" \"t\"\nq = t & limit n\n",
-    );
-    let out = run_with(&open, &["--only", "q", "--param", "n=7"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stdout(&out).contains("LIMIT 7"), "{}", stdout(&out));
-}
-
-/// `--param name=value` supplies a definition the file leaves to its caller.
-///
-/// A parameter is an ordinary definition written at the end of the file, so the
-/// value is part of the compilation: it is checked against every use, and a
-/// wrong type is a type error at the *flag* rather than an SQL surprise. The
-/// literal is written the way `--arg` writes one — a number, `true`/`false`, or
-/// a quoted string, which widens to `date` where the signature says so.
-#[test]
-fn param_supplies_a_definition_the_file_leaves_open() {
-    let dir = TempDir::new("param");
+fn param_supplies_the_value_a_typed_use_expects() {
+    let dir = TempDir::new("param-values");
     let path = dir.write(
         "q.cagara",
         "orders : query { id = int, amount = float, created_at = date } = table \"s\" \"o\"\n\
-         main = orders & where (.created_at >= since) & where (.amount > floor_amount)\n",
+         main =\n\
+         \x20 orders\n\
+         \x20 & where (.created_at >= (param \"since\" : date))\n\
+         \x20 & where (.amount > (param \"floor_amount\" : float))\n",
     );
 
-    // Without the flags the names do not exist: running the file alone says so.
+    // Without the flags the uses have no values: the run says which one.
     let out = run(&path);
     assert_eq!(out.status.code(), Some(1));
-    assert!(
-        stderr(&out).contains("unknown name `since`"),
-        "{}",
-        stderr(&out)
-    );
+    let err = stderr(&out);
+    assert!(err.contains("parameter `since` has no value"), "{err}");
+    assert!(err.contains("--param since=VALUE"), "{err}");
 
-    // A string literal widens to `date`; a number is a number.
+    // The value is written as the literal the declared type needs.
     let out = run_with(
         &path,
         &[
@@ -1274,34 +1205,16 @@ fn param_supplies_a_definition_the_file_leaves_open() {
     assert!(text.contains("(created_at >= '2024-01-01')"), "{text}");
     assert!(text.contains("(amount > 10.5)"), "{text}");
 
-    // A signature can be given when the literal alone is too vague.
+    // A value that does not fit is reported against the flag, not as an SQL
+    // surprise.
     let out = run_with(
         &path,
-        &[
-            "--param",
-            "since:date=2024-01-01",
-            "--param",
-            "floor_amount:float=10",
-        ],
-    );
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stdout(&out).contains("(amount > 10)"), "{}", stdout(&out));
-
-    // A value that does not fit is reported against the flag, not against a
-    // line of a file the user did not write.
-    let out = run_with(
-        &path,
-        &[
-            "--param",
-            "since:int=2024-01-01",
-            "--param",
-            "floor_amount=1",
-        ],
+        &["--param", "since=2024-01-01", "--param", "floor_amount=ten"],
     );
     assert_eq!(out.status.code(), Some(1));
     let err = stderr(&out);
-    assert!(err.contains("`--param since:int=2024-01-01`"), "{err}");
-    assert!(err.contains("expected int, found string"), "{err}");
+    assert!(err.contains("`--param floor_amount=ten`"), "{err}");
+    assert!(err.contains("not a `float`"), "{err}");
 
     // A malformed flag is a usage error, exit 2.
     let out = run_with(&path, &["--param", "since"]);
@@ -1315,19 +1228,54 @@ fn param_supplies_a_definition_the_file_leaves_open() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 }
 
-/// Two values for one `--param` name are a usage error, not a corrupted query.
+/// A `param` whose type the context cannot supply needs the ascription.
 ///
-/// The override edits were collected per flag and applied from the end without
-/// coalescing equal spans, so a repeated name either panicked (`range end index
-/// 13 out of range for slice of length 11`) or, worse, wrote the second value into
-/// the first one's span: `--param n=12345 --param n=2` emitted `LIMIT 245`. One
-/// value per name is the only answer that cannot be a wrong query.
+/// The primitive is `string -> ?a`; the checker leaves `?a` open when nothing
+/// constrains it, so the compiler refuses the use rather than guessing a type for
+/// a value the host or the flag will supply.
+#[test]
+fn a_param_needs_a_type_the_compiler_can_see() {
+    let dir = TempDir::new("param-untyped");
+    let path = dir.write("q.cagara", "p = param \"x\"\nmain = values [{ a = p }]\n");
+    let out = run_with(&path, &["--param", "x=5"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("needs a type the compiler can see"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("(param \"x\" : t)"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// One name takes one type: the host supplies one value, so two uses that
+/// disagree would be a query no value could satisfy.
+#[test]
+fn one_param_name_takes_one_type() {
+    let dir = TempDir::new("param-types");
+    let path = dir.write(
+        "q.cagara",
+        "t : query { a = int } = table \"p\" \"t\"\n\
+         main = t & select { i = (param \"x\" : int), s = (param \"x\" : string) }\n",
+    );
+    let out = run_with(&path, &["--param", "x=5"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("parameter `x` is used as `int`"), "{err}");
+    assert!(err.contains("and as `string`"), "{err}");
+}
+
+/// Two values for one `--param` name are a usage error.
 #[test]
 fn a_repeated_param_is_a_usage_error() {
     let dir = TempDir::new("param-repeat");
     let path = dir.write(
         "q.cagara",
-        "n : int = 100\nt : query { a = int } = table \"s\" \"t\"\nmain = t & limit n\n",
+        "t : query { a = int } = table \"s\" \"t\"\n\
+         main = t & where (.a > (param \"n\" : int))\n",
     );
     let out = run_with(&path, &["--param", "n=1", "--param", "n=2"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
@@ -1336,34 +1284,97 @@ fn a_repeated_param_is_a_usage_error() {
         "{}",
         stderr(&out)
     );
-    // The same value twice is still a repeat, and no SQL is printed.
-    let out = run_with(&path, &["--param", "n=1", "--param", "n=1"]);
-    assert_eq!(out.status.code(), Some(2));
     assert!(stdout(&out).is_empty(), "{}", stdout(&out));
 }
 
-/// A BOM is transport metadata for `--param` too.
-///
-/// `open_with_wrapper` parsed the raw bytes while the workspace strips the BOM,
-/// so a declared parameter was not found and the flag appended a second
-/// definition — "`n` is defined more than once" for a file that declares it once.
+/// `--bind` emits the target's placeholder instead of the value, and reports the
+/// host's side above the statement.
 #[test]
-fn param_overrides_a_definition_in_a_bom_file() {
-    let dir = TempDir::new("param-bom");
+fn bind_emits_placeholders_and_lists_the_parameters() {
+    let dir = TempDir::new("bind");
     let path = dir.write(
         "q.cagara",
-        "\u{feff}n : int = 100\nt : query { a = int } = table \"s\" \"t\"\nmain = t & limit n\n",
+        "t : query { a = int, b = int } = table \"p\" \"t\"\n\
+         main =\n\
+         \x20 t\n\
+         \x20 & where (.a > (param \"min\" : int))\n\
+         \x20 & where (.b < (param \"max\" : int))\n\
+         \x20 & where (.a != (param \"min\" : int))\n",
     );
-    let out = run_with(&path, &["--param", "n=2"]);
+    let out = run_with(&path, &["--bind", "--dialect", "postgres"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stdout(&out).contains("LIMIT 2"), "{}", stdout(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("-- params: $1 min : int, $2 max : int"),
+        "{text}"
+    );
+    assert!(text.contains("(a > ($1))"), "{text}");
+    assert!(text.contains("(b < ($2))"), "{text}");
+    // One name used twice is one parameter.
+    assert!(text.matches("min").count() >= 1, "{text}");
+    assert!(!text.contains("$3"), "one name, one placeholder: {text}");
+
+    // A target with only positional `?` placeholders refuses rather than
+    // renumbering silently.
+    let out = run_with(&path, &["--bind", "--dialect", "mysql"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("only positional `?` placeholders"),
+        "{}",
+        stderr(&out)
+    );
+
+    // The optimizer may remove or move a placeholder, so the pair is refused.
+    let out = run_with(&path, &["--bind", "--optimize", "--dialect", "postgres"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("cannot be combined with `--optimize`"),
+        "{}",
+        stderr(&out)
+    );
 }
 
-/// `--param` supplies definitions; it is not a request to call `main`.
-///
-/// The wrapper was used for any `--param`, so a library with an unused parameter
-/// failed with "unknown name `main`" and a scalar `main` passed because the
-/// wrapper hid the entry-point check.
+/// `--bind` carries types literal mode cannot spell: a list is not a value a
+/// flag can write, but a host can bind one.
+#[test]
+fn bind_carries_a_value_a_literal_cannot_spell() {
+    let dir = TempDir::new("bind-list");
+    let path = dir.write(
+        "q.cagara",
+        "t : query { a = int } = table \"p\" \"t\"\n\
+         main = t & select { a = .a, xs = (param \"xs\" : list int) }\n",
+    );
+    let out = run_with(&path, &["--param", "xs=1"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("cannot take a command-line value"),
+        "{}",
+        stderr(&out)
+    );
+    let out = run_with(&path, &["--bind", "--dialect", "postgres"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("$1 AS xs"), "{}", stdout(&out));
+}
+
+/// `--types` reports types, so it needs no parameter values.
+#[test]
+fn types_needs_no_parameter_values() {
+    let dir = TempDir::new("types-param");
+    let path = dir.write(
+        "q.cagara",
+        "t : query { a = int } = table \"p\" \"t\"\n\
+         main = t & where (.a > (param \"min\" : int))\n",
+    );
+    let out = run_with(&path, &["--types"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("main : query { a = int }"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// `--param` is not a request to call `main`: a library stays a library.
 #[test]
 fn param_alone_does_not_turn_a_library_into_a_program() {
     let dir = TempDir::new("param-only");
@@ -1380,6 +1391,20 @@ fn param_alone_does_not_turn_a_library_into_a_program() {
         "{}",
         stderr(&out)
     );
+}
+
+/// A BOM is transport metadata, including for a file that declares parameters.
+#[test]
+fn a_bom_file_compiles_with_parameter_values() {
+    let dir = TempDir::new("param-bom");
+    let path = dir.write(
+        "q.cagara",
+        "\u{feff}t : query { a = int } = table \"s\" \"t\"\n\
+         main = t & limit (param \"n\" : int)\n",
+    );
+    let out = run_with(&path, &["--param", "n=2"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("LIMIT 2"), "{}", stdout(&out));
 }
 
 /// An unreadable directory fails the walk instead of passing an empty one.

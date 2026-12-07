@@ -316,6 +316,26 @@ integer division, null ordering, or T-SQL-specific boolean handling. Add a
 dialect rewrite and an expected-output or engine test when Cagara needs a
 different intrinsic spelling or semantic adjustment.
 
+## Bind placeholders
+
+`--bind` emits a `(param "name" : t)` use as the target's placeholder rather than
+its value. The spelling is the target's:
+
+| target | placeholder |
+|---|---|
+| PostgreSQL, Redshift, DuckDB | `$1` |
+| SQLite | `?1` |
+| Oracle | `:1` |
+| T-SQL, BigQuery | `@p1` |
+| every other target | refused |
+
+The placeholder carries its number (or name), which is what lets the parameter
+list be ordered by name independently of where the text puts each occurrence. A
+target whose only spelling is a bare positional `?` — MySQL, Snowflake,
+Trino/Presto/Athena, Spark/Databricks/Hive, ClickHouse — refuses `--bind` with a
+message naming `--param` as the way to inline the value: renumbering a positional
+placeholder would be a guess about the client's API, not a fact about the SQL.
+
 ## Why the date and string intrinsics are spelled in Rust
 
 It is tempting to write the prelude's date and string operations as ANSI SQL

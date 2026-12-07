@@ -43,12 +43,18 @@ notes](#historical-notes); it is history, not a plan.
   position must be a constructor the language has, and a near miss is reported
   with a "did you mean". An explicit binder for type variables would let a
   one-letter typo be reported too, and is a language change rather than a check.
-- There are no bind parameters. `--param name=value` substitutes a value at
-  compile time — the file's definition is replaced and the value appears in the SQL
-  as a literal — so what a host receives is a finished statement, not one with
-  placeholders. The `$1`…`$n` in a `sql "…"` template are the template's own
-  arguments, substituted during lowering, not host parameters. Adding `?`/`:name`
-  would be a new output mode, and it would change what `--param` means.
+- Parameters are typed at the use: `(param "name" : t)` is a value the run
+  supplies. A literal-mode compile substitutes the value from `--param
+  name=value`, so the statement is finished; `--bind` emits the target's
+  placeholder instead and reports the parameter list (name, type, placeholder).
+  A placeholder carries its number or name — `$1`, `?1`, `:1`, `@p1` — so a
+  target whose only spelling is positional `?` refuses `--bind` rather than
+  renumbering silently, and `--bind` refuses `--optimize` because the optimizer
+  may remove or move a placeholder. A literal can spell `int`, `float`, `bool`,
+  `string`, `date` and `timestamp`; `list`, `json`, `maybe` and `decimal` are
+  available under `--bind` only. The `$1`…`$n` in a `sql "…"` template are still
+  the template's own arguments, substituted during lowering, not host
+  parameters.
 - SQL optimization remains opt-in (`--optimize`) and runs after Cagara lowering, on
   the statement. The SQLite/DuckDB differential (`engines_agree`) runs every shared
   case through both settings, so an optimization that changes an answer is a wrong
@@ -277,11 +283,11 @@ measurements are still the evidence behind the current rules; it is not a plan.
 The last revision of the deferred-work table ended with "the remaining deferred
 items are unchanged: catalog declarations, typed bind parameters, name-aligned set
 operations, `qualify`, grouping sets, lateral or correlated subqueries, and richer
-window frames." All but two of those are done, and the sections below record how;
-correlated subqueries were investigated and closed. The two that are genuinely
-absent are not on the plan: **bind parameters** (the emitted statement carries
-literals — see the boundary in [Current boundaries](#current-boundaries)) and a
-general **`LATERAL` subquery** (`unnest`
+window frames." All but one of those are done, and the sections below record how;
+correlated subqueries were investigated and closed. Typed bind parameters
+landed as `(param "name" : t)` with `--bind` (see the boundary in [Current
+boundaries](#current-boundaries)). The one still absent is a general
+**`LATERAL` subquery** (`unnest`
 lowers to a lateral join internally in `lower.rs`, but the language offers no way
 to write one, and `CAGARA.md` §9.1 lists `LATERAL` among the constructs that do not
 exist).
@@ -493,9 +499,10 @@ join's message. A general correlated subquery was not needed and would have been
 large change with no evidence behind it.
 
 **Catalog declarations, file parameters, window frames.** `catalog "schema" { … }`
-lowers to one ordinary table definition per entry. A file can declare a parameter
-with a default (`rows_n : int = 5`) and `--param rows_n=2` overrides the value while
-keeping the type. Window frames have all three units (`rows`, `range`, `groups`) and
+lowers to one ordinary table definition per entry. A file parameter used to be a
+definition with a default that `--param` overrode by rewriting its body; it is now
+the typed `(param "name" : t)` construct, which needs no definition and no textual
+replacement. Window frames have all three units (`rows`, `range`, `groups`) and
 the five bounds (`unboundedPreceding`, `unboundedFollowing`, `currentRow`,
 `preceding n`, `following n`), so "richer window frames" is no longer open.
 

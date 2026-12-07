@@ -211,3 +211,18 @@ unnest : expr col ?r (list ?a) -> query ?r -> query (merge ?r { value = ?a }) = 
 -- "join and take these columns" spelling was tried and removed: it was a second
 -- way to say what `select` already says, and it made every join a five-argument
 -- primitive.
+
+--- An external value: `(param "name" : t)`.
+---
+--- The type is written at the use: it is what the checker needs before any value
+--- is supplied, and the compiler refuses an open type rather than guessing one.
+---
+--- ```
+--- main = users & limit (param "rows_n" : int)
+--- ```
+---
+--- A literal-mode compile substitutes the value `--param rows_n=5` supplies and
+--- reports the use when the run supplied none. `--bind` emits the target's
+--- placeholder instead, so a host supplies the value at execution time; the
+--- statement then comes with the parameters it expects.
+param : string -> ?a = primitive "__param"

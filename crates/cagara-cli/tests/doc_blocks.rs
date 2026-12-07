@@ -68,7 +68,7 @@ fn compile_blocks(label: &str, blocks: &[String]) {
     for (i, block) in blocks.iter().enumerate() {
         let file = dir.path().join(format!("block-{i:02}.cagara"));
         std::fs::write(&file, block).expect("write block");
-        let out = run(&file);
+        let out = run_block(&file, block);
         assert!(
             out.status.success(),
             "{label} block {} does not compile:\n{}\n--- source ---\n{}",
@@ -84,6 +84,22 @@ fn run(file: &Path) -> Output {
         .arg(file)
         .output()
         .expect("run cagara")
+}
+
+/// Compile a documented block, in bind mode when it uses a parameter.
+///
+/// A `(param "name" : t)` example has no values until a run supplies them, so it
+/// is checked in the mode that leaves them to the host. That still compiles the
+/// whole program — the relation, the ascription, the SQL — and a dialect with
+/// numbered placeholders is named because bind mode refuses the positional-only
+/// ANSI spelling.
+fn run_block(file: &Path, block: &str) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cagara"));
+    command.arg(file);
+    if block.contains("(param ") {
+        command.args(["--bind", "--dialect", "postgres"]);
+    }
+    command.output().expect("run cagara")
 }
 
 /// Whitespace-insensitive SQL comparison: the README breaks the statement over

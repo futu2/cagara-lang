@@ -3,6 +3,7 @@
 //! aggregate or window node may only contain row-phase expressions, which is
 //! what enforces the one-level nesting rule for `agg` and `win`.
 
+use crate::core::ScalarType;
 use crate::rules;
 pub use cagara_syntax::ast::{Side, Span};
 
@@ -87,6 +88,17 @@ pub struct WinSpec {
 pub enum Expr {
     Col(Side, String),
     Lit(Lit),
+    /// A bind parameter: `(param "name" : t)` compiled with `--bind`.
+    ///
+    /// The index is assigned during normalization in first-use order and is
+    /// never rendered: the SQL backend turns it into the target's placeholder.
+    /// The name and type travel with it so a build can report what the host has
+    /// to supply.
+    Param {
+        name: String,
+        ty: ScalarType,
+        index: u32,
+    },
     /// Scalar SQL template with `$n` placeholders.
     Tpl(String, Vec<Expr>),
     /// Membership test against a compile-time list of expressions.
@@ -216,7 +228,7 @@ impl Expr {
     pub fn phase(&self) -> Result<Phase, String> {
         match self {
             Expr::Col(..) => Ok(Phase::Col),
-            Expr::Lit(_) => Ok(Phase::Const),
+            Expr::Lit(_) | Expr::Param { .. } => Ok(Phase::Const),
             Expr::Tpl(_, args) => args
                 .iter()
                 .try_fold(Phase::Const, |acc, a| rules::mix(acc, a.phase()?)),
@@ -245,7 +257,7 @@ impl Expr {
 
     pub fn children(&self) -> Vec<&Expr> {
         match self {
-            Expr::Col(..) | Expr::Lit(_) => vec![],
+            Expr::Col(..) | Expr::Lit(_) | Expr::Param { .. } => vec![],
             Expr::Tpl(_, a) => a.iter().collect(),
             Expr::Agg(_, a, filter, order) => a
                 .iter()
@@ -283,7 +295,7 @@ impl Expr {
 
     fn for_each_child(&self, mut f: impl FnMut(&Expr)) {
         match self {
-            Expr::Col(..) | Expr::Lit(_) => {}
+            Expr::Col(..) | Expr::Lit(_) | Expr::Param { .. } => {}
             Expr::Tpl(_, args) => args.iter().for_each(&mut f),
             Expr::Agg(_, args, filter, _order) => {
                 args.iter().for_each(&mut f);
@@ -306,7 +318,7 @@ impl Expr {
 
     fn try_for_each_child<E>(&self, mut f: impl FnMut(&Expr) -> Result<(), E>) -> Result<(), E> {
         match self {
-            Expr::Col(..) | Expr::Lit(_) => Ok(()),
+            Expr::Col(..) | Expr::Lit(_) | Expr::Param { .. } => Ok(()),
             Expr::Tpl(_, args) => args.iter().try_for_each(f),
             Expr::Agg(_, args, filter, _order) => {
                 args.iter().try_for_each(&mut f)?;
@@ -330,7 +342,7 @@ impl Expr {
 
     fn for_each_child_until(&self, mut predicate: impl FnMut(&Expr) -> bool) -> bool {
         match self {
-            Expr::Col(..) | Expr::Lit(_) => false,
+            Expr::Col(..) | Expr::Lit(_) | Expr::Param { .. } => false,
             Expr::Tpl(_, args) => args.iter().any(predicate),
             Expr::Agg(_, args, filter, _order) => {
                 args.iter().any(&mut predicate) || filter.as_ref().is_some_and(|p| predicate(p))

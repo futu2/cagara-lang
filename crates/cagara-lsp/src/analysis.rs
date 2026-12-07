@@ -123,7 +123,10 @@ fn lowering_diagnostics(ws: &Workspace, dialect: cagara_sql::Dialect) -> Vec<Rep
     let md = &ws.modules[ws.root];
     let p = Positions::new(&md.text);
     let mut out = Vec::new();
-    for (name, result) in cagara_hir::root_queries_checked(ws, &tc) {
+    // Bind mode: the editor has no values to supply, and `param` uses are
+    // typed by their ascription, so the relation lowers without one. Literal
+    // mode would report every parameter as missing a value.
+    for (name, result) in cagara_hir::root_queries_checked_with(ws, &tc, &[], true) {
         let Ok(rel) = result else {
             // The checker's own diagnostic is already reported above, in its own
             // words and at its own position.

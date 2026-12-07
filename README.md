@@ -58,7 +58,8 @@ example, `cagara examples/report.cagara --only adults`.
 - A formatter (`cagara fmt`) and a language server (`cagara lsp`) with diagnostics, hover, go-to-definition, references, highlights, symbols, completion, formatting, quick fixes for the two diagnostic kinds that are mechanical to fix (a bare sort key, a name a "did you mean" resolved) and inlay hints for the inferred type of a definition that does not write one.
 - Documentation carried by the source: `---` above a definition and `--!` above the file, printed by `cagara doc` as markdown or JSON — and shown on hover, so the words are written once. `cagara doc --prelude` prints the whole prelude reference, and `cagara doc --check` lists what is not documented yet.
 - A build mode for a tree of sources: `cagara build` compiles **every** root query under a path, where `cagara file.cagara` compiles one file's `main`. The default prints a `-- path: name` block per query, `--json` is one document for the whole run (diagnostics included) so a build system needs no second parser, and `--out DIR` writes one `<source stem>.<definition>.sql` per definition.
-- A project manifest: `cagara.toml` at or above the working directory supplies the default dialect, the project parameters (`check` and `doc` read them too) and `build`'s output directory. A flag wins over it and `--no-config` ignores it.
+- A project manifest: `cagara.toml` at or above the working directory supplies the default dialect and `build`'s output directory. A flag wins over it and `--no-config` ignores it.
+- Typed parameters: `(param "name" : t)` is a value the run supplies, as a literal (`--param name=value`) or as a host placeholder (`--bind`, with the parameter list reported for the host). The type is the source's ascription, so a value that does not fit is a compile error, not a surprise at the server.
 
 Cagara is intentionally a query language rather than a general-purpose
 language: its types are built in, and users cannot declare new types.
@@ -91,13 +92,13 @@ ones that are not.
 
 ```sh
 cagara file.cagara [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]...
-                    [--param NAME[=VALUE]|NAME:TYPE=VALUE]...
-                    [--pretty] [--optimize] [--types] [--list]
+                    [--param NAME=VALUE]... [--bind]
+                    [--pretty] [--optimize] [--types] [--list] [--no-config]
 cagara -              # read the source from stdin
 cagara fmt [--check] <files...>
 cagara doc <path...|-> [--json] | --prelude | --check
 cagara check [--json] <path>...
-cagara build [--json] [--out DIR] [--dialect NAME] <path>...
+cagara build [--json] [--out DIR] [--dialect NAME] [--param NAME=VALUE]... [--bind] <path>...
 cagara lsp
 cagara --version
 ```
@@ -115,22 +116,54 @@ check`, `cagara doc` and `cagara build`:
 [defaults]
 dialect = "postgres"
 
-[params]
-rows_n = 5
-
 [build]
 out = "build/sql"
 ```
 
-`dialect` is the target when `--dialect` is absent. `params` are definitions the
-sources leave to their caller, written exactly as `--param` writes them, so a
-file may declare `rows_n : int = 5` and the project supply the value while
-keeping the declared type. `build.out` is where `cagara build` writes when
-`--out` is absent, resolved against the manifest's own directory so a command
-run deeper in the tree still writes to the project. A flag wins over the file,
-`--no-config` ignores it for one run, and a manifest that cannot be read or does
-not parse fails the run rather than falling back to ANSI. `cagara fmt` and the
-language server do not read it.
+`dialect` is the target when `--dialect` is absent. `build.out` is where
+`cagara build` writes when `--out` is absent, resolved against the manifest's
+own directory so a command run deeper in the tree still writes to the project. A
+flag wins over the file, `--no-config` ignores it for one run, and a manifest
+that cannot be read or does not parse fails the run rather than falling back to
+ANSI. A parameter is not a project setting: it is declared and typed where it is
+used, and its value is supplied per run. `cagara fmt` and the language server do
+not read the manifest.
+
+### Parameters
+
+`(param "name" : t)` is a value the run supplies, typed at the use:
+
+```cagara-fragment
+main =
+  orders
+  & where (.created_at >= (param "since" : date))
+  & where (.amount > (param "floor" : float))
+```
+
+By default the value is compiled in as a literal:
+
+```sh
+cagara q.cagara --param since=2024-01-01 --param floor=10.5
+```
+
+`--bind` leaves the values to the host instead, emitting the target's
+placeholders and reporting the parameter list above the statement:
+
+```sh
+$ cagara q.cagara --bind --dialect postgres
+-- main
+-- params: $1 since : date, $2 floor : float
+SELECT ... WHERE (created_at >= ($1)) AND (amount > ($2));
+```
+
+A bind placeholder carries its number or name, so `--bind` is available where
+the target has one: PostgreSQL, Redshift and DuckDB (`$1`), SQLite (`?1`),
+Oracle (`:1`), T-SQL (`@p1`) and BigQuery (`@p1`). A target whose only spelling
+is positional `?` refuses `--bind` rather than renumbering silently; `--param`
+still inlines the values there. A value supplied with `--param` must fit the
+declared type — `int`, `float`, `bool`, `string`, `date` or `timestamp` — and
+the types a literal cannot spell (`list`, `json`, `maybe`, `decimal`) are the
+ones `--bind` exists for.
 
 `cagara fmt` normalizes line endings to LF and preserves a leading UTF-8 BOM.
 

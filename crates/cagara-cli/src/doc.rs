@@ -79,16 +79,12 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
             return Ok(ExitCode::from(2));
         }
     };
-    // The same parameters a compile would inject. Without them a definition that
-    // reads a project parameter would be documented with the checker's "unknown
-    // name" instead of its type.
-    let params = match config::load(opts.no_config) {
-        Ok(config) => config.params_text(),
-        Err(e) => {
-            eprint!("{e}");
-            return Ok(ExitCode::FAILURE);
-        }
-    };
+    // A project file is still a project file: a broken manifest is reported
+    // here rather than ignored, even though documentation needs none of it.
+    if let Err(e) = config::load(opts.no_config) {
+        eprint!("{e}");
+        return Ok(ExitCode::FAILURE);
+    }
 
     // A file that cannot be read or parsed is reported and skipped: the
     // definitions a broken parse did see are not a reference anyone should
@@ -130,7 +126,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         }
     }
     for (path, shown) in &files {
-        match crate::open_with_injection(path, None, &params) {
+        match crate::open_source(path) {
             Ok(ws) => document(&ws, shown, &opts, &mut documented, &mut failed)?,
             Err(e) => {
                 eprint!("{shown}: {e}");

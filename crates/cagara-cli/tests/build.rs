@@ -303,3 +303,67 @@ fn usage_errors_exit_2() {
         );
     }
 }
+
+/// A literal-mode build substitutes the run's values, and a bind-mode build
+/// reports the parameters the host has to supply.
+#[test]
+fn build_carries_parameter_values_or_placeholders() {
+    let dir = TempDir::new("params");
+    let f = dir.write(
+        "q.cagara",
+        "t : query { a = int } = table \"p\" \"t\"\n\
+         main = t & where (.a > (param \"min\" : int))\n",
+    );
+
+    // Literal mode.
+    let out = cagara([
+        std::ffi::OsStr::new("build"),
+        f.as_os_str(),
+        std::ffi::OsStr::new("--param"),
+        std::ffi::OsStr::new("min=5"),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("(a > 5)"), "{}", stdout(&out));
+
+    // Bind mode, text: the list is above the statement.
+    let out = cagara([
+        std::ffi::OsStr::new("build"),
+        f.as_os_str(),
+        std::ffi::OsStr::new("--bind"),
+        std::ffi::OsStr::new("--dialect"),
+        std::ffi::OsStr::new("postgres"),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("-- params: $1 min : int"), "{text}");
+    assert!(text.contains("(a > ($1))"), "{text}");
+
+    // Bind mode, JSON: the same list as data, and the artifact names it too.
+    let out_dir = dir.path().join("sql");
+    let out = cagara([
+        std::ffi::OsStr::new("build"),
+        f.as_os_str(),
+        std::ffi::OsStr::new("--bind"),
+        std::ffi::OsStr::new("--dialect"),
+        std::ffi::OsStr::new("postgres"),
+        std::ffi::OsStr::new("--out"),
+        out_dir.as_os_str(),
+        std::ffi::OsStr::new("--json"),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let doc = document(&out);
+    let queries = doc["files"][0]["queries"].as_array().expect("queries");
+    let main = queries
+        .iter()
+        .find(|q| q["name"] == "main")
+        .expect("the main query");
+    assert_eq!(main["params"][0]["name"], "min");
+    assert_eq!(main["params"][0]["type"], "int");
+    assert_eq!(main["params"][0]["placeholder"], "$1");
+    let artifact = std::fs::read_to_string(out_dir.join("q.main.sql")).expect("artifact");
+    assert!(
+        artifact.starts_with("-- params: $1 min : int\n"),
+        "{artifact}"
+    );
+    assert!(artifact.contains("(a > ($1))"), "{artifact}");
+}

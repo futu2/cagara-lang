@@ -195,7 +195,8 @@ Recommended style: always use `as`, and keep table declarations in one `schema.c
 ### 1.4 Modules and entry points
 
 `cagara file.cagara` compiles the definition named `main`, which must be a `query`. `--only name`
-compiles another definition of any type. A file with no `main` is a library: it is still checked,
+compiles another definition, which must also be a `query`: only queries produce SQL, and `--types`
+is the report for a definition's type. A file with no `main` is a library: it is still checked,
 but prints nothing and exits 0.
 
 ---
@@ -878,6 +879,55 @@ type.
 A `list` column needs at least one non-NULL row: the SQL array type of an
 all-NULL or empty list column cannot be spelled portably, so that table is
 refused with a message saying so.
+
+### 5.1.2 `param`
+
+`(param "name" : t)` is a value the **run** supplies: the string is the
+parameter's name and the ascription is its type.
+
+```cagara
+orders : query { id = int, amount = float, created_at = date } = table "public" "orders"
+
+main =
+  orders
+  & where (.created_at >= (param "since" : date))
+  & where (.amount > (param "floor" : float))
+```
+
+A literal-mode compile substitutes the values the flags give, so the SQL is
+finished:
+
+```sh
+cagara q.cagara --param since=2024-01-01 --param floor=10.5
+-- main
+SELECT ... WHERE (created_at >= '2024-01-01') AND (amount > 10.5);
+```
+
+With `--bind` the uses become the target's placeholders and the statement
+reports what the host has to supply:
+
+```sh
+cagara q.cagara --bind --dialect postgres
+-- main
+-- params: $1 since : date, $2 floor : float
+SELECT ... WHERE (created_at >= ($1)) AND (amount > ($2));
+```
+
+Rules:
+
+- Write the ascription. The checker leaves an unconstrained parameter's type
+  open, and the compiler refuses an open type rather than guessing
+  (`a param needs a type the compiler can see`).
+- One name takes one type: the host supplies one value, so two uses that
+  disagree are an error.
+- A `--param` value must be an `int`, `float`, `bool`, `string`, `date` or
+  `timestamp`. A `list`, `json`, `maybe` or `decimal` parameter is only
+  available under `--bind`, where the host supplies it.
+- Under `--bind`, a parameter cannot stand where the SQL needs a literal:
+  `limit`/`offset` take a compile-time count, so `limit (param "n" : int)` is
+  refused. Use it in a predicate, or inline the value with `--param`.
+- `--bind` and `--optimize` cannot be combined: the optimizer may remove or move
+  a placeholder, and the host supplies values by position.
 
 ### 5.2 `where`
 
@@ -1871,14 +1921,16 @@ query.
 
 ```text
 cagara file.cagara [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]…
-                    [--param NAME[=VALUE]|NAME:TYPE=VALUE]…
-                    [--pretty] [--optimize] [--types] [--list]
+                    [--param NAME=VALUE]… [--bind] [--pretty] [--optimize]
+                    [--types] [--list] [--no-config]
 cagara -                         # read source from stdin
 cagara fmt [--check] <files...>  # format in place; `-` for stdin
-cagara doc <files...|-> [--json] -- the reference a file carries in `---` comments
+cagara doc <path...|-> [--json]  # the reference a file carries in `---` comments
 cagara doc --prelude             # the built-in prelude, documented
-cagara doc <files...> --check    # list definitions with no doc comment (warns only)
+cagara doc <path...> --check     # list definitions with no doc comment (warns only)
 cagara check [--json] <path>...  # report every file under a path that does not check
+cagara build [--json] [--out DIR] [--param NAME=VALUE]… [--bind] <path>...
+                                 # every root query under a path, as SQL or JSON
 cagara lsp                       # language server over stdio
 cagara --version                 # also -V; exit 0
 ```
@@ -1895,19 +1947,24 @@ cagara --version                 # also -V; exit 0
   `bigquery`, `snowflake`, `trino`, `spark`. SQLite and DuckDB run in CI; other dialects use the
   ANSI/Postgres fallback for some intrinsics, and [`docs/SQL-DIALECTS.md`](docs/SQL-DIALECTS.md)
   says which target was checked by which means.
-- `--only DEF` compiles one definition instead of `main`. `--only alias.DEF` reads a definition
-  out of an imported module, e.g. `--only s.users` after `import "s.cagara" as s`.
+- `--only DEF` compiles one definition instead of `main`; it must be a **query**, because only
+  query definitions produce SQL. `--only alias.DEF` reads a definition out of an imported module,
+  e.g. `--only s.users` after `import "s.cagara" as s`.
 - `--arg VALUE` (repeatable) supplies a definition's arguments, applied in order, so a report can be
   a function: `cagara report.cagara --only revenue --arg 2024-01-01`. Each value is the literal it
   looks like — a number, `true`/`false`, otherwise a string (which widens to `date`/`timestamp`
   where the parameter says so). A definition that takes arguments and is asked for without them says
   how many it needs.
-- `--param name=value` (repeatable) supplies a definition the file **leaves to its caller**. A
-  parameter is an ordinary definition written at the end of the file, so its value is part of the
-  compilation: it is checked against every use, and it appears in the SQL as a literal
-  (`--param since=2024-01-01` → `WHERE (created_at >= '2024-01-01')`). Write a signature when the
-  literal alone is too vague: `--param since:date=2024-01-01`, `--param rate:float=2`. A value that
-  does not fit is reported against the flag, not against a line of a file the user did not write.
+- `--param name=value` (repeatable) supplies the value for a `(param "name" : t)` use. The type is
+  the source's ascription, so the flag carries only the value; a value that does not fit is
+  reported against the flag, at the use it supplies. The value appears in the SQL as a literal
+  (`--param since=2024-01-01` → `WHERE (created_at >= '2024-01-01')`). The types a literal can
+  spell are `int`, `float`, `bool`, `string`, `date` and `timestamp`.
+- `--bind` leaves `param` uses to the host instead, emitting the target's placeholders and
+  reporting the parameter list above the statement. A placeholder carries its number or name, so
+  `--bind` works where the target has one: PostgreSQL/Redshift/DuckDB (`$1`), SQLite (`?1`),
+  Oracle (`:1`), T-SQL and BigQuery (`@p1`). A target with only positional `?` placeholders
+  refuses `--bind`. `--bind` and `--optimize` cannot be combined.
 - `--list` prints every root query, each labelled `-- name`, instead of only the entry point.
 - `cagara check [--json] <path>…` reports every file under a path that does not check. Each file is
   checked as a *library*, so a directory of table declarations is reportable without one being

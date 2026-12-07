@@ -36,7 +36,7 @@
 
 use crate::check::Found;
 use crate::{config, display, done, eprint, out, usage, USAGE};
-use cagara_hir::{check, compile_checked, Workspace};
+use cagara_hir::{check, compile_checked_with, Workspace};
 use cagara_sql::Dialect;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
@@ -57,6 +57,10 @@ struct Options {
     json: bool,
     /// Write one `.sql` per definition under this directory.
     out: Option<PathBuf>,
+    /// `--param name=value`: values for the sources' `(param "name" : t)` uses.
+    param_values: Vec<(String, String)>,
+    /// Emit placeholders rather than literals.
+    bind: bool,
     /// Ignore `cagara.toml` for this run.
     no_config: bool,
 }
@@ -76,6 +80,9 @@ struct BuiltQuery {
     /// The statement with its terminating `;`. A file gets one `\n` after it,
     /// which stdout already adds; the JSON carries the statement alone.
     sql: String,
+    /// The bind parameters the statement expects, in placeholder order. Empty
+    /// in literal mode.
+    params: Vec<cagara_sql::BoundParam>,
     /// The path `--out` wrote, as displayed; `None` when no file was written.
     output: Option<String>,
 }
@@ -106,7 +113,6 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         }
     };
     let dialect = opts.dialect.or(config.dialect).unwrap_or(Dialect::Ansi);
-    let params = config.params_text();
     let out_dir = opts.out.clone().or(config.build_out);
     // A path means the sources under it, exactly as `cagara check` and `cagara
     // fmt` read one. Two paths that name the same file — `src` and `src/q.cagara`
@@ -144,7 +150,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
 
     let mut built: Vec<Built> = files
         .iter()
-        .map(|file| build_file(file, &file.display().to_string(), &opts, dialect, &params))
+        .map(|file| build_file(file, &file.display().to_string(), &opts, dialect))
         .collect();
 
     // One diagnostic, once: a file that imports another sees that file's errors
@@ -175,10 +181,18 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
                     if printed {
                         out("")?;
                     }
-                    out(&format!(
-                        "-- {}: {}\n{}",
-                        source.path, query.name, query.sql
-                    ))?;
+                    let mut block = format!("-- {}: {}\n", source.path, query.name);
+                    if !query.params.is_empty() {
+                        let list = query
+                            .params
+                            .iter()
+                            .map(|p| format!("{} {} : {}", p.placeholder, p.name, p.ty))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        block.push_str(&format!("-- params: {list}\n"));
+                    }
+                    block.push_str(&query.sql);
+                    out(&block)?;
                     printed = true;
                 }
             }
@@ -198,21 +212,8 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
 /// The diagnostics are returned rather than printed so the caller can dedupe a
 /// report that arrives from two files' workspaces, and so a JSON run can put
 /// them in the document.
-fn build_file(file: &Path, shown: &str, opts: &Options, dialect: Dialect, params: &str) -> Built {
-    // The manifest's parameters are definitions the source may leave to its
-    // caller, so they are injected exactly as `--param` injects them. A file
-    // that cannot be read is a report like any other rather than a panic of the
-    // whole run.
-    let ws = match crate::open_with_injection(file, None, params) {
-        Ok(ws) => ws,
-        Err(e) => {
-            return Built {
-                path: shown.to_string(),
-                queries: Vec::new(),
-                diagnostics: vec![Found::path_error(shown, format!("cannot read file: {e}"))],
-            }
-        }
-    };
+fn build_file(file: &Path, shown: &str, opts: &Options, dialect: Dialect) -> Built {
+    let ws = Workspace::open(file);
     let loaded = ws.modules[ws.root].path.display().to_string();
     let mut diagnostics = Vec::new();
     if !ws.diags.is_empty() {
@@ -237,13 +238,19 @@ fn build_file(file: &Path, shown: &str, opts: &Options, dialect: Dialect, params
         pretty: opts.pretty,
         optimize: opts.optimize,
     };
+    let values: Vec<(&str, &str)> = opts
+        .param_values
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
     let mut queries = Vec::new();
-    for query in &compile_checked(&ws, &tc).queries {
+    for query in &compile_checked_with(&ws, &tc, &values, opts.bind).queries {
         match &query.result {
-            Ok(rel) => match cagara_sql::compile_located(rel, options) {
-                Ok(sql) => queries.push(BuiltQuery {
+            Ok(rel) => match cagara_sql::compile_with_params(rel, options) {
+                Ok((sql, params)) => queries.push(BuiltQuery {
                     name: query.name.clone(),
                     sql: format!("{sql};"),
+                    params,
                     output: None,
                 }),
                 Err((loc, message)) => {
@@ -318,7 +325,21 @@ fn write_artifacts(built: &mut [Built], dir: &Path) -> io::Result<bool> {
             continue;
         }
         let path = dir.join(&name);
-        let text = format!("{}\n", built[fi].queries[qi].sql);
+        // A bind artifact carries the host's parameter list in a comment: the
+        // placeholders are in the SQL, and the file is meant to be run.
+        let query = &built[fi].queries[qi];
+        let mut text = String::new();
+        if !query.params.is_empty() {
+            let list = query
+                .params
+                .iter()
+                .map(|p| format!("{} {} : {}", p.placeholder, p.name, p.ty))
+                .collect::<Vec<_>>()
+                .join(", ");
+            text.push_str(&format!("-- params: {list}\n"));
+        }
+        text.push_str(&query.sql);
+        text.push('\n');
         match std::fs::write(&path, text) {
             Ok(()) => built[fi].queries[qi].output = Some(path.display().to_string()),
             Err(e) => {
@@ -360,6 +381,15 @@ fn json_document(built: &[Built], dialect: Dialect, diagnostics: &[Found]) -> St
                             "name": query.name,
                             "sql": query.sql,
                             "out": query.output,
+                            "params": query
+                                .params
+                                .iter()
+                                .map(|p| serde_json::json!({
+                                    "name": p.name,
+                                    "type": p.ty.to_string(),
+                                    "placeholder": p.placeholder,
+                                }))
+                                .collect::<Vec<_>>(),
                         })
                     })
                     .collect::<Vec<_>>(),
@@ -382,6 +412,8 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
     let mut json = false;
     let mut out = None;
     let mut no_config = false;
+    let mut param_values: Vec<(String, String)> = Vec::new();
+    let mut bind = false;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut args = args;
     while let Some(a) = args.next() {
@@ -402,6 +434,28 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
                 None => return Parsed::Usage("`--dialect` needs a value".into()),
             },
             Some("--no-config") => no_config = true,
+            Some("--param") => match args.next() {
+                Some(value) => match value.into_string() {
+                    Ok(value) => match crate::parse_param(&value) {
+                        Ok((name, _)) if param_values.iter().any(|(n, _)| *n == name) => {
+                            return Parsed::Usage(format!(
+                                "`--param {name}` is given more than once; a parameter takes \
+                                 one value"
+                            ))
+                        }
+                        Ok((name, value)) => param_values.push((name, value)),
+                        Err(e) => return Parsed::Usage(e),
+                    },
+                    Err(value) => {
+                        return Parsed::Usage(format!(
+                            "`--param` is not valid UTF-8: `{}`",
+                            display(&value)
+                        ))
+                    }
+                },
+                None => return Parsed::Usage("`--param` needs name=value".into()),
+            },
+            Some("--bind") => bind = true,
             Some("--out") => match args.next() {
                 Some(value) => out = Some(PathBuf::from(value)),
                 None => return Parsed::Usage("`--out` needs a directory".into()),
@@ -445,6 +499,8 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
         optimize,
         json,
         out,
+        param_values,
+        bind,
         no_config,
     })
 }

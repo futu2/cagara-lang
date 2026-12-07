@@ -16,9 +16,9 @@ pub mod suggest;
 pub use check::{check, check_reachable, probe_fields, TypeCheck};
 pub use checked::CheckedExpr;
 pub use compile::{
-    compile, compile_checked, compile_diagnostics, compile_input, root_queries,
-    root_queries_checked, root_verdicts, Compilation, CompiledQuery, CompilerInput, DefinitionId,
-    ModuleSnapshot,
+    compile, compile_checked, compile_checked_with, compile_diagnostics, compile_input,
+    root_queries, root_queries_checked, root_queries_checked_with, root_verdicts, Compilation,
+    CompiledQuery, CompilerInput, DefinitionId, ModuleSnapshot,
 };
 pub use core::{Error, Fault, Origin, RowType, ScalarType};
 pub use db::{Database, SourceFile};

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Every stable dependency is at its latest release, and `url` 2.5.9 clears
+  RUSTSEC-2026-0592.** The direct upgrades are `salsa` 0.28.7, `serde_json`
+  1.0.157, `logos` 0.16.2 and `similar` 3.2.1. `similar` is the one major
+  version: the language server uses `TextDiff` with `Algorithm::Patience`,
+  whose produced diffs 3.2.1 leaves unchanged (it only makes them faster).
+  The `url` advisory was that `Url::origin()` recursed through nested `blob:`
+  URLs until the stack overflowed; Cagara never calls `origin()` — the language
+  server only parses and builds `file://` URIs — so the advisory was
+  unreachable, but the pin is now on the patched 2.5.9 and the scheduled audit
+  can close its issue. `rowan` stays at 0.17.0, because upstream has only a
+  `0.18.0-alpha.2` pre-release.
+- **`cagara-lsp` no longer pins `serde_json` a second time.** It was
+  `=1.0.154` beside the workspace's pin, so the two could not be updated
+  independently and `cargo update` failed once the workspace moved to 1.0.157;
+  it now takes the workspace dependency like every other crate.
+
 ## 0.6.0 — 2026-12-07
 
 - **`values` makes a table of literal rows.** `values [{ id = 1, name = "ada" },

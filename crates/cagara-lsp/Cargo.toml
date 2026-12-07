@@ -16,7 +16,7 @@ cagara-fmt.workspace = true
 crossbeam-channel = "=0.5.17"
 lsp-server = "=0.10.0"
 lsp-types = "=0.97.0"
-serde_json = "=1.0.154"
+serde_json.workspace = true
 similar.workspace = true
-url = "=2.5.8"
+url = "=2.5.9"
 line-index = "0.1.2"

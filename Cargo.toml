@@ -25,9 +25,9 @@ strip = "symbols"
 [workspace.dependencies]
 ignore = "=0.4.35"
 rowan = "=0.17.0"
-salsa = "=0.28.5"
-serde_json = "=1.0.154"
-similar = "=2.7.0"
+salsa = "=0.28.7"
+serde_json = "=1.0.157"
+similar = "=3.2.1"
 sqlglot-rust = "=0.13.1"
 unicode-width = "=0.2.3"
 cagara-syntax = { path = "crates/cagara-syntax" }

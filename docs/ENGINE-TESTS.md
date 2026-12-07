@@ -149,7 +149,7 @@ curl -sS -X POST http://localhost:18080/v1/statement -H 'X-Trino-User: cagara' \
   --data-binary 'CREATE SCHEMA IF NOT EXISTS main'
 ```
 
-`TRINO_URL` overrides the address. The harness needs `curl`, `python3` and `bash`,
+`TRINO_URL` overrides the address. The harness needs `curl`, `node` and `bash`,
 which the dev shell already has.
 
 The `memory` connector has no `DELETE` and no `DROP SCHEMA … CASCADE`, so the setup
@@ -329,6 +329,12 @@ translating them to DuckDB with an independent implementation:
 ```sh
 uv pip install sqlglot        # or: CAGARA_PYTHON=/path/to/python cargo nextest run ...
 ```
+
+Python is a **test-only** dependency and only for this harness: the compiler, CLI and
+language server are Rust, and nothing in a normal build or in the `rust`/`engines`
+CI jobs imports `emulate.py`. The harness is skipped when `sqlglot` cannot be
+imported, so a machine without Python still gets a full green run; only the four
+emulated dialects lose their second opinion.
 
 `tests/emulate.py` reads our output in the target dialect and writes it as DuckDB;
 `the_emulated_dialects_mean_the_same_thing` runs those statements on DuckDB and compares

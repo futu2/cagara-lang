@@ -29,20 +29,31 @@ run() {
     --data-binary "$(printf '%s' "$1" | sed -e 's/[[:space:]]*$//' -e 's/;$//')") \
     || { echo "ERROR: cannot reach $URL" >&2; exit 4; }
   while :; do
-    printf '%s' "$resp" | python3 -c '
-import sys, json
-d = json.load(sys.stdin)
-e = d.get("error")
-if e:
-    # One line, so the block is still one block and the test can report *which*
-    # query the server refused instead of losing the rest of the batch.
-    print("ERROR|" + e.get("message", "unknown").replace("\n", " "))
-    sys.exit(0)
-for row in d.get("data") or []:
-    print("|".join("NULL" if v is None else str(v) for v in row))
+    printf '%s' "$resp" | node -e '
+let s = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => (s += c)).on("end", () => {
+  const d = JSON.parse(s);
+  const e = d.error;
+  if (e) {
+    // One line, so the block is still one block and the test can report *which*
+    // query the server refused instead of losing the rest of the batch.
+    console.log("ERROR|" + String(e.message ?? "unknown").replace(/\n/g, " "));
+    process.exit(0);
+  }
+  for (const row of d.data ?? []) {
+    console.log(row.map((v) => (v === null ? "NULL" : String(v))).join("|"));
+  }
+});
 ' || exit 5
     local next
-    next=$(printf '%s' "$resp" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("nextUri",""))')
+    next=$(printf '%s' "$resp" | node -e '
+let s = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => (s += c)).on("end", () => {
+  process.stdout.write(JSON.parse(s).nextUri ?? "");
+});
+')
     [ -z "$next" ] && return 0
     resp=$(curl -sS "$next") || exit 4
   done

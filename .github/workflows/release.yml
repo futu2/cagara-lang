@@ -185,52 +185,60 @@ jobs:
           else
             vsix="cagara-vscode-${GITHUB_REF_NAME}.vsix"
           fi
-          python3 - "$TARGET" "$vsix" <<'PY'
-          import os
-          import sys, zipfile
-          import hashlib
-          import pathlib
+          entries="$(mktemp)"
+          trap 'rm -f "$entries"' EXIT
+          unzip -Z1 "$vsix" > "$entries"
+          bundled="$(grep '^extension/bin/' "$entries" || true)"
 
-          target, vsix = sys.argv[1], sys.argv[2]
-          with zipfile.ZipFile(vsix) as archive:
-              names = archive.namelist()
-              bundled = [n for n in names if n.startswith("extension/bin/")]
+          if [ -z "$TARGET" ]; then
+            if [ -n "$bundled" ]; then
+              echo "::error::$vsix: expected no bundled server, found:"
+              printf '%s\n' "$bundled"
+              exit 1
+            fi
+            echo "$vsix: no bundled server, as intended"
+            exit 0
+          fi
 
-              if not target:
-                  if bundled:
-                      sys.exit(f"{vsix}: expected no bundled server, found {bundled}")
-                  print(f"{vsix}: no bundled server, as intended")
-              else:
-                  exe = "cagara.exe" if target.startswith("win32") else "cagara"
-                  entry = f"extension/bin/{target}/{exe}"
-                  if entry not in names:
-                      sys.exit(f"{vsix}: missing {entry} (found {bundled})")
-                  info = archive.getinfo(entry)
-                  mode = (info.external_attr >> 16) & 0o777
-                  if not mode & 0o111:
-                      sys.exit(f"{vsix}: {entry} is not executable (mode {mode:o})")
-                  # The server inside the VSIX must be the binary this job just
-                  # downloaded, byte for byte. A bundled server outranks
-                  # `cagara.path`, a workspace build and PATH, so shipping an
-                  # older one makes every user run that compiler with nothing on
-                  # their machine able to override it -- and the symptom is bogus
-                  # diagnostics, not anything that says "stale". Presence alone
-                  # would not catch a stale copy, so compare the bytes.
-                  workspace = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
-                  staged = workspace / "editors/vscode/bin" / target / exe
-                  if not staged.is_file():
-                      sys.exit(f"{vsix}: staged {staged} is not a file")
-                  digest = lambda b: hashlib.sha256(b).hexdigest()
-                  packed = digest(archive.read(entry))
-                  on_disk = digest(staged.read_bytes())
-                  if packed != on_disk:
-                      sys.exit(
-                          f"{vsix}: {entry} is not the binary that was built\n"
-                          f"  in vsix: {packed}\n"
-                          f"  staged:  {on_disk}"
-                      )
-                  print(f"{vsix}: {entry} mode {mode:o}, {info.file_size} bytes, matches the build")
-          PY
+          case "$TARGET" in
+            win32*) exe=cagara.exe ;;
+            *) exe=cagara ;;
+          esac
+          entry="extension/bin/$TARGET/$exe"
+          if ! grep -Fxq "$entry" "$entries"; then
+            echo "::error::$vsix: missing $entry (found: ${bundled:-none})"
+            exit 1
+          fi
+          # `vsce` writes the mode into the zip and VS Code restores it on install,
+          # so a non-executable server would ship useless.
+          perms="$(zipinfo -l "$vsix" "$entry" | awk '/^-/ { print $1; exit }')"
+          case "$perms" in
+            ???x*|??????x*|?????????x*) ;;
+            *)
+              echo "::error::$vsix: $entry is not executable (mode ${perms:-unknown})"
+              exit 1
+              ;;
+          esac
+          # The server inside the VSIX must be the binary this job just
+          # downloaded, byte for byte. A bundled server outranks
+          # `cagara.path`, a workspace build and PATH, so shipping an older one
+          # makes every user run that compiler with nothing on their machine
+          # able to override it -- and the symptom is bogus diagnostics, not
+          # anything that says "stale". Presence alone would not catch it, so
+          # compare the bytes.
+          staged="$GITHUB_WORKSPACE/editors/vscode/bin/$TARGET/$exe"
+          if [ ! -f "$staged" ]; then
+            echo "::error::$vsix: staged $staged is not a file"
+            exit 1
+          fi
+          packed="$(unzip -p "$vsix" "$entry" | sha256sum | cut -d' ' -f1)"
+          on_disk="$(sha256sum "$staged" | cut -d' ' -f1)"
+          if [ "$packed" != "$on_disk" ]; then
+            printf '::error::%s: %s is not the binary that was built\n  in vsix: %s\n  staged:  %s\n' \
+              "$vsix" "$entry" "$packed" "$on_disk"
+            exit 1
+          fi
+          echo "$vsix: $entry mode $perms, matches the build"
       - uses: actions/upload-artifact@v4
         with:
           name: cagara-vscode-${{ matrix.target || 'fallback' }}

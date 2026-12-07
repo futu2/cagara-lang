@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **The list functions now reach BigQuery, and ClickHouse takes `desc`
-  keys.** BigQuery has no lambda, but it does have array subqueries: `listMap`,
+- **The list functions now reach BigQuery, and ClickHouse sorts any key
+  list.** BigQuery has no lambda, but it does have array subqueries: `listMap`,
   `listFilter` and `listFlatMap` lower to correlated
   `ARRAY(SELECT … FROM UNNEST(xs) AS x)`, with a second `UNNEST` for the flat
   map and a `WHERE` for the filter. The element is the `UNNEST` range variable,
@@ -14,7 +14,9 @@
   comparator; an all-descending key list is now one `arrayReverseSort`, with a
   leading `isNotNull` flag per key so the reverse keeps NULLs last, and an
   all-ascending list still uses `arraySort`. A mixed `asc`/`desc` list cannot be
-  one sort and is refused, naming the boundary. BigQuery's `ARRAY_AGG … ORDER BY`
+  one sort, so ClickHouse ranks each key's sorted distinct values and sorts once
+  by the rank tuples — negated for a descending key — which puts both directions
+  and NULLS LAST into one order. BigQuery's `ARRAY_AGG … ORDER BY`
   takes no `NULLS LAST`, and its ascending default is NULLS FIRST, so an
   ascending key gains a leading `key IS NULL` key and a descending key simply
   drops the clause (its default is already NULLS LAST).

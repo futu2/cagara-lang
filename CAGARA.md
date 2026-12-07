@@ -685,9 +685,10 @@ LATERAL subquery, Trino `CROSS JOIN UNNEST`, ClickHouse `ARRAY JOIN`,
 Spark/Databricks `LATERAL VIEW explode`). `arrayAggBy` on ClickHouse sorts a
 collected tuple by its keys: an all-ascending key list uses `arraySort` and an
 all-descending one `arrayReverseSort` (with a NULL-last flag, because reversing
-would otherwise move the NULLs to the front), while a mixed `asc`/`desc` list is
-refused because one sort cannot run in two directions. Spark and Databricks sort
-collected structs with a comparator, so they take any mix. `arrayAgg` (unordered)
+would otherwise move the NULLs to the front); a mixed `asc`/`desc` list ranks each
+key's sorted distinct values and sorts once by those rank tuples, negated for a
+descending key, so both directions and NULLS LAST fit one sort. Spark and
+Databricks sort collected structs with a comparator, so they take any mix. `arrayAgg` (unordered)
 works everywhere the type does.
 
 `listMap f xs` applies `f` to every element, `listFilter p xs` keeps the elements where `p`

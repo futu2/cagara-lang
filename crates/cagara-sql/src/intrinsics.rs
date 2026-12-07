@@ -196,16 +196,6 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
                         args.len()
                     ));
                 };
-                let ascending = order_by.iter().any(|k| k.ascending);
-                let descending = order_by.iter().any(|k| !k.ascending);
-                if ascending && descending {
-                    return Err("`arrayAggBy` with both `asc` and `desc` keys is not \
-                                lowered for ClickHouse: `arraySort` and \
-                                `arrayReverseSort` each sort the whole array one way, \
-                                so only an all-ascending or all-descending key list is \
-                                expressible. `arrayAgg` (unordered) still works there"
-                        .into());
-                }
                 return Ok(atomic(clickhouse_ordered_array(value, &order_by)));
             }
             _ => {}
@@ -535,32 +525,31 @@ fn bigquery_list_subquery(
 /// `arrayAggBy` on ClickHouse.
 ///
 /// `groupArray(tuple(value, key…))` keeps the rows; the keys select the order and
-/// a tuple of them is lexicographic. `arraySort` sorts ascending and
-/// `arrayReverseSort` sorts ascending then reverses, so an all-descending key
-/// list is one `arrayReverseSort` — with a leading `isNotNull` flag per key,
-/// because the reverse would otherwise put the NULLs (which ClickHouse sorts
-/// last ascending) first. `arrayMap` projects the value back out. A mixed
-/// `asc`/`desc` list cannot be one sort, and is refused before this point.
+/// a tuple of them is lexicographic. A key list that is all ascending is one
+/// `arraySort`; all descending is one `arrayReverseSort` with a leading
+/// `isNotNull` flag per key, because the reverse would otherwise put the NULLs
+/// (which ClickHouse sorts last ascending) first.
+///
+/// A mixed `asc`/`desc` list cannot be one sort, and ClickHouse has no comparator
+/// form. It is still expressible as **ranks**: each key's distinct non-null
+/// values are sorted, and every element gets its 1-based position there — negated
+/// for a descending key — with an `isNull` flag ahead of it so NULLs stay last.
+/// One `arraySort` over the tuple of ranks then orders all keys at once. The rank
+/// arrays are passed as extra arguments to `arraySort`, so the lambda never sees
+/// the value tuple and no key expression is evaluated per comparison.
 fn clickhouse_ordered_array(value: &Expr, keys: &[OrderByItem]) -> Expr {
-    let descending = keys.first().is_some_and(|k| !k.ascending);
     let mut tuple_items = vec![value.clone()];
     tuple_items.extend(keys.iter().map(|k| k.expr.clone()));
     let grouped = func("groupArray", vec![func("tuple", tuple_items)]);
 
-    let field = |n: usize| {
-        func(
-            "tupleElement",
-            vec![
-                Expr::Column {
-                    table: None,
-                    name: "x".into(),
-                    quote_style: QuoteStyle::None,
-                    table_quote_style: QuoteStyle::None,
-                },
-                Expr::Number(n.to_string()),
-            ],
-        )
-    };
+    let ascending = keys.iter().filter(|k| k.ascending).count();
+    let descending = keys.len() - ascending;
+    if ascending > 0 && descending > 0 {
+        return clickhouse_ranked_array(&grouped, keys);
+    }
+    let descending = descending > 0;
+
+    let field = |n: usize| tuple_element(col("x"), n);
     let key_items: Vec<Expr> = (0..keys.len())
         .flat_map(|i| {
             let key = field(i + 2);
@@ -602,6 +591,122 @@ fn clickhouse_ordered_array(value: &Expr, keys: &[OrderByItem]) -> Expr {
             sorted,
         ],
     )
+}
+
+/// The mixed-direction half of [`clickhouse_ordered_array`].
+///
+/// For key `i`, `values` is the key's column in group order, `distinct` is its
+/// sorted distinct non-null values, and `ranks` replaces each value with
+/// `(isNull, ±indexOf(distinct, value))`. `+` is ascending and `-` descending, so
+/// comparing the rank tuples sorts in the requested directions and keeps NULLs
+/// last. Ties are equal key tuples, where SQL leaves the order unspecified.
+///
+/// `distinct` is handed to the ranking `arrayMap` as a second array — repeated
+/// once per element by `arrayResize` — rather than closed over. The lambda then
+/// reads only its own parameters, so no column of the group can be shadowed and
+/// the distinct array is not rebuilt for every element.
+fn clickhouse_ranked_array(grouped: &Expr, keys: &[OrderByItem]) -> Expr {
+    let mut args = vec![grouped.clone()];
+    let mut params = vec!["x".to_string()];
+    for (i, key) in keys.iter().enumerate() {
+        let values = func(
+            "arrayMap",
+            vec![
+                Expr::Lambda {
+                    params: vec!["x".into()],
+                    body: Box::new(tuple_element(col("x"), i + 2)),
+                },
+                grouped.clone(),
+            ],
+        );
+        let non_null = func(
+            "arrayFilter",
+            vec![
+                Expr::Lambda {
+                    params: vec!["x".into()],
+                    body: Box::new(func("isNotNull", vec![col("x")])),
+                },
+                values.clone(),
+            ],
+        );
+        let distinct = func("arraySort", vec![func("arrayDistinct", vec![non_null])]);
+        let rank = func("toInt64", vec![func("indexOf", vec![col("d"), col("x")])]);
+        let rank = if key.ascending { rank } else { neg(rank) };
+        // `isNull` ahead of the rank keeps a NULL last in either direction,
+        // without asking the rank of a value that has no position.
+        let rank = func(
+            "if",
+            vec![
+                Expr::IsNull {
+                    expr: Box::new(col("x")),
+                    negated: false,
+                },
+                func("tuple", vec![n("1"), n("0")]),
+                func("tuple", vec![n("0"), rank]),
+            ],
+        );
+        let repeated = func(
+            "arrayResize",
+            vec![
+                func("array", vec![distinct.clone()]),
+                func("length", vec![grouped.clone()]),
+                distinct,
+            ],
+        );
+        args.push(func(
+            "arrayMap",
+            vec![
+                Expr::Lambda {
+                    params: vec!["x".into(), "d".into()],
+                    body: Box::new(rank),
+                },
+                values,
+                repeated,
+            ],
+        ));
+        params.push(format!("r{i}"));
+    }
+
+    // The first lambda argument is the value tuple itself; it is not read, but
+    // `arraySort` requires one parameter per array.
+    let rank_tuple = func(
+        "tuple",
+        (0..keys.len()).map(|i| col(&format!("r{i}"))).collect(),
+    );
+    let sorted = func(
+        "arraySort",
+        std::iter::once(Expr::Lambda {
+            params,
+            body: Box::new(rank_tuple),
+        })
+        .chain(args)
+        .collect(),
+    );
+    func(
+        "arrayMap",
+        vec![
+            Expr::Lambda {
+                params: vec!["x".into()],
+                body: Box::new(tuple_element(col("x"), 1)),
+            },
+            sorted,
+        ],
+    )
+}
+
+/// A bare column reference, used for lambda parameters and the value slot.
+fn col(name: &str) -> Expr {
+    Expr::Column {
+        table: None,
+        name: name.to_string(),
+        quote_style: QuoteStyle::None,
+        table_quote_style: QuoteStyle::None,
+    }
+}
+
+/// `tupleElement(e, index)`, with the 1-based index SQL uses.
+fn tuple_element(e: Expr, index: usize) -> Expr {
+    func("tupleElement", vec![e, Expr::Number(index.to_string())])
 }
 
 /// `arrayAggBy` on Spark, where `collect_list` has no `ORDER BY`.

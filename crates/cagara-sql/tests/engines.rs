@@ -800,6 +800,11 @@ const CASES: &[(&str, &[&str])] = &[
         "list_ordered = orders & agg { xs = arrayAggBy [desc .id] .id } & select { n = listLength .xs, first = listAt 1 .xs, last = listAt 3 .xs }",
         &["3|12|10"],
     ),
+    // Mixed directions: `user_id` ascending, then `id` descending.
+    (
+        "list_mixed = orders & agg { xs = arrayAggBy [asc .user_id, desc .id] .id } & select { n = listLength .xs, first = listAt 1 .xs, last = listAt 3 .xs }",
+        &["3|11|12"],
+    ),
     // The string functions the prelude gained. Each was checked on four engines
     // while being written, and two of them needed a different spelling per target:
     // `repeat` is `replace(hex(zeroblob(n)), '00', s)` on SQLite and
@@ -2050,7 +2055,7 @@ fn engines_agree() {
                 let expects_array_refusal = opts.dialect == Dialect::Sqlite
                     && matches!(
                         name,
-                        "list_at" | "list_at_first" | "list_fn" | "list_ordered"
+                        "list_at" | "list_at_first" | "list_fn" | "list_ordered" | "list_mixed"
                     );
                 let sql = match compile(rel, opts) {
                     Err(message)
@@ -3194,6 +3199,7 @@ const EMULATION_BLIND: &[(&str, &str)] = &[
     ("list_at", "ansi"),
     ("list_at_first", "ansi"),
     ("list_ordered", "ansi"),
+    ("list_mixed", "ansi"),
 ];
 
 /// The statements the emulation cannot *run*, pinned so that a statement which used

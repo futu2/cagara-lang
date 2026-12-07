@@ -112,9 +112,10 @@ drops the clause; ClickHouse's out-of-range subscript is the type's default rath
 `listAt` there is guarded and answers NULL. `arrayAggBy` on ClickHouse sorts
 `groupArray(tuple(value, key…))` with `arraySort` for an all-ascending key list and
 `arrayReverseSort` for an all-descending one (with a leading `isNotNull` flag per key, so the
-reverse keeps NULLs last); a mixed `asc`/`desc` list is refused, because one sort cannot run in two
-directions. Spark and Databricks collect the rows as structs and use `array_sort` with a
-comparator, so they take any mix. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a LATERAL subquery,
+reverse keeps NULLs last). For a mixed `asc`/`desc` list it ranks each key's sorted distinct values
+and sorts once by the rank tuples, negated for a descending key, so both directions and NULLS LAST
+fit one sort. Spark and Databricks collect the rows as structs and use `array_sort` with a
+comparator, so they take any mix directly. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a LATERAL subquery,
 Trino/Presto/Athena and BigQuery `CROSS JOIN UNNEST(...)`, ClickHouse `ARRAY JOIN xs AS value`, and
 Spark/Databricks `LATERAL VIEW explode(xs) t AS value`.
 

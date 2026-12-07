@@ -113,9 +113,11 @@ value` are different clauses, so their markers are rewritten there instead.
 Spark's clause is not a join, so a `generator` flag makes a later join wrap the
 stage. ClickHouse sorts a collected tuple with `arraySort` when every key is
 ascending and with `arrayReverseSort` when every key is descending (the key gains
-an `isNotNull` flag so the reverse keeps NULLs last); a mixed `asc`/`desc` list is
-refused, because one sort cannot run in two directions. Spark/Databricks collect
-structs and sort them with `array_sort` and a comparator, so they take any mix.
+an `isNotNull` flag so the reverse keeps NULLs last). A mixed `asc`/`desc` list
+cannot be one sort, so each key's distinct values are sorted and every element is
+given its position there — negated for `desc` — and one `arraySort` over the rank
+tuples orders all keys at once, with NULLs last. Spark/Databricks collect structs
+and sort them with `array_sort` and a comparator, so they take any mix directly.
 BigQuery's `ARRAY_AGG` ordering has no `NULLS LAST` and defaults to NULLS FIRST
 ascending, so an ascending key gains a leading `key IS NULL` key there.
 The unordered `arrayAgg`, `distinctAgg` and `filtered` work everywhere the type

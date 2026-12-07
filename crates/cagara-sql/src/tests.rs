@@ -4608,8 +4608,17 @@ fn a_list_on_spark_and_clickhouse_uses_their_array_functions() {
          tupleElement(x, 2)), groupArray(tuple(k, k)))) AS xs FROM s.t \
          GROUP BY k SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
     );
-    let e = dialect(src, "i", "clickhouse").unwrap_err();
-    assert!(e.contains("both `asc` and `desc` keys"), "{e}");
+    // A mixed key list is not one sort. ClickHouse gets ranks: each key's
+    // distinct values are sorted and each element remembers its position there,
+    // negated for `desc`, so one `arraySort` over the rank tuples orders both
+    // directions and keeps NULLs last.
+    let mixed = dialect(src, "i", "clickhouse").unwrap();
+    assert!(
+        mixed.contains("arraySort((x, r0, r1) -> tuple(r0, r1)"),
+        "{mixed}"
+    );
+    assert!(mixed.contains("toInt64(indexOf(d, x))"), "{mixed}");
+    assert!(mixed.contains("-toInt64(indexOf(d, x))"), "{mixed}");
 }
 
 /// A Spark generator is a `LATERAL VIEW` clause, not a join, so a join after an

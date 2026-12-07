@@ -1089,8 +1089,8 @@ All three are optional; `{}` is a valid spec.
 > **`[..]` is a fixed-length key list, and also a `list a` value.** Despite the
 > spelling it is not a cons cell or a linked list with a `[]`/`(:)` algebra:
 > there is no `append`, and no way to build one up recursively. It *does* have
-> `listMap`/`listFilter`, which apply an ordinary compile-time lambda to each
-> element. Where keys are expected — the argument of `order`, a spec's
+> `listMap`/`listFilter`/`listFlatMap`, which apply an ordinary compile-time
+> lambda to each element. Where keys are expected — the argument of `order`, a spec's
 > `partition` and `order` — a list of column expressions is inferred as a
 > `sortkey` row, which is why one whose elements are *sort keys* rather than
 > columns is a type error there:

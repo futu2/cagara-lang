@@ -636,6 +636,7 @@ impl<'a> Normalizer<'a, 'a> {
         let operation = match kind {
             crate::primitive::ListKind::Map => "`listMap`",
             crate::primitive::ListKind::Filter => "`listFilter`",
+            crate::primitive::ListKind::FlatMap => "`listFlatMap`",
         };
         let [func, list] = <[Value<'a>; 2]>::try_from(args).map_err(|_| {
             Control::unsupported(origin, format!("{operation} needs a function and a list"))
@@ -685,15 +686,26 @@ impl<'a> Normalizer<'a, 'a> {
             let index = format!("cagara_idx_{}", self.lambda_seq);
             let element = CheckedExpr::lambda_var(&name, elem.clone(), phase, origin);
             let applied = self.apply(func.clone(), Value::Scalar(element))?;
-            let Value::Scalar(body) = applied else {
-                return Err(Control::unsupported(
-                    origin,
-                    format!(
-                        "{operation} needs a function from an expression to an expression, \
-                         and this one gives {}",
-                        value_class(&applied)
-                    ),
-                ));
+            // A mapped element is one expression; a flattened one is a list,
+            // which the normalizer spells as a tuple until it is read as an
+            // expression here.
+            let body = match kind {
+                crate::primitive::ListKind::FlatMap => {
+                    self.as_expr(applied, self.call_module(), self.call_expr()?)?
+                }
+                _ => match applied {
+                    Value::Scalar(body) => body,
+                    other => {
+                        return Err(Control::unsupported(
+                            origin,
+                            format!(
+                                "{operation} needs a function from an expression to an expression, \
+                                 and this one gives {}",
+                                value_class(&other)
+                            ),
+                        ))
+                    }
+                },
             };
             let body_columns = body.node().columns();
             let clashes = |c: &str| {
@@ -732,6 +744,25 @@ impl<'a> Normalizer<'a, 'a> {
                     "CAGARA_LIST_FILTER($1, $2, $3, $4)",
                     ScalarType::List(Box::new(elem)),
                 )
+            }
+            crate::primitive::ListKind::FlatMap => {
+                let ty = match body.ty() {
+                    ty @ ScalarType::List(_) => ty.clone(),
+                    // A list literal's normalizer type is `Unknown`; its shape
+                    // is known from the checker, and the result is still a list.
+                    ScalarType::Unknown => ScalarType::List(Box::new(ScalarType::Unknown)),
+                    other => {
+                        return Err(Control::unsupported(
+                            origin,
+                            format!(
+                                "`listFlatMap` needs a function that returns a list, and this \
+                                 one returns `{other}`; write `x => [x, …]` or `arrayAgg` \
+                                 inside the body"
+                            ),
+                        ))
+                    }
+                };
+                ("CAGARA_LIST_FLATMAP($1, $2, $3, $4)", ty)
             }
         };
         let param = CheckedExpr::lit(crate::ir::Lit::Str(name), origin);

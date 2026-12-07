@@ -154,7 +154,7 @@ pub fn tags(prim: Prim) -> &'static [&'static str] {
     match prim {
         Prim::Set => &["union", "unionAll", "intersect", "except"],
         Prim::Join => &["inner", "left", "right", "full"],
-        Prim::ListOp => &["map", "filter"],
+        Prim::ListOp => &["map", "filter", "flatMap"],
         _ => &[],
     }
 }
@@ -166,6 +166,8 @@ pub enum ListKind {
     Map,
     /// `__list:filter`
     Filter,
+    /// `__list:flatMap`
+    FlatMap,
 }
 
 /// The operation a `__list` tag names.
@@ -173,6 +175,7 @@ pub fn list_kind(tag: &str) -> Option<ListKind> {
     match tag {
         "map" => Some(ListKind::Map),
         "filter" => Some(ListKind::Filter),
+        "flatMap" => Some(ListKind::FlatMap),
         _ => None,
     }
 }

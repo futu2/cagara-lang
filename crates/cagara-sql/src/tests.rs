@@ -4611,6 +4611,43 @@ fn a_generator_stage_is_wrapped_before_a_join() {
     );
 }
 
+/// `listFlatMap` maps to a list and flattens one level with the target's own
+/// function; PostgreSQL and BigQuery have no such function and refuse.
+#[test]
+fn a_list_can_be_flat_mapped_on_the_targets_with_flatten() {
+    let src = concat!(
+        "t : query { xs = list int } = table \"s\" \"t\"\n",
+        "q = t & select { ys = listFlatMap (x => [x, x + 1]) .xs }\n",
+    );
+    assert_eq!(
+        dialect(src, "q", "duckdb").unwrap(),
+        "SELECT flatten(list_transform(xs, lambda cagara_elem_1: \
+         list_value(cagara_elem_1, (cagara_elem_1 + 1)))) AS ys FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "q", "trino").unwrap(),
+        "SELECT flatten(transform(xs, cagara_elem_1 -> ARRAY[cagara_elem_1, (cagara_elem_1 + 1)])) \
+         AS ys FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "q", "spark").unwrap(),
+        "SELECT flatten(transform(xs, cagara_elem_1 -> array(cagara_elem_1, (cagara_elem_1 + 1)))) \
+         AS ys FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "q", "clickhouse").unwrap(),
+        "SELECT arrayFlatten(arrayMap(cagara_elem_1 -> array(cagara_elem_1, (cagara_elem_1 + 1)), \
+         xs)) AS ys FROM s.t SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
+    );
+    for d in ["postgres", "bigquery"] {
+        let e = dialect(src, "q", d).unwrap_err();
+        assert!(
+            e.contains("`listFlatMap` needs a target with a native flatten"),
+            "{d}: {e}"
+        );
+    }
+}
+
 /// BigQuery's array vocabulary is its own: `[…]` literals, `ARRAY_LENGTH`,
 /// `value IN (SELECT v FROM UNNEST(xs) AS v)`, `SAFE_OFFSET`, and an UNNEST
 /// whose alias names the element. It has no lambda, so `listMap`/`listFilter`

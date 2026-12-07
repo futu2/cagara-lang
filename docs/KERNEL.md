@@ -54,7 +54,7 @@ dialect decision, and a regression. Every row is a promise.
 | `__nullsFirst` | put NULLs first in a sort key | the default (last) is not spellable on a key, and this modifies a value rather than an expression |
 | `__arrayAggBy` | an array aggregate with sort keys inside the call | SQL's `ARRAY_AGG(x ORDER BY k)` shape is an argument of the call |
 | `__rename` | rename one column | a key-level rename; `select` drops the rest and `update` appends |
-| `__list` | `__list:map` / `__list:filter`: apply a function to every element | the function is a compile-time value applied to a symbolic element; a `sql` template receives values, not functions, and the lambda/subquery spelling is the backend's |
+| `__list` | `__list:map` / `:filter` / `:flatMap`: apply a function to every element | the function is a compile-time value applied to a symbolic element; a `sql` template receives values, not functions, and the lambda/subquery spelling is the backend's |
 
 ## What is deliberately not here
 

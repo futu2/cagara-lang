@@ -308,6 +308,17 @@ listMap : (expr ?g ?r ?a -> expr ?g ?r ?b) -> expr ?g ?r (list ?a) -> expr ?g ?r
 listFilter : (expr ?g ?r ?a -> expr ?g ?r bool) -> expr ?g ?r (list ?a) -> expr ?g ?r (list ?a) =
   primitive "__list:filter"
 
+--- `listFlatMap f xs` — apply `f` to every element and concatenate the lists it
+--- returns, in order: `listFlatMap (x => [x, x]) .xs` doubles every element.
+---
+--- One symbolic element is still enough: `f` returns a `list ?b`, and the
+--- target's own flatten (`flatten`, `arrayFlatten`, …) concatenates the results.
+--- PostgreSQL has no flatten for a computed array and refuses; so does BigQuery,
+--- which has no lambda.
+listFlatMap : (expr ?g ?r ?a -> expr ?g ?r (list ?b))
+    -> expr ?g ?r (list ?a)
+    -> expr ?g ?r (list ?b) = primitive "__list:flatMap"
+
 --- `lift f x` — apply a function to the value inside a `maybe`: `nothing` stays
 --- `nothing`, `just v` becomes `just (f v)`. The result is a `maybe`, so a
 --- missing value never flows into a place that expects a present one — and a

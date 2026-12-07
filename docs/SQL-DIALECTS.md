@@ -113,10 +113,11 @@ there. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a L
 Trino/Presto/Athena and BigQuery `CROSS JOIN UNNEST(...)`, ClickHouse `ARRAY JOIN xs AS value`, and
 Spark/Databricks `LATERAL VIEW explode(xs) t AS value`.
 
-`listMap`/`listFilter` need the target to run a lambda: DuckDB uses
+`listMap`/`listFilter`/`listFlatMap` need the target to run a lambda (and, for the flat map, a
+native flatten of an array of arrays): DuckDB uses
 `list_transform`/`list_filter` with the current `lambda x: …`; Trino/Presto/Athena and
 Spark/Databricks use `transform`/`filter` with `x -> …`; ClickHouse uses
-`arrayMap`/`arrayFilter` with the lambda first. PostgreSQL, which has no lambda, lowers to an
+`arrayMap`/`arrayFilter`/`arrayFlatten(arrayMap(…))` with the lambda first. PostgreSQL, which has no lambda, lowers to an
 ordered scalar subquery over `generate_subscripts(xs, 1)` with `array_agg`, and coalesces the
 empty result to `'{}'` (array_agg is NULL on no rows). ANSI and BigQuery have the array type but no
 lambda, so they refuse with a message naming the targets that have one. A list produced by `arrayAgg` in the

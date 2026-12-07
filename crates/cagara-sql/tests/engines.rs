@@ -2729,7 +2729,9 @@ fn a_list_query_runs_on_duckdb() {
                    & agg {{ k = group .user_id, xs = arrayAgg .id }} \
                    & select {{ n = listLength .xs, has = listContains .xs 10 }}\n\
          list_round = orders & agg {{ xs = arrayAgg .id }} & unnest .xs \
-                    & select {{ id = .value }}\n"
+                    & select {{ id = .value }}\n\
+         list_flat = orders & where (.id == 10) \
+                   & select {{ ys = listFlatMap (x => [1, 2]) [.id] }}\n"
     );
     let ws = Workspace::from_source(&src);
     assert!(ws.diags.is_empty(), "{:?}", ws.diags);
@@ -2738,7 +2740,13 @@ fn a_list_query_runs_on_duckdb() {
         dialect: Dialect::from_str("duckdb").expect("dialect"),
         ..Options::default()
     };
-    for name in ["list_agg", "list_lit", "list_ops", "list_round"] {
+    for name in [
+        "list_agg",
+        "list_lit",
+        "list_ops",
+        "list_round",
+        "list_flat",
+    ] {
         let (_, rel) = rels
             .iter()
             .find(|(n, _)| n == name)

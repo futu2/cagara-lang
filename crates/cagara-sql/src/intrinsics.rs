@@ -105,6 +105,9 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     if let Some(msg) = list_lambda_refusal(&upper, to) {
         return Err(msg);
     }
+    if let Some(msg) = list_flatmap_refusal(&upper, to) {
+        return Err(msg);
+    }
     if let Some(msg) = decimal_refusal(&upper, to) {
         return Err(msg);
     }
@@ -1043,6 +1046,71 @@ fn no_list(name: &str, d: Dialect) -> String {
     )
 }
 
+/// `listFlatMap` on a target with a native flatten of an array of arrays.
+fn list_flatmap(f: Fam, to: Dialect, list: Expr, body: Expr, param: String) -> Option<Expr> {
+    match f {
+        Fam::Duck => Some(func(
+            "flatten",
+            vec![func(
+                "list_transform",
+                vec![list, duckdb_lambda(param, body)],
+            )],
+        )),
+        Fam::Trino | Fam::Spark => Some(func(
+            "flatten",
+            vec![func(
+                "transform",
+                vec![
+                    list,
+                    Expr::Lambda {
+                        params: vec![param],
+                        body: Box::new(body),
+                    },
+                ],
+            )],
+        )),
+        Fam::Ansi if matches!(to, Dialect::ClickHouse) => Some(func(
+            "arrayFlatten",
+            vec![func(
+                "arrayMap",
+                vec![
+                    Expr::Lambda {
+                        params: vec![param],
+                        body: Box::new(body),
+                    },
+                    list,
+                ],
+            )],
+        )),
+        _ => None,
+    }
+}
+
+/// The refusal for `listFlatMap` on a list target with no native flatten.
+fn list_flatmap_refusal(name: &str, to: Dialect) -> Option<String> {
+    if name != "CAGARA_LIST_FLATMAP" {
+        return None;
+    }
+    let supported = matches!(
+        to,
+        Dialect::DuckDb
+            | Dialect::Trino
+            | Dialect::Presto
+            | Dialect::Athena
+            | Dialect::Spark
+            | Dialect::Databricks
+            | Dialect::ClickHouse
+    );
+    (!supported && has_list(to)).then(|| {
+        concat!(
+            "`listFlatMap` needs a target with a native flatten of an array of arrays; ",
+            "DuckDB, Trino, Spark and ClickHouse have one, and this target does not. ",
+            "`listMap` still works there"
+        )
+        .to_string()
+    })
+}
+
 /// The refusal for a list function that needs the target to run a lambda.
 ///
 /// `list` itself is wider: ANSI has the type but no lambda, so its answer is
@@ -1136,6 +1204,7 @@ fn list_refusal(name: &str, d: Dialect) -> Option<String> {
         "CAGARA_LIST_AT" => "`listAt`",
         "CAGARA_LIST_MAP" => "`listMap`",
         "CAGARA_LIST_FILTER" => "`listFilter`",
+        "CAGARA_LIST_FLATMAP" => "`listFlatMap`",
         "CAGARA_UNNEST" => "`unnest`",
         _ => return None,
     };
@@ -1807,6 +1876,12 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
                 right: Box::new(a[1].clone()),
             },
         },
+        ("CAGARA_LIST_FLATMAP", 4) => {
+            let Expr::StringLiteral(param) = &a[2] else {
+                return None;
+            };
+            list_flatmap(f, to, a[0].clone(), a[1].clone(), param.clone())?
+        }
         ("CAGARA_LIST_MAP" | "CAGARA_LIST_FILTER", 4) => {
             let (Expr::StringLiteral(param), Expr::StringLiteral(index)) = (&a[2], &a[3]) else {
                 return None;

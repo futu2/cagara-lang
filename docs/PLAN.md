@@ -99,7 +99,9 @@ returns NULL on an empty list, so `'{}'` is the other branch. `listFilter` is th
 same lowering with a `bool` body. A list produced by an aggregate in the *same*
 stage is refused: the aggregate is not a column yet, and the lambda cannot read it
 there; an `agg` followed by a stage that maps the resulting column is the spelling.
-`flatMap` would need a second quantified expression and is a separate step.
+`listFlatMap` followed: the function returns a `list ?b` and the target's native
+flatten concatenates the packets, so no second quantified expression is needed.
+PostgreSQL and BigQuery have no such flatten and refuse.
 
 `unnest` is lowered on every list target. The Trino spelling is
 `CROSS JOIN UNNEST(xs) AS t(value)`, which sqlglot cannot build past the table

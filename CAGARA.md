@@ -685,8 +685,8 @@ Two things remain narrower than the type: `unnest` is lowered everywhere the lis
 Spark and Databricks sort collected structs with a comparator. `arrayAgg` (unordered)
 works everywhere the type does.
 
-`listMap f xs` applies `f` to every element and `listFilter p xs` keeps the elements where `p`
-holds, both in the list's order:
+`listMap f xs` applies `f` to every element, `listFilter p xs` keeps the elements where `p`
+holds, and `listFlatMap f xs` concatenates the lists `f` returns, all in the list's order:
 
 ```cagara
 t : query { id = int, xs = list int, factor = int } = table "public" "t"
@@ -694,12 +694,14 @@ t : query { id = int, xs = list int, factor = int } = table "public" "t"
 doubled = t & select { ys = listMap (x => x * 2) .xs }
 scaled  = t & select { ys = listMap (x => x * .factor) .xs }   -- the closure reads the row
 large   = t & select { ys = listFilter (x => x > 10) .xs }
+twice   = t & select { ys = listFlatMap (x => [x, x]) .xs }
 ```
 
 The function is compile-time Cagara, applied to a symbolic element, so it can be a lambda, a
 prelude function, or the caller's own definition. The body may read the enclosing row. PostgreSQL
 has no lambda, so it lowers to a subquery over the list's indexes (ordered, and `'{}'` for an empty
-list); DuckDB lowers to `list_transform`/`list_filter`. A list built by an aggregate in the same
+list); DuckDB lowers to `list_transform`/`list_filter`/`flatten`. `listFlatMap` needs a native flatten of
+an array of arrays, so PostgreSQL and BigQuery refuse it. A list built by an aggregate in the same
 stage is refused — put `agg` in one stage and the list function in the next, so the array is a
 column.
 

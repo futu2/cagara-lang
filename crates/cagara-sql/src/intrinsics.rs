@@ -1,15 +1,18 @@
 //! Cagara date and string intrinsics, lowered per dialect.
 //!
-//! sqlglot-rust 0.13.0 now chooses most target spellings itself: `STRPOS`,
-//! `CURRENT_TIMESTAMP`, SQLite's `EXTRACT`, date arithmetic, and date
-//! formatting/truncation are generated per target, so those no longer live
-//! here. What remains is the residue it cannot choose — keeping a date a
-//! `date` after arithmetic or truncation (PostgreSQL answers a timestamp,
-//! SQLite's `CAST(… AS DATE)` is numeric affinity, and ClickHouse has no
-//! `TIMESTAMP` type), ClickHouse's four rejected `EXTRACT` fields, the
-//! language's format vocabulary, `TRY_CAST` on targets that lack it, and
-//! width-correct casts. `daysBetween` builds the typed `DateDiff`; the
-//! intrinsic only casts a string-literal operand to a date.
+//! sqlglot-rust 0.13.1 now chooses most target spellings itself: `STRPOS`,
+//! `CURRENT_TIMESTAMP`, `EXTRACT` (including ClickHouse's `to*` forms and each
+//! target's day/week numbering), date arithmetic, date formatting/truncation,
+//! and the type names inside a `CAST` (`SIGNED`, `INTEGER`, `INT64`, `FLOAT64`,
+//! `FLOAT`, `DOUBLE PRECISION`), so those no longer live here. What remains is
+//! the residue it cannot choose — keeping a date a `date` after arithmetic or
+//! truncation (PostgreSQL answers a timestamp, SQLite's `CAST(… AS DATE)` is
+//! numeric affinity, and ClickHouse has no `TIMESTAMP` type), T-SQL's civil
+//! timestamp (`DATETIME2`, not the `TIMESTAMP` token), the language's format
+//! vocabulary, `TRY_CAST` on targets that lack it, a BigQuery `NUMERIC` cast
+//! that cannot carry `(p, s)`, and the scalar function names upstream has no
+//! row for. `daysBetween` builds the typed `DateDiff`; the intrinsic only casts
+//! a string-literal operand to a date.
 //! A date function's target type and field are part of its **name**:
 //! `CAGARA_ADD_DATE_MONTH(x, n)`. Neither can be an argument — `date` versus
 //! `timestamp` is the operand's own type, and a field is not an expression — so
@@ -106,6 +109,9 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
         return Err(msg);
     }
     if let Some(msg) = decimal_refusal(&upper, to) {
+        return Err(msg);
+    }
+    if let Some(msg) = decimal_cast_refusal(&upper, to) {
         return Err(msg);
     }
     // BigQuery has no `FILTER (WHERE …)`, and a portable `CASE` argument would
@@ -1910,6 +1916,34 @@ fn decimal_refusal(name: &str, d: Dialect) -> Option<String> {
     })
 }
 
+/// The refusal for a decimal cast on a target whose `CAST` cannot carry a
+/// precision.
+///
+/// BigQuery's decimal type is `NUMERIC`, fixed at 38 significant digits with 9
+/// after the point. A `CAST` target there is the bare name — `CAST(x AS
+/// NUMERIC(10, 2))` is rejected — so the declared precision and scale cannot be
+/// written at all. sqlglot-rust 0.13.1 refuses the parameterised cast rather
+/// than silently dropping it; this refusal is the same answer, stated before the
+/// statement is generated instead of after. A `decimal p s` column is still
+/// readable on BigQuery: the limitation is the cast, not the type.
+fn decimal_cast_refusal(name: &str, d: Dialect) -> Option<String> {
+    let what = match name {
+        "CAGARA_TO_DECIMAL" => "`toDecimal`",
+        "CAGARA_TRY_DECIMAL" => "`tryDecimal`",
+        _ => return None,
+    };
+    (d == Dialect::BigQuery).then(|| {
+        format!(
+            "{what} cannot state a precision on BigQuery: a `CAST` target there is \
+             plain `NUMERIC`, fixed at 38 digits with 9 after the point, and \
+             `NUMERIC(p, s)` is not accepted in a cast. Dropping the parameters would \
+             keep more fractional digits than `decimal p s` promises, so the cast is \
+             refused; a `decimal` column can still be read directly, and `toFloat` is \
+             the cast for a value that is a binary float"
+        )
+    })
+}
+
 /// The refusal for `unnest`, which is a relational node rather than a template:
 /// the lowerer emits its SQL directly, so it asks here for the wording.
 pub(crate) fn unnest_refusal(d: Dialect) -> Option<String> {
@@ -2190,7 +2224,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         return Some(match unit_prefix(name) {
             "ADD" => add(ts, unit, date_arg(a[0].clone(), f), a[1].clone(), f, to)?,
             "TRUNC" => trunc(ts, unit, date_arg(a[0].clone(), f), f, to)?,
-            _ => part(ts, unit, a[0].clone(), f, to)?,
+            _ => part(ts, unit, a[0].clone(), f)?,
         });
     }
     Some(match (name, a.len()) {
@@ -2232,12 +2266,13 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
                 scale: num(2),
             },
         ),
-        // Widths follow the language: `int` is 64-bit, so a cast to it is
-        // `BIGINT`, not the 32-bit `INT` that PostgreSQL, MySQL, DuckDB and
-        // T-SQL would otherwise produce. `float` is an IEEE double, so the
-        // target is `DOUBLE PRECISION` / `DOUBLE` / `FLOAT` / `FLOAT64` as the
-        // engine spells it.
-        ("CAGARA_TO_INT", 1) => cast(a[0].clone(), int_type(f)),
+        // Widths follow the language: `int` is 64-bit, so the cast is to a
+        // 64-bit integer rather than the 32-bit `INT` PostgreSQL, MySQL, DuckDB
+        // and T-SQL would otherwise produce. `float` is an IEEE double. The
+        // *names* are sqlglot's now (`SIGNED`, `INTEGER`, `INT64`, `FLOAT`,
+        // `REAL`, `FLOAT64`, `BINARY_DOUBLE`, `DOUBLE PRECISION`); only Cagara's
+        // own `ansi` keeps its `DOUBLE PRECISION` word here.
+        ("CAGARA_TO_INT", 1) => cast(a[0].clone(), DataType::BigInt),
         ("CAGARA_TRUNC_INT", 1) => trunc_int(a[0].clone(), f),
         // `LOG10` is the spelling on DuckDB, SQLite, MariaDB, Trino and Snowflake;
         // these targets name it otherwise, and one has no base-10 logarithm at all.
@@ -2283,7 +2318,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         },
         ("CAGARA_LOG10", 1) => log10(a[0].clone(), f)?,
         ("CAGARA_LOG2", 1) => log2(a[0].clone(), f)?,
-        ("CAGARA_RANDOM", 0) => random(f)?,
+        ("CAGARA_RANDOM", 0) => random(to)?,
         ("CAGARA_ASCII", 1) => match f {
             // The name differs and the *answer* is the same: the code point of the
             // first character. SQLite and Trino call it `UNICODE`/`CODEPOINT`, which
@@ -2325,7 +2360,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         // the intrinsic receives `(s, n)` — the order every target wants.
         ("CAGARA_REPEAT", 2) => repeat(a[0].clone(), a[1].clone(), f)?,
         ("CAGARA_REVERSE", 1) => reverse(a[0].clone(), f)?,
-        ("CAGARA_TO_FLOAT", 1) => cast(a[0].clone(), float_type(f)),
+        ("CAGARA_TO_FLOAT", 1) => cast(a[0].clone(), float_type(to)),
         // `ROUND(x, d)` is a `numeric` function on PostgreSQL: there is no
         // `round(double precision, integer)`, so a `float` argument is a runtime error
         // (`function round(double precision, integer) does not exist`) rather than
@@ -2355,7 +2390,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         // differ from each other (SQLite answers `0` for `'abc'`, PostgreSQL raises).
         // Building the node here is what lets `try_cast_for` decide per target.
         ("CAGARA_TRY_INT", 1) => try_cast_for(a[0].clone(), DataType::BigInt, f),
-        ("CAGARA_TRY_FLOAT", 1) => try_cast_for(a[0].clone(), float_type(f), f),
+        ("CAGARA_TRY_FLOAT", 1) => try_cast_for(a[0].clone(), float_type(to), f),
         ("CAGARA_TRY_DATE", 1) => try_cast_for(a[0].clone(), DataType::Date, f),
         ("CAGARA_TRY_TIMESTAMP", 1) => try_cast_for(a[0].clone(), timestamp(f), f),
         ("CAGARA_TRY_DECIMAL", 3) => try_cast(
@@ -2902,7 +2937,7 @@ fn trunc(ts: bool, unit: &str, x: Expr, f: Fam, to: Dialect) -> Option<Expr> {
     })
 }
 
-fn part(ts: bool, unit: &str, x: Expr, f: Fam, to: Dialect) -> Option<Expr> {
+fn part(ts: bool, unit: &str, x: Expr, f: Fam) -> Option<Expr> {
     let ok = match unit {
         "YEAR" | "QUARTER" | "MONTH" | "DAY" | "DOW" | "DOY" => true,
         // A date has no time of day, so these three need a timestamp. `SECOND` was
@@ -2919,34 +2954,11 @@ fn part(ts: bool, unit: &str, x: Expr, f: Fam, to: Dialect) -> Option<Expr> {
         "DOY" => DateTimeField::DayOfYear,
         u => field(u)?,
     };
-    if to == Dialect::ClickHouse {
-        // ClickHouse 24.8 rejects `EXTRACT` for WEEK/DOW/DOY/EPOCH, and the
-        // `to*` functions are the spelling for every field Cagara exposes.
-        // `toDayOfWeek` is 1 = Monday .. 7 = Sunday, while the language promises
-        // 0 = Sunday, so the modulo restates that contract.
-        let name = match unit {
-            "YEAR" => "toYear",
-            "QUARTER" => "toQuarter",
-            "MONTH" => "toMonth",
-            "DAY" => "toDayOfMonth",
-            "DOY" => "toDayOfYear",
-            "DOW" => "toDayOfWeek",
-            "HOUR" => "toHour",
-            "MINUTE" => "toMinute",
-            "SECOND" => "toSecond",
-            _ => return None,
-        };
-        let e = func(name, vec![x]);
-        return Some(if unit == "DOW" {
-            bin(e, BinaryOperator::Modulo, n("7"))
-        } else {
-            e
-        });
-    }
-    // Every other target now has its field's spelling in sqlglot-rust: the
-    // per-family table that used to live here duplicated 0.13.0, including the
-    // DOW/DOY numbering and SQLite's `STRFTIME` rewrite. PostgreSQL's `EXTRACT`
-    // is the one that is still numeric rather than an integer.
+    // Every target now has its field's spelling in sqlglot-rust: 0.13.1 added
+    // ClickHouse's `toISOWeek`/`toDayOfWeek(x, 2)`/`toDayOfYear`, so the
+    // per-family table that used to live here is gone, including the DOW/DOY
+    // numbering and SQLite's `STRFTIME` rewrite. PostgreSQL's `EXTRACT` is the
+    // one that is still numeric rather than an integer.
     let extracted = Expr::Extract {
         field,
         expr: Box::new(x),
@@ -3041,9 +3053,9 @@ fn idiv(a: Expr, b: Expr, f: Fam, to: Dialect) -> Expr {
         Fam::Mysql | Fam::Snowflake => {
             let rem = bin(atomic(a.clone()), BinaryOperator::Modulo, atomic(b.clone()));
             let exact = slash(bin(atomic(a), BinaryOperator::Minus, atomic(rem)), b);
-            // MySQL casts to SIGNED, not BIGINT.
+            // MySQL casts a 64-bit integer to `SIGNED`, which sqlglot now spells.
             if f == Fam::Mysql {
-                cast(exact, DataType::UserDefined("SIGNED".into()))
+                cast(exact, DataType::BigInt)
             } else {
                 func("TRUNC", vec![exact])
             }
@@ -3183,7 +3195,8 @@ fn reverse(text: Expr, f: Fam) -> Option<Expr> {
 }
 
 /// A float in `[0, 1)`, on the targets that spell it that way.
-fn random(f: Fam) -> Option<Expr> {
+fn random(to: Dialect) -> Option<Expr> {
+    let f = fam(to);
     match f {
         // SQLite's `random()` is a signed 64-bit integer, not a double in `[0, 1)`, so
         // dividing it by 2^63 is negative about half the time — measured. Masking off
@@ -3194,7 +3207,7 @@ fn random(f: Fam) -> Option<Expr> {
                 BinaryOperator::BitwiseAnd,
                 n("2147483647"),
             );
-            let scaled = cast(masked, float_type(Fam::Sqlite));
+            let scaled = cast(masked, DataType::Double);
             Some(bin(
                 atomic(scaled),
                 BinaryOperator::Divide,
@@ -3234,29 +3247,16 @@ fn timestamp(f: Fam) -> DataType {
 
 /// The SQL type that holds an IEEE-754 double, in the target's spelling.
 ///
-/// `FLOAT` is not that type everywhere: it is single precision on MySQL and
-/// DuckDB, and T-SQL spells the double as `FLOAT` rather than `DOUBLE`.
-fn float_type(f: Fam) -> DataType {
-    match f {
-        Fam::Ansi => DataType::UserDefined("DOUBLE PRECISION".into()),
-        Fam::Mysql | Fam::Sqlite | Fam::Duck | Fam::Snowflake | Fam::Trino | Fam::Spark => {
-            DataType::Double
-        }
-        Fam::Tsql => DataType::Float,
-        Fam::BigQuery => DataType::UserDefined("FLOAT64".into()),
-    }
-}
-
-/// The SQL type that holds a 64-bit integer, in the target's spelling.
-///
-/// MySQL and MariaDB do not accept `BIGINT` as a `CAST` target — measured on
-/// MariaDB 11.4: `CAST(1 AS BIGINT)` is a syntax error, and the target they read
-/// is `SIGNED`. The same rule was already applied in `idiv`; this makes every
-/// integer cast use it rather than only that one.
-fn int_type(f: Fam) -> DataType {
-    match f {
-        Fam::Mysql => DataType::UserDefined("SIGNED".into()),
-        _ => DataType::BigInt,
+/// sqlglot-rust 0.13.1 spells this per target inside a `CAST` — `FLOAT` on
+/// T-SQL, `REAL` on SQLite, `FLOAT64` on BigQuery, `BINARY_DOUBLE` on Oracle and
+/// `DOUBLE PRECISION` for the PostgreSQL family — so the only spelling left is
+/// Cagara's own ANSI, whose portable word for a double is the standard
+/// `DOUBLE PRECISION` rather than the bare `DOUBLE` upstream emits for an
+/// unspecified target.
+fn float_type(to: Dialect) -> DataType {
+    match to {
+        Dialect::Ansi => DataType::UserDefined("DOUBLE PRECISION".into()),
+        _ => DataType::Double,
     }
 }
 
@@ -3267,10 +3267,10 @@ fn int_type(f: Fam) -> DataType {
 /// `TRUNCATE`) makes the result the same everywhere before the cast.
 fn trunc_int(e: Expr, f: Fam) -> Expr {
     match f {
-        Fam::Mysql => cast(func("TRUNCATE", vec![e, n("0")]), int_type(f)),
+        Fam::Mysql => cast(func("TRUNCATE", vec![e, n("0")]), DataType::BigInt),
         // SQLite and T-SQL cast truncates toward zero already.
-        Fam::Sqlite | Fam::Tsql => cast(e, int_type(f)),
-        _ => cast(func("TRUNC", vec![e]), int_type(f)),
+        Fam::Sqlite | Fam::Tsql => cast(e, DataType::BigInt),
+        _ => cast(func("TRUNC", vec![e]), DataType::BigInt),
     }
 }
 
@@ -3410,8 +3410,9 @@ fn pg_try_cast(e: Expr, data_type: DataType) -> Expr {
         DataType::BigInt => "^[+-]?[0-9]+$",
         DataType::Date => "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
         DataType::Timestamp { .. } => "^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}$",
-        // Everything else reaching here is a float: `DOUBLE PRECISION` is a
-        // `UserDefined` name in this crate, so it cannot be matched by variant.
+        // Everything else reaching here is a float: ANSI's `DOUBLE PRECISION`
+        // is a `UserDefined` name in this crate, so it cannot be matched by
+        // variant.
         _ => "^[+-]?([0-9]+[.])?[0-9]+$",
     };
     // `x ~ 'p'` — PostgreSQL's POSIX match, which `RegexpLike` is documented to emit
@@ -3521,7 +3522,7 @@ fn sqlite_try_number(e: Expr, float: bool) -> Expr {
         cast(
             e,
             if float {
-                float_type(Fam::Sqlite)
+                DataType::Double
             } else {
                 DataType::BigInt
             },

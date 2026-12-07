@@ -319,11 +319,14 @@ different intrinsic spelling or semantic adjustment.
 ## Why the date and string intrinsics are spelled in Rust
 
 It is tempting to write the prelude's date and string operations as ANSI SQL
-and let `sqlglot-rust` transpile them. The pinned version (**0.13.0**) now does
+and let `sqlglot-rust` transpile them. The pinned version (**0.13.1**) now does
 most of it: `POSITION`/`STRPOS` take each target's function and argument order,
 SQLite gets `CURRENT_TIMESTAMP`, `GREATEST`/`LEAST` and a `STRFTIME`-based
-`EXTRACT`, date arithmetic keeps its operand on PostgreSQL and the Hive family,
-and the date format/truncation functions are chosen per target. That is why
+`EXTRACT` (including ClickHouse's `to*` forms and `dateDiff`), date arithmetic
+keeps its operand on PostgreSQL and the Hive family, the date
+format/truncation functions are chosen per target, and a `CAST` target is
+spelled in each target's own type names (`SIGNED`, `INTEGER`, `INT64`, `FLOAT64`, `FLOAT`,
+`NUMERIC`, `DOUBLE PRECISION`, `NUMBER(19)`, `BINARY_DOUBLE`). That is why
 `CAGARA_STRPOS` and `CAGARA_NOW` were deleted: the prelude writes `STRPOS($2,
 $1)` and `CURRENT_TIMESTAMP`, and the backend spells them.
 
@@ -337,10 +340,6 @@ What still needs a Rust intrinsic is the residue:
   cannot. ClickHouse is the same problem from the other side: it has no
   `TIMESTAMP` type, so `dateAdd`/`toStartOf*` are used to keep the operand's own
   date/time type without a cast.
-- **ClickHouse's four `EXTRACT` fields.** 24.8 parses `EXTRACT` for `YEAR` …
-  `MILLISECOND` but rejects `WEEK`, `DOW`, `DOY` and `EPOCH`. Cagara's
-  `CAGARA_PART_*` uses `to*` there; the pending upstream fix adds exactly those
-  four, after which the name can be delegated like the other targets.
 - **The format vocabulary.** `parseDate "%Y-%m-%d"`, `formatTimestamp`, and the
   other two pattern functions are a language-level vocabulary that is translated
   once for every target. SQLite and T-SQL have no format-driven parser at all,
@@ -360,20 +359,33 @@ What still needs a Rust intrinsic is the residue:
     when `x` is all digits — so `CAST` only runs on input that would succeed.
   - **PostgreSQL** has no `TRY_CAST` either — `TRY_CAST(x AS DATE)` is a syntax
     error there, measured on PGlite and on 16.4, not a NULL — and there the
-    intrinsic emulates it with `pg_input_is_valid` (PostgreSQL 16+). The generic
+    intrinsic emulates it with a shape test (`x ~ '^…$'`) beside the cast,
+    because `pg_input_is_valid` needs PostgreSQL 16 and this project does not
+    require it. The generic
     `ansi` target keeps `TRY_CAST` as the loose spelling.
 
   A template that spells `TRY_CAST` itself is refused at compile time on both
   targets, with a message saying which of the two to use instead. Letting it
   through would emit SQL the server rejects — measured: `sqlite> SELECT
   TRY_CAST('abc' AS INTEGER);` is `Parse error: near "AS": syntax error`.
-- **Widths and spellings.** `CAGARA_TO_INT` and `CAGARA_TO_FLOAT` cast to the
-  language's widths (64-bit `int`, a 64-bit double), not the engine's default
-  `INT`/`FLOAT`; MySQL still spells its integer cast `SIGNED`, and 0.13.0 keeps
-  `BIGINT`. `CAGARA_TRUNC_INT` truncates toward zero, which is Cagara's
-  definition rather than any one target's `CAST`. The `date` versus
-  `timestamp` distinction in the date names is likewise the language's static
-  type, not an SQL spelling.
+- **Widths and spellings.** `CAGARA_TO_INT` and `CAGARA_TO_FLOAT` still pick
+  the language's widths (64-bit `int`, a 64-bit double) rather than the engine's
+  default `INT`/`FLOAT`, but the *names* those widths are written with now come
+  from sqlglot: `BigInt`/`Double` become `SIGNED`, `INTEGER`, `INT64`, `FLOAT`,
+  `REAL`, `FLOAT64`, `BINARY_DOUBLE` or `DOUBLE PRECISION` as the target says.
+  Cagara keeps one override, `DOUBLE PRECISION` for its own portable `ansi`
+  output, because the standard spelling is what portable SQL means.
+  `CAGARA_TRUNC_INT` truncates toward zero, which is Cagara's definition rather
+  than any one target's `CAST`. The `date` versus `timestamp` distinction in the
+  date names is likewise the language's static type, not an SQL spelling.
+- **A decimal cast where the target cannot state a precision.** BigQuery's
+  `NUMERIC` is exact but fixed at 38 digits with 9 after the point, and its
+  `CAST` accepts only the bare name. `toDecimal p s` therefore cannot be written
+  there, and dropping `(p, s)` would keep more fractional digits than the
+  language type promises, so the cast is refused with a message rather than
+  approximated. A `decimal p s` column is still readable on BigQuery; the limit
+  is the cast, not the type. (SQLite is refused for the opposite reason: its
+  `NUMERIC` affinity is not exact at all.)
 
 Re-parsing can still corrupt dialect-specific text: a `sql` template is parsed
 by sqlglot and then rewritten for the target, so dialect-specific text does not
@@ -387,10 +399,9 @@ SQL that the engine would reject.
 **What remains is a backlog of upstream fixes, not of sqlglot's design.** Python
 sqlglot (30.37.0) already generates several of the spellings on the list above;
 the port's README states parity with Python as its goal.
-[`SQLGLOT-UPSTREAM.md`](SQLGLOT-UPSTREAM.md) is the measured list — ClickHouse's
-four `EXTRACT` fields, `TRY_CAST`, `CAST` type spelling, `REPEAT`/`LEFT`/`RIGHT`,
-SQLite interval arithmetic and `MOD`/`DIV` — with the intrinsic each item
-retires. When
+[`SQLGLOT-UPSTREAM.md`](SQLGLOT-UPSTREAM.md) is the measured list — `TRY_CAST`,
+`REPEAT`/`LEFT`/`RIGHT`, SQLite interval arithmetic and `MOD`/`DIV` — with the
+intrinsic each item retires. When
 a fix lands, the intrinsic is deleted and the prelude writes the ANSI construct.
 
 The exceptions that are Cagara's own semantics — exact decimal averages, the

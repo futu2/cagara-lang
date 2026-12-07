@@ -607,8 +607,8 @@ fn math_helpers_are_available() {
 /// * a bare `UNION` is rejected in favour of `UNION DISTINCT`;
 /// * `/` is float division, `intDiv` is integer; `position` replaces `STRPOS`;
 ///   `char` replaces `CHR`; two-argument `log` does not exist;
-/// * `EXTRACT(part FROM x)` does not exist at all, so the `to*` functions (and
-///   `dateAdd`) are the spelling;
+/// * `EXTRACT(part FROM x)` exists for `YEAR` … `MILLISECOND`, but not for
+///   `WEEK`/`DOW`/`DOY`/`EPOCH`, so the `to*` functions are the spelling there;
 /// * grouping sets are `Emulated` into `UNION ALL` because ClickHouse fills a
 ///   missing key with the type's default rather than NULL;
 /// * `GROUPS` frames and correlated subqueries are refusals.
@@ -630,7 +630,7 @@ fn clickhouse_speaks_its_own_dialect() {
         ("strpos \"b\" .s", "POSITION(s, 'b')"),
         ("chr 65", "char(65)"),
         ("logBase 2.0 8.0", "LN(8.0) / LN(2.0)"),
-        ("dayOfWeek .d", "toDayOfWeek(d) % 7"),
+        ("dayOfWeek .d", "toDayOfWeek(d, 2)"),
         ("truncWeek .d", "toStartOfWeek(d, 1)"),
         ("addMonths 2 .d", "dateAdd(MONTH, 2, d)"),
         ("weekOfYear .d", "toDayOfYear"),
@@ -1756,16 +1756,17 @@ fn date_arithmetic_per_dialect() {
 
 /// `daysBetween` refuses where the typed `DATEDIFF` has no exact translation.
 ///
-/// Before 0.12.0 the prelude's own table wrote a date subtraction for these
-/// three, which was never measured against the engine. A refusal is the honest
-/// answer; the targets that can say `DATEDIFF` still compile.
+/// Before 0.12.0 the prelude's own table wrote a date subtraction for these,
+/// which was never measured against the engine. A refusal is the honest answer;
+/// the targets that can say `DATEDIFF` still compile. ClickHouse moved out of
+/// this list in sqlglot-rust 0.13.1, which added `dateDiff`.
 #[test]
 fn days_between_refuses_where_datediff_has_no_translation() {
     let q = format!("{EVENTS}q = ev & select {{ x = daysBetween .d .d }}\n");
-    for d in ["oracle", "clickhouse"] {
-        let err = dialect(&q, "q", d).expect_err("no exact DATEDIFF translation");
-        assert!(err.contains("DATEDIFF"), "{d}: {err}");
-    }
+    let err = dialect(&q, "q", "oracle").expect_err("no exact DATEDIFF translation");
+    assert!(err.contains("DATEDIFF"), "oracle: {err}");
+    let clickhouse = dialect(&q, "q", "clickhouse").expect("ClickHouse has dateDiff");
+    assert!(clickhouse.contains("dateDiff(DAY, d, d)"), "{clickhouse}");
 }
 
 #[test]
@@ -3730,27 +3731,30 @@ fn a_try_cast_is_guarded_on_postgres() {
     );
 }
 
-/// The decimal cast is spelled the same way in every backend that has the type,
-/// and that is worth pinning: `DECIMAL(10, 2)` is what PostgreSQL, MySQL, Trino,
-/// Spark, BigQuery, Snowflake and T-SQL all read, while DuckDB's second parse of
-/// the same text agrees, so one spelling covers the family.
+/// The decimal cast carries its width, in each target's own type name.
+///
+/// sqlglot-rust 0.13.1 spells the type inside a `CAST`, so T-SQL now says
+/// `NUMERIC(10, 2)` (its synonym for `DECIMAL`) while PostgreSQL, MySQL, Trino,
+/// Spark, Snowflake and DuckDB keep `DECIMAL`. DuckDB agrees either way. The
+/// width itself is Cagara's: the target must not drop it.
 #[test]
-fn a_decimal_cast_says_decimal_everywhere() {
+fn a_decimal_cast_states_its_width() {
     let src = "o : query { total = string } = table \"s\" \"o\"\n\
                q = o & select { x = toDecimal 10 2 .total }\n";
-    for d in [
-        "duckdb",
-        "postgres",
-        "mysql",
-        "trino",
-        "spark",
-        "bigquery",
-        "snowflake",
-        "tsql",
+    // BigQuery is absent on purpose: a `CAST` target there cannot carry a
+    // precision, so `decimal p s` is refused there rather than approximated.
+    for (d, spell) in [
+        ("duckdb", "DECIMAL(10, 2)"),
+        ("postgres", "DECIMAL(10, 2)"),
+        ("mysql", "DECIMAL(10, 2)"),
+        ("trino", "DECIMAL(10, 2)"),
+        ("spark", "DECIMAL(10, 2)"),
+        ("snowflake", "DECIMAL(10, 2)"),
+        ("tsql", "NUMERIC(10, 2)"),
     ] {
         let sql = dialect(src, "q", d).unwrap_or_else(|e| panic!("{d}: {e}"));
         assert!(
-            sql.contains("DECIMAL(10, 2)"),
+            sql.contains(spell),
             "{d}: the width is in the statement\n  {sql}"
         );
     }
@@ -3777,6 +3781,30 @@ fn a_decimal_is_refused_where_it_cannot_be_exact() {
     let e = dialect(src, "q", "sqlite").unwrap_err();
     assert!(e.contains("needs an exact decimal type"), "{e}");
     assert!(e.contains("NUMERIC affinity"), "{e}");
+}
+
+/// BigQuery's `NUMERIC` is exact but its `CAST` cannot carry `(p, s)`.
+///
+/// The target accepts only the bare type name — `CAST(x AS NUMERIC(10, 2))` is a
+/// syntax error — and sqlglot-rust 0.13.1 refuses that cast rather than silently
+/// dropping the parameters. Cagara says the same thing earlier, in terms of the
+/// language type the author wrote, instead of leaving the caller to decode
+/// "does not support parameterized NUMERIC cast targets". A `decimal` column is
+/// still readable there; only the cast to a chosen precision is unavailable.
+#[test]
+fn a_decimal_cast_is_refused_on_bigquery() {
+    let src = "o : query { total = string } = table \"s\" \"o\"\n\
+               q = o & select { x = toDecimal 10 2 .total }\n";
+    let e = dialect(src, "q", "bigquery").expect_err("no parameterised NUMERIC cast");
+    assert!(
+        e.contains("`toDecimal` cannot state a precision on BigQuery"),
+        "{e}"
+    );
+    assert!(e.contains("`decimal p s`"), "{e}");
+    let src = "o : query { total = string } = table \"s\" \"o\"\n\
+               q = o & select { x = tryDecimal 10 2 .total }\n";
+    let e = dialect(src, "q", "bigquery").expect_err("no parameterised NUMERIC cast");
+    assert!(e.contains("`tryDecimal`"), "{e}");
 }
 
 /// `lift` writes the NULL guard, and the function it takes is written once.

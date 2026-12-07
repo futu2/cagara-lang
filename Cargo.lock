@@ -860,9 +860,9 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
 name = "sqlglot-rust"
-version = "0.13.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "131677811058735cc4eb24e2005b6841012d08a4122e28eb46dffe7511912bdb"
+checksum = "9ea3d5dde2096d3cbd2ea3729d11123f6529e042d30d09e76f779dfc0d37ad1a"
 dependencies = [
  "log",
  "serde",

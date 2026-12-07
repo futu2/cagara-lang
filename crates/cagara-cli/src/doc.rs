@@ -21,12 +21,12 @@ use cagara_hir::{check, Workspace};
 use cagara_syntax::docs::{item_doc, module_doc, Docs, FieldDoc};
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const DOC_USAGE: &str = "usage: cagara doc <file.cagara...|-> [--json]
+const DOC_USAGE: &str = "usage: cagara doc <path...|-> [--json]
        cagara doc --prelude [--json]
-       cagara doc <file.cagara...|-> --check    report undocumented definitions (warns, does not fail)";
+       cagara doc <path...|-> --check    report undocumented definitions (warns, does not fail)";
 
 /// One module's documentation, in the shape the renderers read.
 ///
@@ -87,7 +87,37 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         let ws = Workspace::prelude();
         document(&ws, "<prelude>", &opts, &mut documented, &mut failed)?;
     }
+    // A directory means every source under it, exactly as `cagara check` and
+    // `cagara fmt` read one. `doc` used to read each argument directly, so
+    // `cagara doc --check prelude` failed with `Is a directory (os error 21)`
+    // while `cagara fmt --check prelude` walked the same tree — the two commands
+    // disagreed about what a path is, for no reason.
+    //
+    // `-` is stdin and is never walked; it is not a path.
+    let mut files: Vec<(PathBuf, String)> = Vec::new();
     for (path, shown) in &opts.paths {
+        if path == Path::new(crate::STDIN_PATH) {
+            files.push((path.clone(), shown.clone()));
+            continue;
+        }
+        match crate::walk::sources_under(path) {
+            Ok(found) if found.is_empty() => {
+                // Not an error, for the same reason it is not one in `fmt`: a
+                // tree whose sources are elsewhere is a normal thing to point at.
+                eprint!("{shown}: no `.cagara` files under it");
+            }
+            Ok(found) => files.extend(
+                found
+                    .into_iter()
+                    .map(|f| (f.clone(), f.display().to_string())),
+            ),
+            Err(e) => {
+                eprint!("{shown}: {e}");
+                failed = true;
+            }
+        }
+    }
+    for (path, shown) in &files {
         match crate::open_source(path) {
             Ok(ws) => document(&ws, shown, &opts, &mut documented, &mut failed)?,
             Err(e) => {

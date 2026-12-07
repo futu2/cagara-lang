@@ -17,6 +17,22 @@
   `=1.0.154` beside the workspace's pin, so the two could not be updated
   independently and `cargo update` failed once the workspace moved to 1.0.157;
   it now takes the workspace dependency like every other crate.
+- **`cagara build` compiles a tree, not one `main`.** `cagara build <path>...`
+  builds every root query in every source under the paths, in walk order, and
+  prints one `-- path: name` block per query. `--json` is one document for the
+  whole run — `dialect`, `files[].queries[]` and the same `diagnostics` objects
+  `check --json` writes, so a build system needs one parser and a failing run
+  still has an answer on stdout. `--out DIR` writes one file per definition,
+  named `<source stem>.<definition>.sql`, and refuses a stem collision rather
+  than choosing one of the two sources silently; with `--json` the manifest
+  names every file written. A scalar helper is not a query and produces no
+  artifact, so a directory of table declarations builds to nothing and
+  succeeds; a warning is reported and does not fail the run.
+- **`cagara doc` walks a directory.** `cagara doc --check prelude` — the
+  command the manual tells a writer to run — failed with `Is a directory
+  (os error 21)`, while `cagara fmt --check prelude` walked the same tree. The
+  three commands that take a path now agree on what one means: `check`, `fmt`,
+  `doc` and the new `build` walk the sources under it and read no other files.
 
 ## 0.6.0 — 2026-12-07
 

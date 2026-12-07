@@ -259,6 +259,7 @@ between a "harmless" reordering and silently different results.
 | `cagara-sql/tests/engines.rs` | wrong *rows* on real SQLite, DuckDB, PostgreSQL (PGlite), Trino and MariaDB; the SQLite/DuckDB differential runs both optimizer settings |
 | `cagara-sql/tests/fuzz.rs` | a crash, a panic, or non-determinism over generated programs |
 | `cagara-cli/tests/doc*.rs` | the prelude's documentation, and that the manual's code blocks compile |
+| `cagara-cli/tests/build.rs` | the artifacts `cagara build` produces, their JSON document, and that a stem collision writes nothing |
 | `cagara-sql/tests/perf.rs` | a lowering or checking regression in time |
 
 **A recorded expectation is not a derivation.** The differential suite asserted a

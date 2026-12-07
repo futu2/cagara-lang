@@ -111,7 +111,7 @@ anything above it.
 | `cagara-sql` | `Rel` → SQL: `rewrite` (`Rel` → `Rel`), `lower` (`Rel` → `Stage`), `stage` (`Stage` → statement), `dialect` (statement → target), `intrinsics` (the `CAGARA_*` templates) | hir |
 | `cagara-fmt` | source formatting, on the lossless rowan tree | syntax |
 | `cagara-lsp` | diagnostics, hover, completion, code actions, inlay hints, rename, folding ranges, semantic tokens — all read the same `Workspace` the CLI does, and diagnostics also ask `cagara-sql` so the editor shows what the compiler will refuse | hir, sql, syntax, fmt |
-| `cagara-cli` | one module per subcommand (`main` for the file compiler, `fmt`, `check`, `doc`) | everything |
+| `cagara-cli` | one module per subcommand (`main` for the file compiler, `fmt`, `check`, `doc`, `build`) | everything |
 
 Two rules keep that table true, and both are cheap to check:
 

@@ -13,7 +13,14 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-struct Found {
+/// One diagnostic in the shape both `cagara check` and `cagara build` report.
+///
+/// The two commands answer different questions, but a diagnostic is the same
+/// object in both: which file, which position, what the message is, and the fix
+/// when the compiler knows one. Sharing the type is what keeps the JSON a
+/// consumer already parses for `check` valid for `build`.
+#[derive(Clone)]
+pub(crate) struct Found {
     /// `error` or `warning`: only the former fails the run.
     severity: &'static str,
     path: String,
@@ -27,11 +34,56 @@ struct Found {
 }
 
 impl Found {
-    fn text(&self) -> String {
-        let mut line = format!(
-            "{}:{}:{}: {}: {}",
-            self.path, self.line, self.col, self.severity, self.message
-        );
+    /// The report entry for one diagnostic, with its fix text rendered from the
+    /// source it edits.
+    pub(crate) fn from_diag(ws: &Workspace, d: &cagara_hir::workspace::Diag) -> Found {
+        Found {
+            severity: d.severity.as_str(),
+            path: d.path.clone(),
+            line: d.line,
+            col: d.col,
+            message: d.message.clone(),
+            suggestions: fixes(ws, d),
+        }
+    }
+
+    /// Rename the source this report came from.
+    ///
+    /// The workspace canonicalizes the path it loaded, and a command prints the
+    /// name the user typed. Replacing the loaded prefix keeps the rest of the
+    /// rendering — the line, the column, the excerpt — untouched.
+    pub(crate) fn rebase(&mut self, loaded: &str, shown: &str) {
+        if loaded == shown {
+            return;
+        }
+        if let Some(rest) = self.path.strip_prefix(loaded) {
+            self.path = format!("{shown}{rest}");
+        }
+    }
+
+    /// A failure about the path itself rather than a position in a source — a
+    /// directory the walk could not read. `line == 0` is the same "no position"
+    /// convention `Diag` uses, and it renders the same way.
+    pub(crate) fn path_error(path: &str, message: String) -> Found {
+        Found {
+            severity: "error",
+            path: path.to_string(),
+            line: 0,
+            col: 0,
+            message,
+            suggestions: Vec::new(),
+        }
+    }
+
+    pub(crate) fn text(&self) -> String {
+        let mut line = if self.line == 0 {
+            format!("{}: {}: {}", self.path, self.severity, self.message)
+        } else {
+            format!(
+                "{}:{}:{}: {}: {}",
+                self.path, self.line, self.col, self.severity, self.message
+            )
+        };
         for (title, edit) in &self.suggestions {
             line.push_str(&format!("\n  fix: {title}"));
             if !edit.is_empty() {
@@ -43,14 +95,13 @@ impl Found {
 
     /// Whether this diagnostic fails the run. A warning is reported and the
     /// run succeeds: the program compiles and means what its types say.
-    fn fails(&self) -> bool {
+    pub(crate) fn fails(&self) -> bool {
         self.severity == "error"
     }
 
-    /// One JSON object per line, so a consumer can read the stream without a
-    /// parser for the whole document, and a truncated run still yields the
-    /// diagnostics it got to.
-    fn json(&self) -> String {
+    /// The diagnostic as a JSON value: the shape `check --json` writes per line
+    /// and `build --json` puts in its `diagnostics` array.
+    pub(crate) fn value(&self) -> serde_json::Value {
         let fixes: Vec<serde_json::Value> = self
             .suggestions
             .iter()
@@ -64,7 +115,13 @@ impl Found {
             "message": self.message,
             "fixes": fixes,
         })
-        .to_string()
+    }
+
+    /// One JSON object per line, so a consumer can read the stream without a
+    /// parser for the whole document, and a truncated run still yields the
+    /// diagnostics it got to.
+    fn json(&self) -> String {
+        self.value().to_string()
     }
 }
 
@@ -189,36 +246,15 @@ fn check_file(file: &Path) -> Vec<Found> {
     let root_path = ws.modules[ws.root].path.display().to_string();
     let mut found: Vec<Found> = Vec::new();
     for d in &ws.diags {
-        found.push(Found {
-            severity: d.severity.as_str(),
-            path: d.path.clone(),
-            line: d.line,
-            col: d.col,
-            message: d.message.clone(),
-            suggestions: fixes(&ws, d),
-        });
+        found.push(Found::from_diag(&ws, d));
     }
     if ws.diags.is_empty() {
         let tc = check(&ws);
         for e in tc.errors() {
-            found.push(Found {
-                severity: e.diag.severity.as_str(),
-                path: e.diag.path.clone(),
-                line: e.diag.line,
-                col: e.diag.col,
-                message: e.diag.message.clone(),
-                suggestions: fixes(&ws, &e.diag),
-            });
+            found.push(Found::from_diag(&ws, &e.diag));
         }
         for w in tc.warnings() {
-            found.push(Found {
-                severity: w.diag.severity.as_str(),
-                path: w.diag.path.clone(),
-                line: w.diag.line,
-                col: w.diag.col,
-                message: w.diag.message.clone(),
-                suggestions: fixes(&ws, &w.diag),
-            });
+            found.push(Found::from_diag(&ws, &w.diag));
         }
         // And the *compiler's* verdict, not only the checker's.
         //
@@ -242,14 +278,7 @@ fn check_file(file: &Path) -> Vec<Found> {
         // `cagara --only q` refuses came to pass `cagara check`.
         let compiled = compile_checked(&ws, &tc);
         for d in compiled.diagnostics.iter().filter(|d| d.path == root_path) {
-            found.push(Found {
-                severity: d.severity.as_str(),
-                path: d.path.clone(),
-                line: d.line,
-                col: d.col,
-                message: d.message.clone(),
-                suggestions: fixes(&ws, d),
-            });
+            found.push(Found::from_diag(&ws, d));
         }
         for query in &compiled.queries {
             let Err(d) = &query.result else {
@@ -258,14 +287,7 @@ fn check_file(file: &Path) -> Vec<Found> {
             if d.path != root_path {
                 continue;
             }
-            found.push(Found {
-                severity: d.severity.as_str(),
-                path: d.path.clone(),
-                line: d.line,
-                col: d.col,
-                message: d.message.clone(),
-                suggestions: fixes(&ws, d),
-            });
+            found.push(Found::from_diag(&ws, d));
         }
         // And the *SQL* lowering, which is where the remaining errors are.
         //
@@ -296,35 +318,10 @@ fn check_file(file: &Path) -> Vec<Found> {
                 continue;
             };
             // The lowering names the stage that refused, so this points at it.
-            // `diag_span` is the conversion every other diagnostic goes through,
+            // `lowering_diag` is the conversion every command goes through,
             // which keeps the line and column measured against the same text.
-            let d = match loc {
-                Some(l) => ws.diag_span(
-                    l.module,
-                    l.span,
-                    format!("error in `{}`: {message}", query.name),
-                    cagara_hir::workspace::DiagKind::Lowering,
-                ),
-                None => cagara_hir::workspace::Diag {
-                    severity: cagara_hir::workspace::Severity::Error,
-                    kind: cagara_hir::workspace::DiagKind::Lowering,
-                    path: root_path.clone(),
-                    line: 0,
-                    col: 0,
-                    message: format!("error in `{}`: {message}", query.name),
-                    source: String::new(),
-                    width: 0,
-                    suggestions: Vec::new(),
-                },
-            };
-            found.push(Found {
-                severity: d.severity.as_str(),
-                path: d.path.clone(),
-                line: d.line,
-                col: d.col,
-                message: d.message.clone(),
-                suggestions: Vec::new(),
-            });
+            let d = crate::lowering_diag(&ws, &query.name, loc, message);
+            found.push(Found::from_diag(&ws, &d));
         }
     }
     found

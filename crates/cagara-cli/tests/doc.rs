@@ -21,8 +21,13 @@ impl TempDir {
         )
     }
 
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
     fn write(&self, name: &str, src: &str) -> PathBuf {
         let p = self.0.path().join(name);
+        std::fs::create_dir_all(p.parent().expect("a parent")).expect("parents");
         std::fs::write(&p, src).expect("write source");
         p
     }
@@ -374,6 +379,53 @@ fn the_examples_document_every_definition() {
     assert!(
         !stderr(&out).contains("has no doc comment"),
         "{}",
+        stderr(&out)
+    );
+}
+
+/// A directory means every source under it, exactly as `cagara check` and
+/// `cagara fmt` read one.
+///
+/// `doc` used to read each argument directly, so `cagara doc --check prelude`
+/// failed with `Is a directory (os error 21)` while `cagara fmt --check prelude`
+/// walked the same tree. The walk is the fix, and this pins both halves of it:
+/// two files are documented, and a directory of sources is checked.
+#[test]
+fn a_directory_is_every_source_under_it() {
+    let dir = TempDir::new("dir");
+    dir.write("a.cagara", DOCUMENTED);
+    dir.write(
+        "sub/b.cagara",
+        "--! The nested file.\n\
+         \n\
+         rows : query { a = int } = table \"s\" \"t\"\n\
+         \n\
+         --- The nested answer.\n\
+         main = rows & select { y = .a }\n",
+    );
+    let out = doc(dir.path(), &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("The counting file."), "{text}");
+    assert!(text.contains("The nested file."), "{text}");
+    assert_eq!(
+        text.matches("## `main`").count(),
+        2,
+        "one section per file: {text}"
+    );
+}
+
+/// `--check` over a directory is the documented way to ask "what is not
+/// documented yet", and the prelude is a directory of files that are all
+/// documented. Before the walk this was `Is a directory`, an error for the one
+/// command the manual says to run.
+#[test]
+fn check_reads_the_prelude_directory() {
+    let out = doc(&repo_root().join("prelude"), &["--check"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).is_empty(),
+        "the prelude documents every definition: {}",
         stderr(&out)
     );
 }

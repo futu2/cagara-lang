@@ -57,6 +57,7 @@ example, `cagara examples/report.cagara --only adults`.
 - A file's entry point is the definition named `main`, which must be a query and is the one statement `cagara` prints; a file without one is a library and prints nothing.
 - A formatter (`cagara fmt`) and a language server (`cagara lsp`) with diagnostics, hover, go-to-definition, references, highlights, symbols, completion, formatting, quick fixes for the two diagnostic kinds that are mechanical to fix (a bare sort key, a name a "did you mean" resolved) and inlay hints for the inferred type of a definition that does not write one.
 - Documentation carried by the source: `---` above a definition and `--!` above the file, printed by `cagara doc` as markdown or JSON — and shown on hover, so the words are written once. `cagara doc --prelude` prints the whole prelude reference, and `cagara doc --check` lists what is not documented yet.
+- A build mode for a tree of sources: `cagara build` compiles **every** root query under a path, where `cagara file.cagara` compiles one file's `main`. The default prints a `-- path: name` block per query, `--json` is one document for the whole run (diagnostics included) so a build system needs no second parser, and `--out DIR` writes one `<source stem>.<definition>.sql` per definition.
 
 Cagara is intentionally a query language rather than a general-purpose
 language: its types are built in, and users cannot declare new types.
@@ -93,11 +94,16 @@ cagara file.cagara [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]...
                     [--pretty] [--optimize] [--types] [--list]
 cagara -              # read the source from stdin
 cagara fmt [--check] <files...>
-cagara doc <files...|-> [--json] | --prelude | --check
+cagara doc <path...|-> [--json] | --prelude | --check
 cagara check [--json] <path>...
+cagara build [--json] [--out DIR] [--dialect NAME] <path>...
 cagara lsp
 cagara --version
 ```
+
+`check`, `fmt`, `doc` and `build` accept a directory as well as a file: the
+sources under it are the ones with a `.cagara` extension, found by the same
+walk.
 
 `cagara fmt` normalizes line endings to LF and preserves a leading UTF-8 BOM.
 

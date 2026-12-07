@@ -1,15 +1,18 @@
 //! `cagara <file.cagara|-> [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]…
 //! [--pretty] [--optimize] [--types] [--list]`
 //! `cagara fmt [--check] <files...|->`
-//! `cagara doc <files...|-> [--json] | --prelude | --check`
+//! `cagara doc <path...|-> [--json] | --prelude | --check`
+//! `cagara build [--json] [--out DIR] <path>...`
 //! `cagara lsp`
 //!
 //! Prints the SQL for the root file's `main` definition, or with `--only`
 //! another definition; `--types` prints inferred types instead. A file without
 //! `main` is a library and prints nothing. `cagara fmt` formats files in place.
 //! `cagara doc` prints the reference a file carries in its `---` and `--!`
-//! comments. `cagara lsp` runs the language server over stdio.
+//! comments. `cagara build` prints every root query under a path, for a build
+//! system rather than a reader. `cagara lsp` runs the language server over stdio.
 
+mod build;
 mod check;
 mod doc;
 mod fmt;
@@ -55,10 +58,12 @@ const USAGE: &str =
                                    [--param NAME[=VALUE]|NAME:TYPE=VALUE]… [--pretty] [--optimize]
                                    [--types] [--list]
        cagara fmt [--check] <files...>   format files in place (`-` for stdin to stdout)
-       cagara doc <files...|-> [--json]  the reference a file carries in `---` comments
+       cagara doc <path...|-> [--json]   the reference a file carries in `---` comments
        cagara doc --prelude              the built-in prelude, documented
-       cagara doc <files...> --check     list definitions with no doc comment (warns only)
+       cagara doc <path...> --check      list definitions with no doc comment (warns only)
        cagara check [--json] <path>...    report every file under `path` that does not check
+       cagara build [--json] [--out DIR] [--dialect NAME] [--pretty] [--optimize] <path>...
+                                         every root query under `path`, as SQL or JSON
        cagara lsp    run the language server over stdio
        cagara --version";
 
@@ -121,6 +126,9 @@ fn main_inner() -> std::io::Result<ExitCode> {
     }
     if first.as_deref() == Some(OsStr::new("check")) {
         return check::run(rest);
+    }
+    if first.as_deref() == Some(OsStr::new("build")) {
+        return build::run(rest);
     }
     if first.as_deref() == Some(OsStr::new("lsp")) {
         let rest: Vec<OsString> = rest.collect();
@@ -830,22 +838,12 @@ fn report_sql(
         )
         .map_err(|(loc, m)| {
             // A lowering refusal names the stage that caused it, when the IR still
-            // remembers where that was. `diag_span` is the same conversion the
+            // remembers where that was. `lowering_diag` is the same conversion the
             // checker's diagnostics go through, so the line and column are measured
             // against the same text — and a `Loc` in an imported module resolves
             // against that module's file, not this one.
-            match loc {
-                Some(l) => format!(
-                    "{}",
-                    ws.diag_span(
-                        l.module,
-                        l.span,
-                        format!("error in `{name}`: {m}"),
-                        cagara_hir::workspace::DiagKind::Lowering,
-                    )
-                ),
-                None => format!("{shown}: error in `{name}`: {m}"),
-            }
+            let d = lowering_diag(ws, &name, loc, m);
+            rebase_path(&d, &ws.modules[ws.root].path.display().to_string(), &shown)
         }) {
             Ok(sql) => {
                 // One statement per run: `main`, or the one `--only` named.
@@ -938,6 +936,42 @@ fn rebase_path(d: &cagara_hir::workspace::Diag, loaded: &str, shown: &str) -> St
     match rendered.strip_prefix(loaded) {
         Some(rest) => format!("{shown}{rest}"),
         None => rendered,
+    }
+}
+
+/// The diagnostic for a lowering refusal, positioned where the stage that caused
+/// it was written.
+///
+/// `cagara`, `cagara check` and `cagara build` all report refusals from
+/// `cagara_sql`, and the position comes from the `Rel::At` the lowering had
+/// descended to — nothing the caller knows. It is built here once so the three
+/// cannot point at different lines, and so the "no position" fallback stays the
+/// one `Diag` with `line == 0` renders as `path: error: message`.
+pub(crate) fn lowering_diag(
+    ws: &Workspace,
+    query: &str,
+    location: Option<cagara_hir::ir::Loc>,
+    message: String,
+) -> cagara_hir::workspace::Diag {
+    let message = format!("error in `{query}`: {message}");
+    match location {
+        Some(l) => ws.diag_span(
+            l.module,
+            l.span,
+            message,
+            cagara_hir::workspace::DiagKind::Lowering,
+        ),
+        None => cagara_hir::workspace::Diag {
+            severity: cagara_hir::workspace::Severity::Error,
+            kind: cagara_hir::workspace::DiagKind::Lowering,
+            path: ws.modules[ws.root].path.display().to_string(),
+            line: 0,
+            col: 0,
+            message,
+            source: String::new(),
+            width: 0,
+            suggestions: Vec::new(),
+        },
     }
 }
 

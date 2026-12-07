@@ -88,7 +88,7 @@ The four PRs before those.
 | `TRY_CAST` | passed through everywhere | MySQL/SQLite `CAST` with a warning; PostgreSQL left alone | Cagara's contract is NULL on failure: SQLite validates first, PostgreSQL uses a shape regex |
 | a parameterized BigQuery decimal cast | refuses it (checked transpilation) | silently drops `(p, s)` to `NUMERIC` | Cagara refuses earlier, in terms of `decimal p s`, and keeps `decimal` columns readable |
 | ANSI's portable double word | `DOUBLE` for an unspecified target | `DOUBLE PRECISION` | one spelling stays for Cagara's own `ansi` output |
-| `REPEAT`, `LEFT`, `RIGHT` | T-SQL `REPEAT`, Trino `LEFT`, and SQLite keeps all three | mapped; SQLite still has no `REPEAT` | the intrinsic supplies SQLite's exact `hex(zeroblob())` grow and the names those targets lack |
+| `REPEAT`, `LEFT`, `RIGHT` | T-SQL `REPEAT`, Trino `LEFT`, and SQLite keeps all three | mapped; SQLite still has no `REPEAT` | SQLite's exact `hex(zeroblob())` grow and `SUBSTR` arms stay (PR 1 below removes the T-SQL/Trino/Hive names) |
 | SQLite interval arithmetic | `DATE '2024-01-01' + INTERVAL '1' DAY` left unchanged (invalid) | `DATE(DATE('…'), '1 DAY')` | the `CAGARA_ADD_*` SQLite arm |
 | `MOD` / `DIV` | passes through; `DIV` becomes float division | target-specific spellings | Cagara keeps truncated-division semantics; the spelling could move upstream |
 | `LENGTH`, `LPAD`/`RPAD`, `ASCII`/`CHR`, `LOGBASE`/`LOG2`/`LOG10` | partial name map | broader table | P2; small target-specific spellings with an engine test |
@@ -101,11 +101,17 @@ let Cagara stop spelling in Rust.
 
 | order | PR | what 0.13.1 does | Python | impact |
 |---|---|---|---|---|
-| 1 | `REPEAT`/`LEFT`/`RIGHT` | T-SQL `REPEAT`, Trino `LEFT`, SQLite unchanged | mapped; SQLite still has no `REPEAT` | retires `CAGARA_REPEAT`/`LEFT`/`RIGHT` |
+| 1 | `REPEAT`/`LEFT`/`RIGHT` (**submitted**) | T-SQL `REPEAT`, Trino `LEFT`, SQLite unchanged | mapped; SQLite still has no `REPEAT` | T-SQL `REPEAT`, and Trino/Hive `LEFT`/`RIGHT`, can be delegated; SQLite keeps its emulation |
 | 2 | `TRY_CAST` on MySQL/SQLite/PostgreSQL | passes through | `CAST` + warning; SQLite `CAST` is `0`, so a guard is needed | retires `CAGARA_TRY_*`; needs a typed node rather than a spelling |
 | 3 | T-SQL `CAST(x AS TIMESTAMP)` | emits `TIMESTAMP`, which is `ROWVERSION` | `DATETIME2` | retires the T-SQL half of `CAGARA_TO_TIMESTAMP` |
 | 4 | `MOD`/`DIV` spelling | unchanged / float division | target-specific | retires the spelling half of `CAGARA_MOD`/`IDIV` |
 | 5 | SQLite interval arithmetic | unchanged (invalid) | `DATE(x, 'n unit')` | retires part of `CAGARA_ADD_*` |
+
+The first is open as
+[`feat/left-right-repeat`](https://github.com/futu2/sql-glot-rust/compare/master...futu2:feat/left-right-repeat):
+it maps Presto/Trino `LEFT`/`RIGHT` to `SUBSTR`, Hive's to `SUBSTRING`, and
+T-SQL `REPEAT` to `REPLICATE`, all matching Python. It deliberately leaves
+SQLite alone, so Cagara's SQLite emulations stay after it lands.
 
 `LEFT`, `RIGHT` and `REPEAT` are small and measured: SQLite's `LEFT` is
 `SUBSTR` with the negative-length arm preserved, its `RIGHT` is `SUBSTR` from
@@ -135,7 +141,7 @@ type-system change rather than a translation.
 | `DAYS_BETWEEN` | 1 | 1 (literal cast only) |
 | `TO_*`, `TRY_*` | ~9 | ~1 (`TRUNC_INT`, kept for its semantics) |
 | date parse/format | 4 | 4 (language pattern vocabulary) |
-| strings (`LEFT`, `RIGHT`, `REPEAT`, `LENGTH`, `LPAD`, `RPAD`, `LIKE`, `ILIKE`) | 8 | ~5 after PR 1 (`LIKE`/`ILIKE`, T-SQL `LENGTH`, SQLite pads) |
+| strings (`LEFT`, `RIGHT`, `REPEAT`, `LENGTH`, `LPAD`, `RPAD`, `LIKE`, `ILIKE`) | 8 | ~5 after PR 1 (`LIKE`/`ILIKE`, T-SQL `LENGTH`, SQLite's three) |
 | `NOW`, `STRPOS` | 0 | 0 (landed) |
 | `LOGBASE`, `LOG2`, `LOG10`, `ROUND` | 4 | 0–2 |
 | lists (`LIST`, `ARRAY_AGG`, `LIST_*`) | 7 | 7 (capability checks stay) |

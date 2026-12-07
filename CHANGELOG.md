@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-07
 
 - **`values` makes a table of literal rows.** `values [{ id = 1, name = "ada" },
   { id = 2, name = "bob" }]` is a query source whose row is inferred from the

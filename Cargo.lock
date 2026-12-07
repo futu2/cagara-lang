@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-cli"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "cagara-fmt",
  "cagara-hir",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-fmt"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "cagara-syntax",
  "rowan",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-hir"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "cagara-syntax",
  "salsa",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-lsp"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "cagara-fmt",
  "cagara-hir",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-sql"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "cagara-hir",
  "cagara-syntax",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-syntax"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "logos",
  "rowan",

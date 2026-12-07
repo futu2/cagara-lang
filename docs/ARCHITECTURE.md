@@ -35,7 +35,9 @@ through an environment. Primitive definitions become values that accumulate
 arguments. Once saturated, a query primitive calls one relational constructor;
 once saturated, a SQL template builds one checked scalar expression. The
 normalizer produces aliases, closures, labels, scalar expressions, and
-relational nodes, never table data.
+relational nodes. A `values` source is the one node that also carries data: its
+constant rows are checked and erased into `Rel::Values`, which the SQL backend
+renders as a union of one-row `SELECT`s.
 
 The relational arena is the only place that constructs a query node. Every
 constructor computes its output row and checks its own rule: predicates and

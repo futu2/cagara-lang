@@ -133,6 +133,26 @@ The unordered `arrayAgg`, `distinctAgg` and `filtered` work everywhere the type
 does (`collect_set`, `groupArray(DISTINCT)`, or a `CASE` that drops NULLs,
 respectively).
 
+## Literal tables
+
+`values [{ id = 1 }, { id = 2 }]` is a query source whose rows are written out. The
+row is the records' row — a list of records must agree on names and types, and the
+annotation is optional — and every field is constant. `toDate`, `toDecimal`,
+`nothing` and `just` still build a typed literal; a column reference, aggregate or
+window is refused where the query is compiled, so a values row cannot accidentally
+depend on the input.
+
+There is no new syntax and no new checker rule: `values` is one kernel primitive
+(`__values`) whose signature is `list (row (mapValue (expr ?g ?z) ?r)) -> query ?r`.
+The arena turns the records into `Rel::Values`, and the backend lowers it to one
+`SELECT` per row joined by `UNION ALL`, because ANSI has no table-valued `VALUES`
+constructor every target reads. An empty list takes its columns from the
+annotation and lowers to one all-NULL row with `WHERE 1 = 0`; a `nothing` column is
+cast to its declared type so the SQL column is not untyped. Trino/Presto/Athena,
+PostgreSQL and DuckDB get the target's table-valued `VALUES` constructor; the rest
+get `UNION ALL` of one-row `SELECT`s. The result is an ordinary relation: it
+fuses, joins, aggregates, and shares a CTE like any other.
+
 ## Decimal arithmetic
 
 `decimal p s` is one type everywhere. `+`, `-` and `*` take two operands of the

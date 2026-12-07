@@ -41,6 +41,7 @@ use cagara_hir::ir::{Expr, Rel};
 pub(crate) fn own_exprs(rel: &Rel) -> Vec<&Expr> {
     match rel {
         Rel::Table { .. } => vec![],
+        Rel::Values { rows, .. } => rows.iter().flatten().collect(),
         Rel::Where(_, e) => vec![e],
         Rel::Select(_, fs) | Rel::Update(_, fs) | Rel::Agg(_, fs) => {
             fs.iter().map(|(_, e)| e).collect()

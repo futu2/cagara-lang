@@ -28,6 +28,7 @@ dialect decision, and a regression. Every row is a promise.
 | primitive | what it is | why it cannot be a prelude equation |
 |---|---|---|
 | `__table` | the leaf: a schema and a table name, with the row closed by the signature | nothing else produces a row from a name |
+| `__values` | a table made of literal rows | SQL's table-valued `VALUES` is not portable (sqlglot models it only as an `INSERT` source), and no prelude equation can turn data into a relation |
 | `__where` | keep the rows where a `bool` holds | a filter is the smallest relational operation; `select` projects, it cannot drop rows |
 | `__lift` | apply a function inside `maybe`, keeping `nothing` | it takes a lambda; a `sql` template takes values, not functions |
 | `__unnest` | one row per element of a `list` column | it needs a lateral relation, and no stage composes one |

@@ -31,7 +31,7 @@ impl Origin {
 
 /// A scalar type as the checked layer sees it: the shape the checker proved,
 /// without variables, rigid names, or pending constraints.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ScalarType {
     Int,
     Float,

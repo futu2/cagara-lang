@@ -30,6 +30,25 @@
 --- `catalog`.
 table : string -> string -> query ?r = primitive "__table"
 
+--- A table made of literal rows: `values [{ id = 1 }, { id = 2 }]`.
+---
+--- The rows are a `list` of records, and every record must name the same
+--- columns. The output row is the records' own row, so the annotation is
+--- optional when the rows say enough:
+---
+--- ```
+--- numbers = values [{ n = 1, label = "one" }, { n = 2, label = "two" }]
+--- ```
+---
+--- A row is ordinary data, not an expression over a table: every field must
+--- be a constant when the query is compiled — a column cannot be read and an
+--- aggregate or window cannot be called. `values []` needs the columns from
+--- its annotation, because an empty list has none of its own. Trino, Presto,
+--- Athena, PostgreSQL and DuckDB get their native table-valued `VALUES`
+--- constructor; every other target gets one `SELECT` per row joined by
+--- `UNION ALL`, the portable form.
+values : list (row (mapValue (expr ?g ?z) ?r)) -> query ?r = primitive "__values"
+
 --- Filter rows: `where (.age >= 18)`. The predicate is a non-null `bool`.
 ---
 --- A nullable condition is **refused**, not silently read as "NULL means false".

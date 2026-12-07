@@ -387,6 +387,16 @@ pub enum Rel {
         name: String,
         columns: Option<Vec<String>>,
     },
+    /// `values [{…}, {…}]`: literal data rendered as a table.
+    ///
+    /// `columns` is the output row in source order; every row has exactly one
+    /// expression per column. The expressions are constants (the checker and
+    /// arena enforce that), so this node reads nothing from a catalog and has
+    /// no inputs.
+    Values {
+        columns: Vec<(String, crate::core::ScalarType)>,
+        rows: Vec<Vec<Expr>>,
+    },
     Where(Box<Rel>, Expr),
     Select(Box<Rel>, Vec<(String, Expr)>),
     /// `update {..}`: a projection merged over the input row. A listed name
@@ -437,7 +447,7 @@ pub enum Rel {
 impl Rel {
     pub fn children(&self) -> Vec<&Rel> {
         match self {
-            Rel::Table { .. } => vec![],
+            Rel::Table { .. } | Rel::Values { .. } => vec![],
             Rel::Where(r, _)
             | Rel::Select(r, _)
             | Rel::Update(r, _)
@@ -460,7 +470,7 @@ impl Rel {
     /// [`Rel::children`] with which to rewrite a subtree in place.
     pub fn children_mut(&mut self) -> Vec<&mut Rel> {
         match self {
-            Rel::Table { .. } => vec![],
+            Rel::Table { .. } | Rel::Values { .. } => vec![],
             Rel::Where(r, _)
             | Rel::Select(r, _)
             | Rel::Update(r, _)

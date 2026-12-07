@@ -125,6 +125,42 @@ orders : query { id = int, user_id = int, amount = float, status = string, creat
 every physical column needs a concrete SQL value type, recursively through `list`
 and `maybe`. Type variables and open rows remain available in query helpers.
 
+### A table made of literal rows
+
+When the data is small and known now, `values` writes the rows out instead of
+naming a physical table. The row type is inferred from the records, so a
+standalone table needs no annotation:
+
+```cagara
+people = values [
+    { id = 1, name = "ada", score = 9.5 },
+    { id = 2, name = "bob", score = 7.0 }
+  ]
+
+main = people & where (.score > 8.0) & select { .id, .name }
+```
+
+Every row has to name the same columns in the same order; the empty list is the
+only source that cannot infer its row, so it needs one:
+`none : query { id = int } = values []`.
+
+The fields are *data*, not expressions over the input: `.id` is not available
+inside a values row, and an aggregate or window call is refused. A call that
+only builds a constant is fine and is how a typed literal is written —
+`toDate "2025-01-01"`, `toDecimal 10 2 1.5`, and `nothing`/`just 1` for a
+nullable column. A bare string literal stays a `string`, so write `toDate` when
+the column is a `date`.
+
+Trino/Presto/Athena, PostgreSQL and DuckDB get the native table-valued
+`VALUES` constructor; every other target gets one `SELECT` per row joined with
+`UNION ALL`, because those are the two forms the targets actually read. The
+result behaves like any other table either way: it can be filtered, joined,
+grouped, and reused.
+
+One edge is refused: a `list` column whose rows are all NULL (including an
+empty table) has no array type the SQL can spell portably, so write a row with
+a real list value.
+
 The scalar types are:
 
 | Type | SQL equivalent | Notes |

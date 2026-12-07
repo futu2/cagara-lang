@@ -391,6 +391,18 @@ fn tsql(d: Dialect) -> bool {
     fam(d) == Fam::Tsql
 }
 
+/// Does the target have a table-valued `VALUES` constructor?
+///
+/// Only targets whose grammar reads `(VALUES (…), (…)) AS t(cols)` are listed.
+/// MySQL, SQLite, BigQuery, ClickHouse and Snowflake have no such form, so they
+/// keep the portable `SELECT … UNION ALL` spelling.
+pub(crate) fn native_values(d: Dialect) -> bool {
+    matches!(
+        d,
+        Dialect::Trino | Dialect::Presto | Dialect::Athena | Dialect::Postgres | Dialect::DuckDb
+    )
+}
+
 fn mysql(d: Dialect) -> bool {
     fam(d) == Fam::Mysql
 }
@@ -597,6 +609,164 @@ fn block(sel: &mut SelectStatement, to: Dialect) -> Result<(), String> {
 ///
 /// The scan is quote-aware, so a `'UNION'` in a string literal or a `"union"` column
 /// name is left alone.
+/// Rewrite the `CAGARA_VALUES` marker into a table-valued `VALUES` constructor.
+///
+/// The lowerer emits `CAGARA_VALUES(VALUES_COLUMNS('a', …), (…), (…)) AS t1`
+/// because sqlglot's AST has no `VALUES` table source. By the time this runs the
+/// generator has rendered each cell in the target's own syntax, so the text only
+/// has to move the rows into the standard shape:
+///
+/// ```text
+/// (VALUES (…), (…)) AS t1("a", …)
+/// ```
+///
+/// The scan is quote-aware, and a marker whose text cannot be read back is left
+/// alone rather than guessed at (the lowering is the only producer, so that
+/// would be an internal error rather than user input).
+fn native_values_sql(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_VALUES") {
+            let args = split_top_level_arguments(&inner);
+            let names = args.first().and_then(|first| {
+                let first = first.trim();
+                let inner = first.strip_prefix("VALUES_COLUMNS(")?.strip_suffix(')')?;
+                Some(
+                    split_top_level_arguments(inner)
+                        .into_iter()
+                        .map(|name| {
+                            let name = name.trim();
+                            name.strip_prefix('\'')
+                                .and_then(|n| n.strip_suffix('\''))
+                                .unwrap_or(name)
+                                .replace("''", "'")
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            });
+            // The generator writes the alias after the table function; without
+            // one the output columns could not be named, so leave the marker.
+            let mut j = next;
+            while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                j += 1;
+            }
+            if chars
+                .get(j..j + 2)
+                .is_some_and(|w| w[0].eq_ignore_ascii_case(&'A') && w[1].eq_ignore_ascii_case(&'S'))
+            {
+                j += 2;
+                while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                    j += 1;
+                }
+            }
+            let alias_start = j;
+            while chars
+                .get(j)
+                .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+            {
+                j += 1;
+            }
+            if let (Some(names), true) = (names, j > alias_start) {
+                let alias: String = chars[alias_start..j].iter().collect();
+                out.push_str("(VALUES ");
+                for (index, row) in args.iter().skip(1).enumerate() {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(row.trim());
+                }
+                out.push_str(") AS ");
+                out.push_str(&alias);
+                out.push('(');
+                for (index, name) in names.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push('"');
+                    out.push_str(&name.replace('"', "\"\""));
+                    out.push('"');
+                }
+                out.push(')');
+                i = j;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Split a marker call's inner text at top-level commas, quote-aware.
+fn split_top_level_arguments(inner: &str) -> Vec<String> {
+    let chars: Vec<char> = inner.chars().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == '\\' {
+                i += 2;
+                continue;
+            }
+            if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(chars[start..i].iter().collect());
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(chars[start..].iter().collect());
+    out
+}
+
 pub(crate) fn finalize(sql: String, to: Dialect) -> String {
     match to {
         Dialect::BigQuery => bigquery_arrays(&backslash_escaped_literals(
@@ -631,12 +801,14 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
         // `x -> body` and has no dialect hook for the spelling. The backend
         // leaves a marker call where a lambda belongs, and this pass turns it
         // into the syntax the current DuckDB accepts.
-        Dialect::DuckDb => duckdb_lambdas(&sql),
+        Dialect::DuckDb => duckdb_lambdas(&native_values_sql(&sql)),
         // Trino's UNNEST names its one column with a column list; sqlglot's
         // TableSource has only a table alias, so the lowerer leaves a marker
         // call and this pass appends `(value)`.
-        Dialect::Trino | Dialect::Presto | Dialect::Athena => trino_unnest(&sql),
-        Dialect::Postgres => array_subqueries(&pg_unnest_ord(&sql)),
+        Dialect::Trino | Dialect::Presto | Dialect::Athena => {
+            trino_unnest(&native_values_sql(&sql))
+        }
+        Dialect::Postgres => array_subqueries(&pg_unnest_ord(&native_values_sql(&sql))),
         Dialect::Ansi => ansi_list_unnest(&sql),
         Dialect::Materialize | Dialect::RisingWave => array_subqueries(&ansi_list_unnest(&sql)),
         _ => sql,
@@ -1533,6 +1705,15 @@ fn source(src: &mut TableSource, to: Dialect) -> Result<(), String> {
         TableSource::Table(t) => {
             if let Some(s) = t.schema.as_mut().filter(|s| crate::stage::needs_quotes(s)) {
                 *s = quote(s, to);
+            }
+        }
+        // A table function's arguments are expressions like any other: an
+        // `UNNEST` argument can be a list literal, and the native `values`
+        // marker carries each row as a tuple of cells. Missing this left a
+        // `CAGARA_LIST` marker inside the rows of a native `VALUES`.
+        TableSource::TableFunction { args, .. } => {
+            for arg in args {
+                *arg = expr(std::mem::replace(arg, Expr::Null), to)?;
             }
         }
         _ => {}

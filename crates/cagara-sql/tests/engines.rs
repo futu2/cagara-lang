@@ -320,6 +320,23 @@ const CASES: &[(&str, &[&str])] = &[
         "coalesce_order = nums & order [asc .id] & select { named = coalesce (just .id) .v, infix = .v ?? just .id, both = coalesce .v .v, piped = .v & coalesce 0 }",
         &["10|10|10|10", "2|2|NULL|0", "30|30|30|30", "20|20|20|20"],
     ),
+    // `values` is a table of literal rows. The nullable column is read with
+    // `coalesce`, and a `nothing`-only column exercises the cast that gives a
+    // NULL SQL type.
+    (
+        "vals = values [{ id = 3, s = \"c\", n = nothing }, { id = 1, s = \"a\", n = just 10 }, { id = 2, s = \"b\", n = nothing }] & order [asc .id] & select { .id, .s, n = coalesce 0 .n }",
+        &["1|a|10", "2|b|0", "3|c|0"],
+    ),
+    // A value source joins like a declared table.
+    (
+        "valj = values [{ k = 1 }, { k = 2 }] & innerJoin (values [{ k = 2, v = 20 }]) (.<k == .>k) & select { .k, .v } & order [asc .k]",
+        &["2|20"],
+    ),
+    // An ascribed empty list is a typed, empty table: the count of no rows is 0.
+    (
+        "valempty = (values [] : query { id = int }) & agg { n = count }",
+        &["0"],
+    ),
     ("proj_global = nums & agg { n = count } & select { x = 1 }", &["1"]),
     ("proj_global_empty = empty & agg { n = count } & select { x = 1 }", &["1"]),
     ("update_global = nums & agg { n = count } & update { n = 1 }", &["1"]),

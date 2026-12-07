@@ -9,10 +9,11 @@
 //! boundaries", states the rule a reader can act on.
 
 use crate::stage::{and_all, col, ident_style, lower_expr, qualify, Fuse, Stage};
-use cagara_hir::ir::{Expr as IrExpr, GroupingShape, JoinKind, Rel, SetKind, Side};
+use cagara_hir::core::ScalarType;
+use cagara_hir::ir::{Expr as IrExpr, GroupingShape, JoinKind, Lit as IrLit, Rel, SetKind, Side};
 use sqlglot_rust::ast::{
-    BinaryOperator, Expr, JoinClause, JoinType, OrderByItem, QuoteStyle, SetOperationStatement,
-    SetOperationType, Statement, TableRef, TableSource,
+    BinaryOperator, Expr, JoinClause, JoinType, OrderByItem, QuoteStyle, SelectItem,
+    SelectStatement, SetOperationStatement, SetOperationType, Statement, TableRef, TableSource,
 };
 use sqlglot_rust::Dialect;
 use std::collections::{HashMap, HashSet};
@@ -232,13 +233,51 @@ impl Lowerer {
                     wheres: st.wheres.into_iter().map(|w| qualify(w, &alias)).collect(),
                 }
             }
-            // An earlier join: its columns are already qualified.
+            // An earlier join, or a leaf whose `FROM` is already a derived
+            // table (a `values` source or a set operation): its columns are
+            // already qualified, so the stage is the join input itself rather
+            // than another derived table around it.
             from if fusable && !st.joins.is_empty() => JoinInput {
                 from,
                 joins: st.joins,
                 items: st.items,
                 wheres: st.wheres,
             },
+            from @ TableSource::Subquery { .. }
+                if fusable
+                    && st.joins.is_empty()
+                    && st
+                        .items
+                        .iter()
+                        .all(|(_, e)| matches!(e, Expr::Column { table: Some(_), .. })) =>
+            {
+                JoinInput {
+                    from,
+                    joins: vec![],
+                    items: st.items,
+                    wheres: st.wheres,
+                }
+            }
+            // A table function has the same shape: the items are already
+            // qualified against its alias. This is the native `VALUES` marker
+            // before `finalize` rewrites it, and an `UNNEST` stage that is not
+            // a generator (Spark's clause sets `has_generator`, so it is
+            // excluded above).
+            from @ TableSource::TableFunction { .. }
+                if fusable
+                    && st.joins.is_empty()
+                    && st
+                        .items
+                        .iter()
+                        .all(|(_, e)| matches!(e, Expr::Column { table: Some(_), .. })) =>
+            {
+                JoinInput {
+                    from,
+                    joins: vec![],
+                    items: st.items,
+                    wheres: st.wheres,
+                }
+            }
             from => self.derived(Stage { from, ..st }),
         }
     }
@@ -487,6 +526,7 @@ impl Lowerer {
                 name,
                 columns,
             } => self.lower_table(schema, name, columns),
+            Rel::Values { columns, rows } => self.lower_values(columns, rows),
             Rel::Where(r, p) => self.lower_where(r, p),
             Rel::Select(r, fs) => self.lower_select(r, fs),
             Rel::Update(r, fs) => self.lower_update(r, fs),
@@ -546,6 +586,156 @@ impl Lowerer {
         Ok(Stage::new(
             TableSource::Table(t),
             cols.iter().map(|c| (c.clone(), col(None, c))).collect(),
+        ))
+    }
+
+    /// `values`: literal rows rendered as a table.
+    ///
+    /// SQL has no portable table literal: ANSI's `VALUES` is a statement-form
+    /// table constructor only in a few dialects, and sqlglot's AST models it
+    /// only as an `INSERT` source. One `SELECT` per row joined by `UNION ALL`
+    /// is the spelling every target reads, and it is what a `VALUES` list
+    /// means. An empty table needs a row to name its columns, so it becomes
+    /// one all-NULL row with a never-true filter.
+    fn lower_values(
+        &mut self,
+        columns: &[(String, ScalarType)],
+        rows: &[Vec<IrExpr>],
+    ) -> Result<Stage, String> {
+        // A cast to an array type is not portable: sqlglot writes `ARRAY<T>`
+        // for every non-PostgreSQL target, while DuckDB and Trino reject that
+        // spelling. A `values` column whose rows are all NULL (including the
+        // empty table) would need such a cast, so it is refused where the
+        // reader can act. With one real list value the `UNION ALL` gives the
+        // column its type, and the NULLs stay untyped.
+        for (index, (name, ty)) in columns.iter().enumerate() {
+            if !contains_list(ty) {
+                continue;
+            }
+            let has_list = rows
+                .iter()
+                .any(|row| !matches!(row.get(index), Some(IrExpr::Lit(IrLit::Null))));
+            if !has_list {
+                return Err(format!(
+                    "the `list` column `{name}` in this `values` table has no non-NULL row, \
+                     so its SQL array type cannot be written portably; write one row with a \
+                     list value, or keep the values as `json`"
+                ));
+            }
+        }
+        let alias = self.alias();
+        let names: Vec<String> = columns.iter().map(|(n, _)| n.clone()).collect();
+        let no_columns = |_side: Side, name: &str| -> Result<Expr, String> {
+            Err(format!(
+                "a `values` field cannot read column `{name}`; values are literal rows"
+            ))
+        };
+        let row_cells = |row: &[IrExpr]| -> Result<Vec<Expr>, String> {
+            let mut cells = Vec::with_capacity(columns.len());
+            for (_, ty) in columns {
+                let value = &row[cells.len()];
+                let expr = lower_expr(value, &no_columns)?;
+                cells.push(values_cast(expr, value, ty));
+            }
+            Ok(cells)
+        };
+        // Targets with a table-valued `VALUES` constructor get the native
+        // spelling. The rows are lowered into a marker call because the sqlglot
+        // AST has no `VALUES` table source; `dialect::finalize` turns the marker
+        // into `(VALUES …) AS alias(cols)` after the target has rendered the
+        // cells. Every other target gets the `UNION ALL` spelling below.
+        if crate::dialect::native_values(self.dialect) && !rows.is_empty() {
+            let mut args = Vec::with_capacity(rows.len() + 1);
+            args.push(Expr::Function {
+                name: "VALUES_COLUMNS".to_string(),
+                args: columns
+                    .iter()
+                    .map(|(name, _)| Expr::StringLiteral(name.clone()))
+                    .collect(),
+                distinct: false,
+                filter: None,
+                over: None,
+                order_by: vec![],
+                within_group: false,
+            });
+            for row in rows {
+                args.push(Expr::Tuple(row_cells(row)?));
+            }
+            return Ok(Stage::new(
+                TableSource::TableFunction {
+                    name: "CAGARA_VALUES".to_string(),
+                    args,
+                    alias: Some(alias.clone()),
+                    alias_quote_style: QuoteStyle::None,
+                },
+                names
+                    .iter()
+                    .map(|n| (n.clone(), col(Some(&alias), n)))
+                    .collect(),
+            ));
+        }
+        let row_statement = |row: &[IrExpr]| -> Result<SelectStatement, String> {
+            let items = row_cells(row)?
+                .into_iter()
+                .zip(columns.iter())
+                .map(|(expr, (name, _))| SelectItem::Expr {
+                    expr,
+                    alias: Some(name.clone()),
+                    alias_quote_style: ident_style(name),
+                })
+                .collect();
+            Ok(literal_select(items, None))
+        };
+        let statement = if rows.is_empty() {
+            let mut items = Vec::with_capacity(columns.len());
+            for (name, ty) in columns {
+                items.push(SelectItem::Expr {
+                    expr: Expr::Cast {
+                        expr: Box::new(Expr::Null),
+                        data_type: sql_type(ty),
+                    },
+                    alias: Some(name.clone()),
+                    alias_quote_style: ident_style(name),
+                });
+            }
+            let never = Expr::BinaryOp {
+                left: Box::new(Expr::Number("1".into())),
+                op: sqlglot_rust::ast::BinaryOperator::Eq,
+                right: Box::new(Expr::Number("0".into())),
+            };
+            Statement::Select(literal_select(items, Some(never)))
+        } else {
+            let mut iter = rows.iter();
+            let first = iter
+                .next()
+                .expect("the empty case returned above")
+                .as_slice();
+            let mut statement = Statement::Select(row_statement(first)?);
+            for row in iter {
+                statement = Statement::SetOperation(SetOperationStatement {
+                    comments: vec![],
+                    op: SetOperationType::Union,
+                    all: true,
+                    left: Box::new(statement),
+                    right: Box::new(Statement::Select(row_statement(row)?)),
+                    order_by: vec![],
+                    limit: None,
+                    offset: None,
+                    query_options: None,
+                });
+            }
+            statement
+        };
+        Ok(Stage::new(
+            TableSource::Subquery {
+                query: Box::new(statement),
+                alias: Some(alias.clone()),
+                alias_quote_style: QuoteStyle::None,
+            },
+            names
+                .iter()
+                .map(|n| (n.clone(), col(Some(&alias), n)))
+                .collect(),
         ))
     }
 
@@ -1526,6 +1716,97 @@ impl Lowerer {
         st.joins = ji.joins;
         st.wheres = ji.wheres;
         self.derived(st)
+    }
+}
+
+/// A bare `SELECT` with a fixed item list and an optional `WHERE`.
+fn literal_select(items: Vec<SelectItem>, filter: Option<Expr>) -> SelectStatement {
+    SelectStatement {
+        comments: vec![],
+        ctes: vec![],
+        distinct: false,
+        top: None,
+        columns: items,
+        from: None,
+        joins: vec![],
+        where_clause: filter,
+        group_by: vec![],
+        having: None,
+        order_by: vec![],
+        limit: None,
+        offset: None,
+        fetch_first: None,
+        qualify: None,
+        window_definitions: vec![],
+        query_options: None,
+    }
+}
+
+/// The SQL a `values` column's declared type is cast to.
+///
+/// `maybe` is a nullability, not a SQL type, so a nullable column casts to its
+/// element type. A list is an array of the element's type. The compiler
+/// rejects a non-concrete column, so `Unknown` is unreachable here; it maps to
+/// `TEXT` rather than inventing a type.
+fn sql_type(ty: &ScalarType) -> sqlglot_rust::ast::DataType {
+    use sqlglot_rust::ast::DataType;
+    match ty {
+        ScalarType::Int => DataType::BigInt,
+        ScalarType::Float => DataType::Double,
+        ScalarType::String => DataType::Varchar(None),
+        ScalarType::Bool => DataType::Boolean,
+        ScalarType::Date => DataType::Date,
+        ScalarType::Timestamp => DataType::Timestamp {
+            precision: None,
+            with_tz: false,
+        },
+        ScalarType::Decimal { precision, scale } => DataType::Decimal {
+            precision: Some(*precision),
+            scale: Some(*scale),
+        },
+        ScalarType::Json => DataType::Json,
+        ScalarType::Maybe(inner) => sql_type(inner),
+        ScalarType::List(inner) => DataType::Array(Some(Box::new(sql_type(inner)))),
+        ScalarType::Unknown => DataType::Text,
+    }
+}
+
+/// Does `ty` contain a `list` anywhere (`list a`, `maybe (list a)`, …)?
+fn contains_list(ty: &ScalarType) -> bool {
+    match ty {
+        ScalarType::List(_) => true,
+        ScalarType::Maybe(inner) => contains_list(inner),
+        _ => false,
+    }
+}
+
+/// Cast one `values` field when its literal's natural type is not the
+/// column's.
+///
+/// The checker already proved the value fits the column; this places the type
+/// in the SQL. A `nothing` has no type at all, so it needs the cast. A string
+/// the checker accepted as a `date` is still a string literal in SQL and is
+/// cast too. A template (`toDate …`, `just …`) already carries its type and is
+/// left as written.
+fn values_cast(expr: Expr, value: &IrExpr, ty: &ScalarType) -> Expr {
+    let natural = match value {
+        IrExpr::Lit(IrLit::Int(_)) => Some(ScalarType::Int),
+        IrExpr::Lit(IrLit::Float(_)) => Some(ScalarType::Float),
+        IrExpr::Lit(IrLit::Str(_)) => Some(ScalarType::String),
+        IrExpr::Lit(IrLit::Bool(_)) => Some(ScalarType::Bool),
+        IrExpr::Lit(IrLit::Null) => None,
+        _ => return expr,
+    };
+    let base = match ty {
+        ScalarType::Maybe(inner) => inner.as_ref(),
+        other => other,
+    };
+    if natural.as_ref() == Some(base) || matches!(base, ScalarType::List(_)) {
+        return expr;
+    }
+    Expr::Cast {
+        expr: Box::new(expr),
+        data_type: sql_type(base),
     }
 }
 

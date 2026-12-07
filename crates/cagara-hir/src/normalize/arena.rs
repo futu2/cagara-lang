@@ -74,6 +74,7 @@ impl NodeId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum QueryNodeKind {
     Table,
+    Values,
     Prefix,
     Suffix,
     Omit,
@@ -99,12 +100,15 @@ pub(crate) enum QueryNodeKind {
 /// What a node owns besides its children.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Payload {
-    /// A table: the only leaf.
+    /// A table: a leaf named in the catalog.
     Table {
         schema: String,
         name: String,
         columns: Vec<String>,
     },
+    /// `values` rows: literal data in source order, with the output row the
+    /// checker closed for the call.
+    Rows(Vec<Vec<CheckedExpr>>),
     /// `where pred`.
     Predicate(CheckedExpr),
     /// `unnest xs`: the list expression a row is expanded by.
@@ -208,6 +212,64 @@ impl Builder {
                 name,
                 columns: names,
             },
+        }))
+    }
+
+    /// A **leaf** made of literal rows: `values [{…}, {…}]`.
+    ///
+    /// The row is the checker's, so a column's type and name come from the
+    /// expression's type rather than from the first row. That matters for an
+    /// empty list and for a `nothing`-only column, where the values alone say
+    /// nothing about the type. Every field must be a constant: a values table
+    /// is data, not a stage, so it cannot read a column.
+    pub(crate) fn values(
+        &mut self,
+        site: NodeRef,
+        origin: Origin,
+        columns: Option<Vec<(String, ScalarType)>>,
+        rows: Vec<Vec<CheckedExpr>>,
+    ) -> Result<NodeId, Error> {
+        let Some(row) = columns else {
+            return Err(Error::new(
+                "the columns of a `values` table are unknown; give its definition a closed \
+                 type, e.g. `t : query { id = int } = values [{ id = 1 }]`",
+            )
+            .at(origin));
+        };
+        if let Some((field, _)) = row.iter().find(|(_, ty)| !ty.is_concrete()) {
+            return Err(Error::new(format!(
+                "column `{field}` of a `values` table needs a concrete SQL value type"
+            ))
+            .at(origin));
+        }
+        let row = RowType::new(row);
+        let names = row.names();
+        for values in &rows {
+            if values.len() != names.len() {
+                return Err(Error::new(format!(
+                    "a `values` row has {} fields but the table has {} columns",
+                    values.len(),
+                    names.len()
+                ))
+                .at(origin));
+            }
+            for value in values {
+                if value.phase() != crate::ir::Phase::Const {
+                    return Err(Error::new(
+                        "a `values` field must be a constant; it cannot read a column or call \
+                         an aggregate",
+                    )
+                    .at(value.origin()));
+                }
+            }
+        }
+        Ok(self.push(RelNode {
+            kind: QueryNodeKind::Values,
+            site,
+            origin,
+            inputs: Vec::new(),
+            row,
+            payload: Payload::Rows(rows),
         }))
     }
 
@@ -715,6 +777,18 @@ impl CompiledQuery {
                 schema: schema.clone(),
                 name: name.clone(),
                 columns: Some(columns.clone()),
+            },
+            (Payload::Rows(rows), _) => crate::ir::Rel::Values {
+                columns: node.row.columns().to_vec(),
+                rows: rows
+                    .iter()
+                    .map(|fields| {
+                        fields
+                            .iter()
+                            .map(|v| crate::checked::erase_expr(v.clone()))
+                            .collect()
+                    })
+                    .collect(),
             },
             (Payload::Predicate(pred), _) => {
                 crate::ir::Rel::Where(child(0)?, crate::checked::erase_expr(pred.clone()))

@@ -42,6 +42,7 @@ example, `cagara examples/report.cagara --only adults`.
 ## Features
 
 - Pipelines with `&`: `where`, `select`, `agg`, `order`, `limit`, joins, window functions.
+- Literal tables: `values [{ id = 1, name = "ada" }, …]` is a query whose rows are written out, with its row inferred from the records and lowered to portable `SELECT … UNION ALL`.
 - Aggregates as values, modified by three combinators: `filtered p (sum .amount)`, `distinctAgg (count .id)` and `over spec (sum .amount)`. A filtered aggregate uses SQL's `FILTER (WHERE ...)` where the target has it and a portable `SUM(CASE ...)` equivalent where it does not.
 - Nullable aggregates: `sum`/`avg`/`min`/`max` accept a `maybe` column under the same name and pass it to SQL's null-skipping aggregate without a semantics-changing `coalesce`; `countOfMaybe` is `COUNT(x)`.
 - Math helpers: `abs`, `round`, `roundTo`, `floor`, `ceil`, `sqrt`, `power`, `sign`, `greatest`, `least`.

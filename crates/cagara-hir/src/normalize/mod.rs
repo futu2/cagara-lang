@@ -186,6 +186,12 @@ pub(crate) enum Value<'a> {
         row: Option<Vec<(String, crate::core::ScalarType)>>,
         origin: Origin,
     },
+    /// `values [{…}]`, awaiting the list of rows. The output row is the
+    /// checker's, so an empty list or a NULL-only column still has a type.
+    Values {
+        row: Option<Vec<(String, crate::core::ScalarType)>>,
+        origin: Origin,
+    },
     /// A `symbol` argument: an affix, a removed column, a value wrapper, or a
     /// count.
     Label(Label),

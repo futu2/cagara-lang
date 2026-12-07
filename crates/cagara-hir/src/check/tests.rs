@@ -5299,3 +5299,34 @@ bad = users & cols { n = rowNumber {} }
     assert!(got["tooWide"].is_err());
     assert!(got["bad"].is_err());
 }
+
+/// `values` infers its row from the records, and every record must agree.
+///
+/// The output row is the records' own row, which is what lets a values table be
+/// used with no annotation. The empty list is the exception: it has no row of
+/// its own, so the annotation says the columns.
+#[test]
+fn values_infers_its_row_from_the_records() {
+    let got: HashMap<_, _> = types(
+        r#"
+v = values [{ id = 1, name = "a" }, { id = 2, name = "b" }]
+empty : query { id = int, note = maybe string } = values []
+nullable = values [{ n = nothing }, { n = just 1 }]
+"#,
+    )
+    .into_iter()
+    .collect();
+    assert_eq!(got["v"].as_deref(), Ok("query { id = int, name = string }"));
+    assert_eq!(
+        got["empty"].as_deref(),
+        Ok("query { id = int, note = maybe string }")
+    );
+    assert_eq!(got["nullable"].as_deref(), Ok("query { n = maybe int }"));
+    assert!(err(
+        r#"bad : query { id = int, name = string } =
+                 values [{ id = 1, name = "a" }, { id = 2, label = "b" }]
+"#,
+        "bad"
+    )
+    .contains("no column `label`"));
+}

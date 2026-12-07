@@ -781,6 +781,7 @@ are expression constructors used *inside* stages, not query stages themselves.
 | Stage | Signature | Output row | Key rules |
 |---|---|---|---|
 | `table "s" "t"` | `string -> string -> query ?r` | declared row | closed annotation mandatory |
+| `values rows` | `list (row (mapValue (expr ?g ?z) ?r)) -> query ?r` | the records' row | every field constant; every row names the same columns |
 | `where p` | `expr ?g ?r bool -> query ?r -> query ?r` | same as input | `p` row-phase, non-null `bool` |
 | `select f` | `row (mapValue (expr win ?r) ?s) -> query ?r -> query ?s` | exactly `f`'s fields | fields row/win/const; no aggregates |
 | `update f` | `row (mapValue (expr win ?r) ?s) -> query ?r -> query (merge ?r ?s)` | input overlaid by `f` | right-wins; new names append |
@@ -830,6 +831,53 @@ main = users
 
 Two string literals: schema and table. The annotation is not checked against a live database; it is
 the source of truth. Each field must have a concrete SQL value type, including inside `maybe` and `list`. A table without a closed annotation fails with “the columns ... are unknown”.
+
+### 5.1.1 `values`
+
+`values` is a table whose rows are written out. It is a source, not a stage: it
+takes no query, and the row it produces is the records' own row.
+
+```cagara
+people = values [
+    { id = 1, name = "ada", score = 9.5 },
+    { id = 2, name = "bob", score = 7.0 }
+  ]
+
+none : query { id = int } = values []
+
+main = people & where (.score > 8.0) & select { .id, .name }
+```
+
+The row is inferred from the records, so the annotation is optional. All rows
+must name the same columns in the same order; a different name is a type error
+at the row that differs. An empty list has no row of its own, so it needs the
+annotation — `values []` alone fails with "the columns ... are unknown".
+
+Every field is data, not an expression over a table: a column reference,
+aggregate, or window function is refused when the query is compiled. Calls that
+only build a constant are allowed, which is how a typed literal is written:
+`toDate "2025-01-01"` for a `date`, `toDecimal 10 2 1.5` for a
+`decimal 10 2`, and `nothing`/`just 1` for a nullable column. A literal itself
+does not widen to the annotation (`{ d = "2025-01-01" }` is a `string`), the
+same as a `select` field.
+
+On Trino/Presto/Athena, PostgreSQL and DuckDB the compiler emits the target's
+table-valued `VALUES` constructor:
+
+```sql
+SELECT t1.id, t1.name FROM (VALUES (1, 'ada'), (2, 'bob')) AS t1("id", "name")
+```
+
+Every other target reads the portable form, one `SELECT` per row joined by
+`UNION ALL`, because ANSI has no table-valued `VALUES` constructor that all of
+them share. An empty table is one all-NULL row with the declared types and
+`WHERE 1 = 0` on every target. A literal whose natural type differs from the
+column's (a `nothing`, for instance) is cast, so the SQL column has the declared
+type.
+
+A `list` column needs at least one non-NULL row: the SQL array type of an
+all-NULL or empty list column cannot be spelled portably, so that table is
+refused with a message saying so.
 
 ### 5.2 `where`
 

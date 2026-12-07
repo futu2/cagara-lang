@@ -1,0 +1,39 @@
+-- `values`: a table made of literal rows.
+--
+-- The output row is the records' own row when they name one, so the columns and
+-- types flow into every later stage exactly as a declared table's do. The empty
+-- list is the one case that needs the annotation: an empty list has no row of
+-- its own.
+people = values [
+  { id = 1, name = "ada", score = 9.5, active = true, note = nothing },
+  { id = 2, name = "bob", score = 7.0, active = false, note = just "new" },
+  { id = 3, name = "cy", score = 8.25, active = true, note = nothing }
+]
+
+no_people : query { id = int, name = string } = values []
+
+picked =
+  people
+  & where (.active)
+  & select { .id, .name }
+  & order [asc .id]
+
+aggregated =
+  people
+  & agg { active = group .active, n = count, mean = avg .score }
+  & order [asc .active]
+
+joined =
+  people & innerJoin (values [{ id = 1, tag = "vip" }, { id = 3, tag = "new" }]) (.<id == .>id)
+
+deduped =
+  values [{ k = "a", n = 1 }, { k = "a", n = 1 }, { k = "b", n = 2 }]
+  & distinct
+  & order [asc .k]
+
+dated =
+  values [{ d = toDate "2025-01-01", n = 1 }, { d = toDate "2025-06-30", n = 2 }]
+  & select { .d, .n }
+  & order [desc .d]
+
+main = picked

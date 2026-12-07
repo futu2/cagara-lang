@@ -244,6 +244,109 @@ fn table_is_plain_select() {
     );
 }
 
+/// `values` is a table of literal rows: one `SELECT` per row, `UNION ALL`ed.
+///
+/// ANSI has no table-valued `VALUES` constructor that every target reads, and
+/// sqlglot models `VALUES` only as an `INSERT` source, so this is the portable
+/// spelling of the same thing. The columns are named by the first `SELECT` and
+/// come from the records' own row, so no annotation is needed.
+#[test]
+fn values_is_a_union_of_one_row_selects() {
+    let s = sql(
+        "v = values [{ n = 1, label = \"one\" }, { n = 2, label = \"two\" }]\n",
+        "v",
+    );
+    assert_sql(
+        &s,
+        "SELECT t1.n, t1.label FROM (SELECT 1 AS n, 'one' AS label UNION ALL \
+         SELECT 2 AS n, 'two' AS label) AS t1",
+    );
+}
+
+/// Targets whose grammar has a table-valued `VALUES` get the native spelling;
+/// the rest keep the portable `UNION ALL`.
+///
+/// The columns of a `VALUES` alias carry a column list, which sqlglot's
+/// `TableSource` cannot express, so the lowerer emits a marker and `finalize`
+/// writes the constructor after the target has rendered every cell.
+#[test]
+fn values_is_native_on_targets_that_have_it() {
+    let src = "v = values [{ n = 1, label = \"one\" }, { n = 2, label = \"two\" }]\n";
+    let trino = dialect(src, "v", "trino").expect("trino compiles");
+    assert!(
+        trino.contains("(VALUES (1, 'one'), (2, 'two')) AS t1(\"n\", \"label\")"),
+        "{trino}"
+    );
+    assert!(!trino.contains("UNION ALL"), "{trino}");
+    for target in ["postgres", "duckdb"] {
+        let sql = dialect(src, "v", target).expect("target compiles");
+        assert!(sql.contains("(VALUES "), "{target}: {sql}");
+        assert!(!sql.contains("UNION ALL"), "{target}: {sql}");
+    }
+    let sqlite = dialect(src, "v", "sqlite").expect("sqlite compiles");
+    assert!(sqlite.contains("UNION ALL"), "{sqlite}");
+}
+
+/// The native `VALUES` rows go through the target's expression rewriting too:
+/// a list cell is `ARRAY[…]` on Trino, not an internal `CAGARA_LIST` marker.
+#[test]
+fn native_values_rewrites_the_cells_for_the_target() {
+    let s = dialect(
+        "v : query { xs = list int } = values [{ xs = [1, 2] }]\n",
+        "v",
+        "trino",
+    )
+    .expect("trino compiles a list cell");
+    assert!(s.contains("VALUES (ARRAY[1, 2])"), "{s}");
+    assert!(!s.contains("CAGARA_LIST"), "{s}");
+}
+
+/// An empty `values` list still has a row: the annotation supplies it, and the
+/// SQL needs a row to carry the column names. One all-NULL row with a false
+/// filter is an empty table whose columns have the declared types.
+#[test]
+fn empty_values_is_a_typed_empty_table() {
+    let s = sql(
+        "v : query { id = int, note = maybe string } = values []\n",
+        "v",
+    );
+    assert_sql(
+        &s,
+        "SELECT t1.id, t1.note FROM (SELECT CAST(NULL AS BIGINT) AS id, \
+         CAST(NULL AS VARCHAR) AS note WHERE 1 = 0) AS t1",
+    );
+}
+
+/// A literal with no type of its own (`nothing`) is cast to the column's type;
+/// so is a template whose declared type and SQL value type differ.
+#[test]
+fn values_casts_a_typless_literal_and_keeps_a_typed_one() {
+    let s = sql(
+        "v : query { n = maybe int, d = date } = values \
+         [{ n = nothing, d = toDate \"2025-01-01\" }]\n",
+        "v",
+    );
+    assert_sql(
+        &s,
+        "SELECT t1.n, t1.d FROM (SELECT CAST(NULL AS BIGINT) AS n, \
+         DATE '2025-01-01' AS d) AS t1",
+    );
+}
+
+/// An all-NULL (or empty) `list` column has no array type the SQL can spell
+/// portably, so it is refused rather than emitted as `ARRAY<T>`, which DuckDB
+/// and Trino reject.
+#[test]
+fn values_refuses_a_list_column_with_no_row_to_type_it() {
+    let e = error("v : query { xs = list int } = values []\n", "v");
+    assert!(e.contains("list") && e.contains("non-NULL"), "{e}");
+    let e = error(
+        "v : query { xs = maybe (list int) } = values [{ xs = nothing }]\n",
+        "v",
+    );
+    assert!(e.contains("non-NULL"), "{e}");
+}
+
 #[test]
 fn shipped_valid_examples_compile_to_sql() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");

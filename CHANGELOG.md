@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **`values` makes a table of literal rows.** `values [{ id = 1, name = "ada" },
+  { id = 2, name = "bob" }]` is a query source whose row is inferred from the
+  records, so it can be filtered, joined, grouped and reused like a declared
+  table. Every field must be a constant: a column reference, aggregate or
+  window is refused when the query compiles, while `toDate`, `toDecimal`,
+  `nothing` and `just` still build the typed literals a column needs. An empty
+  `values []` takes its columns from the annotation. SQL has no portable
+  table-valued `VALUES` constructor, so the compiler emits one `SELECT` per row
+  joined by `UNION ALL`; a `nothing` column is cast to its declared type, and an
+  empty table is one all-NULL row with `WHERE 1 = 0`. Trino/Presto/Athena,
+  PostgreSQL and DuckDB get the native table-valued `VALUES` constructor with
+  a quoted column list; the other targets keep the portable `UNION ALL`. The
+  new kernel primitive is `__values`; the lowering lives in `Rel::Values`.
 - **sqlglot-rust is 0.13.1, and three tables of target spellings are gone.**
   The two upstream fixes this work had already proposed
   ([#61](https://github.com/protegrity/sql-glot-rust/pull/61) ClickHouse

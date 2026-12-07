@@ -103,6 +103,13 @@ pub(crate) fn primitive<'a>(
             row: ev.row(module, expr),
             origin,
         }),
+        // `values rows`: the subject is literal data, but the row it exposes is
+        // still the checker's — the call site's annotation or the records' own
+        // fields, whichever said it first.
+        crate::primitive::Prim::Values => Ok(Value::Values {
+            row: ev.row(module, expr),
+            origin,
+        }),
         // `sortKey "asc"` / `sortKey "desc"`: an ordering whose direction is
         // the label it is given, so the word is data rather than a variant.
         crate::primitive::Prim::SortKey => Ok(Value::Direction {

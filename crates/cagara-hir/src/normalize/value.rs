@@ -401,6 +401,7 @@ impl<'a> Normalizer<'a, 'a> {
             Value::Template(template) => scalar::apply_template(self, template, arg),
             Value::AggModifier(m) => scalar::apply_agg_modifier(self, m, arg),
             Value::Table { args, origin, .. } => self.apply_table(&args, arg, origin),
+            Value::Values { row, origin } => self.apply_values(arg, row, origin),
             // `sortKey "asc"`: the direction word is the first argument, and
             // the key is the second. A word that is not `asc`/`desc` is a
             // program error, not a compiler gap: the primitive accepts one of
@@ -834,6 +835,107 @@ impl<'a> Normalizer<'a, 'a> {
         result
     }
 
+    /// `values [{…}, …]`: literal rows and the row the checker closed.
+    ///
+    /// The argument is a list of records. The output columns and types are the
+    /// checker's — an annotation may name them, and the records' own fields do
+    /// when there is none — so the two orders are compared rather than assumed.
+    fn apply_values(
+        &mut self,
+        arg: Value<'a>,
+        row: Option<Vec<(String, crate::core::ScalarType)>>,
+        origin: Origin,
+    ) -> Result<Value<'a>, Control> {
+        // The *application* frame, not `call_site`: `values` is usually written
+        // inline as a pipeline's first argument, and an argument frame is
+        // deliberately unnamed. Its own span is still the checked node whose
+        // row is this call's result.
+        let call_row = self.sites.last().and_then(|site| {
+            self.input
+                .type_check()
+                .typed_node_at(site.module, site.span)
+                .and_then(|node| node.row())
+        });
+        let call_origin = self.origin();
+        let Some(columns) = call_row.or(row) else {
+            return Err(Control::Program(
+                Error::new(
+                    "the columns of a `values` table are unknown; give its definition a closed \
+                     type, e.g. `t : query { id = int } = values [{ id = 1 }]`",
+                )
+                .at(call_origin),
+            ));
+        };
+        let names = columns
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        let Value::Tuple { items, names: None } = arg else {
+            return Err(Control::unsupported(
+                origin,
+                "`values` takes a list of records",
+            ));
+        };
+        let mut rows = Vec::with_capacity(items.len());
+        for item in &items {
+            let Value::Tuple {
+                items: fields,
+                names: Some(field_names),
+            } = item
+            else {
+                return Err(Control::unsupported(
+                    origin,
+                    "`values` takes a list of records",
+                ));
+            };
+            if field_names != &names {
+                let expected = names.join(", ");
+                let found = field_names.join(", ");
+                return Err(Control::Program(
+                    Error::new(format!(
+                        "a `values` row names the columns `{found}`, but the table's columns \
+                         are `{expected}`; every row must name the same columns in the same \
+                         order"
+                    ))
+                    .at(origin),
+                ));
+            }
+            let mut expressions = Vec::with_capacity(fields.len());
+            for (field, (_, ty)) in fields.iter().zip(columns.iter()) {
+                expressions.push(self.value_field(field, ty.clone(), origin)?);
+            }
+            rows.push(expressions);
+        }
+        let site = NodeRef::new(call_origin.module, self.defining, self.call_id());
+        self.builder
+            .values(site, call_origin, Some(columns), rows)
+            .map(Value::Query)
+            .map_err(Control::Program)
+    }
+
+    /// One field of a `values` row: a constant with the column's type.
+    ///
+    /// A literal arrives as a label because its meaning is the consuming
+    /// operation's; here the column type says what it is. Everything else is
+    /// already an expression, and the SQL backend casts the ones whose natural
+    /// type differs from the column's (a `nothing` whose `maybe ?a` was solved
+    /// later) so the generated column has the declared type.
+    fn value_field(
+        &mut self,
+        value: &Value<'a>,
+        ty: crate::core::ScalarType,
+        origin: Origin,
+    ) -> Result<CheckedExpr, Control> {
+        match value {
+            Value::Label(label) => {
+                scalar_of(&Value::Label(label.clone()), ty, origin).ok_or_else(|| {
+                    Control::unsupported(origin, "a label where an expression is required")
+                })
+            }
+            other => self.arg_expr(other, origin),
+        }
+    }
+
     /// `table "s" "t"`: two labels and the row the checker closed for the call.
     fn apply_table(
         &mut self,
@@ -1122,10 +1224,10 @@ impl<'a> Normalizer<'a, 'a> {
                 self.builder
                     .project(site, origin, input, projection, fields)
             }
-            QueryNodeKind::Table => {
+            QueryNodeKind::Table | QueryNodeKind::Values => {
                 return Err(Control::unsupported(
                     origin,
-                    "a table is not a pipeline stage",
+                    "a table literal is not a pipeline stage",
                 ))
             }
             QueryNodeKind::Join(_) | QueryNodeKind::Set(_) | QueryNodeKind::MarkExists => {
@@ -1729,6 +1831,10 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
             row: row.clone(),
             origin: *origin,
         },
+        Value::Values { row, origin } => Value::Values {
+            row: row.clone(),
+            origin: *origin,
+        },
         Value::Direction {
             ascending,
             nulls_first,
@@ -1796,6 +1902,7 @@ pub(crate) fn value_class(value: &Value<'_>) -> &'static str {
         Value::Template(_) => "a SQL template",
         Value::AggModifier(_) => "an aggregate modifier",
         Value::Table { .. } => "a table",
+        Value::Values { .. } => "a `values` table awaiting its rows",
         Value::Label(_) => "a label",
         Value::Direction { .. } => "a sort direction",
         Value::SortKey(..) => "a sort key",

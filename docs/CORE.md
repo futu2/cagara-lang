@@ -127,6 +127,7 @@ apply (Direction, v)        = a sort key
 apply (Group, v)            = a grouping key
 apply (Membership, v)       = accumulate; build `in` when saturated
 apply (Table|Label, v)      = a table leaf, or a symbol argument
+apply (Values, v)           = a leaf of literal rows
 ```
 
 A local `let name = value in body` is parsed as `(name => body) value`, so it is
@@ -205,6 +206,7 @@ The constructors are the single statement of relational validity:
 | Constructor | Rule it enforces | Output row |
 |---|---|---|
 | `Builder::table` | closed columns with concrete SQL value types | the table's columns |
+| `Builder::values` | closed columns with concrete SQL value types; every field is a constant with the column's type | the values' columns |
 | `Builder::rewrite` (`prefix`, `suffix`, `omit`, `mapValue`) | the affix/column/wrapper applies; `omit` of a missing column is a program error | computed by the operation from the input row |
 | `rename "to" "from"` | no rule of its own: it desugars to `project(Update)` then `rewrite(Omit)`, so its SQL needs no new lowering | the two stages' rows |
 | `Builder::keep_row` (`where`, `order`, `limit`, `offset`, `distinct`) | predicates are `bool` and row-phase and read only input columns; keys are row-phase and read only input columns; counts are non-negative | the input's row |
@@ -373,7 +375,7 @@ A definition belongs in the prelude exactly when it denotes a term of the core
 calculus. It **must** stay in the core when one of the following holds:
 
 - **C1** — it constructs a relational node, or consumes a query as a value
-  (`table`, the stages, the joins, the set operation, `unnest`, `markExists`);
+  (`table`, `values`, the stages, the joins, the set operation, `unnest`, `markExists`);
 - **C2** — it changes a phase or eliminates a type former (`group`, `grouping`,
   `in`, `lift`);
 - **C3** — it is a higher-order form whose argument must reach SQL as SQL

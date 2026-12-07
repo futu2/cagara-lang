@@ -37,7 +37,7 @@ Counted from the source; the guardrails below keep the important ones visible.
 
 | Surface | Count | Where it lives |
 |---|---|---|
-| kernel primitives | **28** | `crates/cagara-hir/src/primitive.rs` (`PRIMS`) |
+| kernel primitives | **29** | `crates/cagara-hir/src/primitive.rs` (`PRIMS`) |
 | contract primitives (typed by the checker) | **9** | `Prim::contract` |
 | row stages (recorded for diagnostics/lowering) | **13** | `Prim::stage` |
 | infix operators | **20** | `crates/cagara-syntax/src/ops.rs` (`FIXITY`) |
@@ -103,6 +103,11 @@ former takes.
 - **`nullsLast`.** It is `id`. It stays as a name because the default it restates
   is otherwise invisible; a name that costs one line and documents a rule is
   cheaper than the rule being rediscovered.
+- **`values`.** A query source whose rows are written out. No other construct
+  builds a relation from data: `arrayAgg` makes a list from a group, a set
+  operation combines two queries, and a table declaration names a physical
+  table. The backend's spelling (`SELECT … UNION ALL`) is a lowering detail, not
+  a second language feature.
 - **`omit`'s `Cons`.** The row equation could be read off the signature, but the
   constraint is what turns a missing column into the stage's own diagnostic at
   the use site. It is a rule, not a spelling.

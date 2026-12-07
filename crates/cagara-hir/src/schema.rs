@@ -92,7 +92,7 @@ fn schema_walk(rel: &Rel) -> Result<Vec<String>, (Option<Loc>, String)> {
 /// is handled by [`second_child_of`]; a table has none.
 fn child_of(rel: &Rel) -> Option<&Rel> {
     match rel {
-        Rel::Table { .. } => None,
+        Rel::Table { .. } | Rel::Values { .. } => None,
         Rel::Where(r, _)
         | Rel::Select(r, _)
         | Rel::Update(r, _)
@@ -145,6 +145,22 @@ fn finish_schema(
         Rel::Table {
             columns: Some(c), ..
         } => Ok(c.clone()),
+        Rel::Values { columns, rows } => {
+            for row in rows {
+                if row.len() != columns.len() {
+                    return blame(format!(
+                        "a `values` row has {} fields but the table has {} columns",
+                        row.len(),
+                        columns.len()
+                    ));
+                }
+                for value in row {
+                    rules::place(Place::Where, value.phase().map_err(|m| (loc, m))?)
+                        .map_err(|m| (loc, m))?;
+                }
+            }
+            Ok(columns.iter().map(|(name, _)| name.clone()).collect())
+        }
         Rel::Table {
             schema,
             name,

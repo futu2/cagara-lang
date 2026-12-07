@@ -706,8 +706,11 @@ safe to carry into it.
 **Lists are values.** `arrayAgg` collects a group's values into one (`xs : list int`), `[1, 2, 3]`
 is a list literal, `<>` concatenates two — the same combining operator the strings use — and
 `listLength`/`listContains` measure and search one, and `unnest xs` turns one back into rows (a
-`CROSS JOIN LATERAL`, so the other columns repeat; the element is called `value`). They need a
-dialect with an array type (PostgreSQL, DuckDB); one without refuses the query.
+`CROSS JOIN LATERAL`, so the other columns repeat; the element is called `value`). The array
+type is also on Trino, Spark/Databricks, ClickHouse and BigQuery; `unnest` is lowered everywhere the
+list type is — PostgreSQL/DuckDB/ANSI use a LATERAL subquery, Trino `CROSS JOIN UNNEST`, ClickHouse
+`ARRAY JOIN`, Spark `LATERAL VIEW explode`, BigQuery `CROSS JOIN UNNEST` — and a target without the
+type refuses the query. BigQuery has no lambda, so `listMap`/`listFilter` refuse there.
 
 `asc` / `desc` take an expression, not another sort key: `asc (desc .x)` is a
 type error. A key without a direction is one too: `order [.a]` is refused with
@@ -1085,10 +1088,12 @@ All three are optional; `{}` is a valid spec.
 
 > **`[..]` is a fixed-length key list, and also a `list a` value.** Despite the
 > spelling it is not a cons cell or a linked list with a `[]`/`(:)` algebra:
-> there is no `map`, no `append`, and no way to build one up recursively. Where
-> keys are expected — the argument of `order`, a spec's `partition` and `order`
-> — a list of column expressions is inferred as a `sortkey` row, which is why one
-> whose elements are *sort keys* rather than columns is a type error there:
+> there is no `append`, and no way to build one up recursively. It *does* have
+> `listMap`/`listFilter`, which apply an ordinary compile-time lambda to each
+> element. Where keys are expected — the argument of `order`, a spec's
+> `partition` and `order` — a list of column expressions is inferred as a
+> `sortkey` row, which is why one whose elements are *sort keys* rather than
+> columns is a type error there:
 
 ```cagara-fragment
 bad  = users & select {.id, ks = [asc .age]}   -- a sort key is not an expression:

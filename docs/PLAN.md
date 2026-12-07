@@ -66,39 +66,51 @@ notes](#historical-notes); it is history, not a plan.
 
 `list a` is a value type: `arrayAgg` builds one, `[1, 2]` is one, and `<>` concatenates two. The
 spelling is the target's — `ARRAY[…]`/`ARRAY_AGG`/`||` on PostgreSQL, `list_value`/`list`/
-`list_concat` on DuckDB — and a dialect with no array type refuses the query instead of writing
-JSON text, which would change the type silently. A list can be built (`[1, 2]`, `arrayAgg`), combined (`<>`), measured and searched (`listLength`,
+`list_concat` on DuckDB, `array`/`collect_list`/`size` on Spark, `array`/`groupArray`/`length` on
+ClickHouse, `ARRAY[…]`/`array_agg`/`cardinality` on Trino, and `[…]`/`ARRAY_AGG`/`ARRAY_LENGTH`
+on BigQuery — and a dialect with no array type refuses the query instead of writing JSON text,
+which would change the type silently. A list can be built (`[1, 2]`, `arrayAgg`), combined (`<>`), measured and searched (`listLength`,
 `listContains`), compared as a value (`==`, `!=`, `<` — the generic comparisons take `a` on both
 sides and a `list a` is an `a`; measured on DuckDB and PostgreSQL, which compare arrays
-element-wise) and unpacked (`unnest`). What is missing is the JSON-facing functions,
-which would need their own intrinsic per dialect, and the lambda-taking ones
-(`listMap`, `listFilter`), which a compile-time lambda cannot supply — see
-[What is open](#what-is-open).
+element-wise) and unpacked (`unnest`). What is still missing is the JSON-facing list functions, which would need
+their own intrinsic per dialect.
 
-**What `listMap` would take.** A Cagara lambda is a compile-time value: `.n * 2`
-beta-reduces to one expression, and that expression has to be *about* an element
-which only exists at run time. The design that fits the kernel is a **symbolic
-element** — a new row-free scalar atom (typed `?a`) that the primitive substitutes
-for the parameter before lowering, with one per-target spelling of the quantified
-form:
+**`listMap` and `listFilter` are built.** A Cagara lambda is a compile-time value,
+so the normalizer applies it to a **symbolic element** — a name with the element's
+type, not a column — and the backend binds that name in a real scope. The body may
+read the enclosing row, which is what makes `x => x * .factor` a closure rather
+than a string substitution, and the binder's name is chosen against the body's own
+column list so an outer column cannot be shadowed.
 
 | target | `listMap f xs` (the body `f` with the element called `x`) |
 |---|---|
-| DuckDB | `list_transform(xs, x -> f[x])` |
-| Spark | `transform(xs, x -> f[x])` |
-| Trino | `transform(xs, x -> f[x])` |
-| PostgreSQL | `ARRAY(SELECT f[x] FROM unnest(xs) AS x)` |
-| BigQuery | `ARRAY(SELECT f[x] FROM UNNEST(xs) AS x)` |
-| SQLite, MySQL | refused: no list type to map over |
+| DuckDB | `list_transform(xs, lambda x: f[x])` |
+| Trino, Spark | `transform(xs, x -> f[x])` |
+| ClickHouse | `arrayMap(x -> f[x], xs)` |
+| PostgreSQL | `COALESCE((SELECT array_agg(f[x] ORDER BY i) FROM generate_subscripts(xs, 1) AS i), '{}')` |
+| BigQuery | refused: the type exists, the lambda does not (and a filtered `arrayAgg` refuses because `ARRAY_AGG` keeps the `CASE` NULLs) |
+| ANSI | refused: the type exists, the lambda does not |
+| every other target | refused: no `list` type, as before |
 
-`f[x]` means "the checked body with the element atom bound to `x`". Because the
-atom is row-free, the body cannot read an outer column, which is what keeps the
-generated lambda a real scope instead of a string substitution — the same reason
-`sql "…"` templates take only the arguments they name. `listFilter` is the same
-node with a `bool` body; `flatMap` would need a second quantified expression and is
-a separate step. This is a language change (a scalar atom plus a lowering rule per
-target), not a prelude equation, which is why it is a design note here rather than
-a missing name.
+`f[x]` means "the checked body with the symbolic element `x`". PostgreSQL has no
+lambda, so it reads the element through the list's index; `generate_subscripts`
+keeps the result in order, which a bare `unnest` does not promise, and `array_agg`
+returns NULL on an empty list, so `'{}'` is the other branch. `listFilter` is the
+same lowering with a `bool` body. A list produced by an aggregate in the *same*
+stage is refused: the aggregate is not a column yet, and the lambda cannot read it
+there; an `agg` followed by a stage that maps the resulting column is the spelling.
+`flatMap` would need a second quantified expression and is a separate step.
+
+`unnest` is lowered on every list target. The Trino spelling is
+`CROSS JOIN UNNEST(xs) AS t(value)`, which sqlglot cannot build past the table
+alias, so the lowerer emits a marker and `finalize` adds the column list;
+ClickHouse's `ARRAY JOIN xs AS value` and Spark's `LATERAL VIEW explode(xs) t AS
+value` are different clauses, so their markers are rewritten there instead.
+Spark's clause is not a join, so a `generator` flag makes a later join wrap the
+stage. `arrayAggBy` is refused on Spark, Databricks and ClickHouse for the same
+kind of reason — their array aggregates have no `ORDER BY` argument form — while
+the unordered `arrayAgg`, `distinctAgg` and `filtered` work (`collect_set`,
+`groupArray(DISTINCT)`, or a `CASE` that drops NULLs, respectively).
 
 ## Decimal arithmetic
 
@@ -152,8 +164,8 @@ it would take:
 
 - a nested right-hand join without a derived table — an AST node for a nested join,
   which is sqlglot's to add ([Current boundaries](#current-boundaries));
-- JSON-facing list functions, and `listMap`/`listFilter` — a symbolic element and a
-  per-target quantified spelling, sketched under [Lists](#lists);
+- JSON-facing list functions, which need their own intrinsic per dialect
+  ([Lists](#lists));
 - an explicit binder for type parameters, so a one-letter typo is reportable
   ([Current boundaries](#current-boundaries)).
 
@@ -565,17 +577,30 @@ which the language does not offer and does not need to.
   Trino, whose type check runs before constant folding. `reverse` and `listAt` are **refused**
   on the targets that cannot express them, with a message naming what is missing.
 
-**`listMap` and `listFilter` cannot be built, and this was measured rather than assumed.**
-They need the engine to run a lambda over each element — DuckDB's
+**`listMap` and `listFilter` cannot be built by a template, and this was measured rather than
+assumed.** They need the engine to run a lambda over each element — DuckDB's
 `list_transform(xs, x -> ?x + 1)`, PostgreSQL's `ARRAY(SELECT f(x) FROM unnest(xs) x)`. A
 Cagara lambda is a *compile-time* value: it beta-reduces away, and a `sql "…"` template
 receives its argument as an opaque expression, not as something whose parameter can be
 substituted. Measured: a helper `lf : (expr ?r int -> expr ?r bool) -> … = p => xs => xs`
 compiles and the lambda is simply dropped — the generated SQL is `SELECT xs AS v`. There
 is no way to render `x -> ?x + 1` from it, so both functions would be a lie. Doing it
-properly means either a new IR node for a lambda-over-list (and a lowering rule per
-target) or a stage that takes an expression over `value` and a list — a language change,
+properly means a symbolic element plus a lowering rule per target — a language change,
 not a prelude addition.
+
+**Built later, and this is what it took.** The symbolic element is a checked expression
+whose node is a bare name with the element's type; applying the compile-time function
+substitutes it for the parameter, and the backend binds it in the target's own scope.
+The earlier sketch assumed the atom had to be row-free to stay a real scope. It does
+not: a SQL lambda and a correlated subquery both capture the enclosing row, so the body
+can read it, and the only capture that matters is the *element* name, which the
+normalizer chooses against the body's column list. PostgreSQL is the ordered
+`generate_subscripts`/`array_agg` shape above because `ARRAY(SELECT …)` is not in
+sqlglot's AST and `array_agg` preserves no order by itself. Spark and Trino were
+enabled in the same round, once their array spellings were written, so `listMap`
+there is not a function over an unbuildable type; ClickHouse followed. BigQuery is
+still out of reach for the list *type* itself, so enabling `listMap` alone would
+expose a target with no way to build the input.
 
 - `textDocument/signatureHelp`: which argument of the innermost call the cursor is in.
   `textDocument/documentColor` stays refused on purpose — the language has no colour type.

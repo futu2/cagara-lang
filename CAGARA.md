@@ -355,7 +355,7 @@ parentheses: write `coalesce 0 .x`, never `coalesce(0, .x)`.
 | `timestamp` | timestamp | string literals widen to it where a `timestamp` is expected |
 | `decimal p s` | `DECIMAL(p,s)` / `NUMERIC` / `NUMBER` | exact fixed point: `p` digits, `s` after the point |
 | `maybe a` | nullable `a` | explicit nullability; see §6.3 |
-| `list a` | fixed list | only key lists and `inList`; no list operations |
+| `list a` | a SQL array value | literals, `arrayAgg`, `<>`, `listLength`, `listContains`, `listAt`, `listMap`, `listFilter`, `unnest` |
 
 `decimal p s` is the type of money: both parameters are integers, `0 ≤ s ≤ p ≤ 38` (38 is what every
 engine in the portable family supports), and they are checked where the type is written:
@@ -522,8 +522,11 @@ as a `list a` its element type comes from the context.
 
 A `[..]` written where a *value* is expected is a `list a` — `list int`, `list string` and so on —
 so it can be selected (`select { xs = [1, 2, 3] }`), compared (`[1, 2] == [1, 2]`), and passed to the
-list functions in §4.7. What the language has no *first-class function* for is building one
-incrementally: there is no `map` over a list, no `append`, and no `listMap`/`listFilter`.
+list functions in §4.7, including `listMap`/`listFilter` with an ordinary lambda. What it still has
+no first-class function for is building one incrementally: there is no `append` and no cons cell;
+`arrayAgg`, `<>` and a literal are how a list is made. A list function needs a target with list
+lambdas — PostgreSQL compiles it to a subquery over the list's indexes, DuckDB to `list_transform` —
+and a target with no array type or no lambda refuses at compile time.
 
 ### 4.5 Conditionals
 
@@ -669,7 +672,38 @@ has no order of its own, so its list is whatever the engine produced: unstable b
 
 `listAt i xs` reads one element, counting from 1 like every SQL array subscript — `listAt 1 .xs` is
 the first, and a position past the end is `nothing` rather than an error. `listLength` and
-`listContains` measure and search a list; `unnest` expands each row once per
+`listContains` measure and search a list. The array *type* is available on Trino,
+Presto, Athena, Spark, Databricks, ClickHouse and BigQuery as well; their spellings
+are the target's (`size`/`collect_list`/`groupArray`, `element_at`, `has`,
+`arrayMap`/`ARRAY_LENGTH`/`SAFE_OFFSET`, …). BigQuery has no lambda, so
+`listMap`/`listFilter` refuse there; `filtered` over `arrayAgg` refuses as well,
+because BigQuery has no `FILTER` clause and its `ARRAY_AGG` keeps the NULLs a
+portable `CASE` would add.
+Two things remain narrower than the type: `unnest` is lowered everywhere the list type is
+(ANSI/PostgreSQL/DuckDB use a LATERAL subquery, Trino `CROSS JOIN UNNEST`, ClickHouse
+`ARRAY JOIN`, Spark/Databricks `LATERAL VIEW explode`), and `arrayAggBy` is refused on Spark, Databricks and
+ClickHouse, whose array aggregate takes no `ORDER BY`. `arrayAgg` (unordered)
+works everywhere the type does.
+
+`listMap f xs` applies `f` to every element and `listFilter p xs` keeps the elements where `p`
+holds, both in the list's order:
+
+```cagara
+t : query { id = int, xs = list int, factor = int } = table "public" "t"
+
+doubled = t & select { ys = listMap (x => x * 2) .xs }
+scaled  = t & select { ys = listMap (x => x * .factor) .xs }   -- the closure reads the row
+large   = t & select { ys = listFilter (x => x > 10) .xs }
+```
+
+The function is compile-time Cagara, applied to a symbolic element, so it can be a lambda, a
+prelude function, or the caller's own definition. The body may read the enclosing row. PostgreSQL
+has no lambda, so it lowers to a subquery over the list's indexes (ordered, and `'{}'` for an empty
+list); DuckDB lowers to `list_transform`/`list_filter`. A list built by an aggregate in the same
+stage is refused — put `agg` in one stage and the list function in the next, so the array is a
+column.
+
+`unnest` expands each row once per
 element, keeping the other columns (the SQL is a `CROSS JOIN LATERAL`, so they repeat) and naming the
 element `value`. That name is fixed, so a row that already has a `value` is refused: two columns of
 the same name would make the second unreachable. `listContains` takes a list *value* — a column or an `arrayAgg` result — where `in`
@@ -1574,7 +1608,8 @@ over        : winspec ?r -> expr agg ?r (maybe ?a) -> expr win ?r (maybe ?a)
 directly — `COUNT(x)` skips NULLs by definition, which is what counting a nullable column *is* — so
 their `maybe` overloads are the same function, and `countOfMaybe`/`countDistinctMaybe` are aliases
 kept for queries written against them.
-`arrayAgg` needs a dialect with a real array type: ANSI (`ARRAY`), PostgreSQL and DuckDB. The others refuse it with a message naming the target: a `list` there would have to
+`arrayAgg` needs a dialect with a real array type: ANSI (`ARRAY`), PostgreSQL, DuckDB,
+Trino/Presto/Athena, Spark/Databricks, ClickHouse and BigQuery. The others refuse it with a message naming the target: a `list` there would have to
 be JSON text wearing the array's name, which changes the type without saying so — the one thing a
 refusal is *for*. This is a type-level gap rather than a spelling one, so there is no emulation to
 emit.
@@ -2097,7 +2132,7 @@ The compiler names the column and often the fix. Match the wording, then apply t
 | `no overload of ... matches ...` | no candidate fits, one line per candidate | the line names the argument that disagrees, e.g. ``argument 1 expects `int`, the use has `string` `` |
 | `type mismatch: expected int, found float` | int/float mix | `toInt` / `toFloat` |
 | `cannot apply a value of type int to an argument` | juxtaposition of non-functions (e.g. `1e3`) | use a correct literal/function |
-| `field \`x\` of \`select\` must be a column expression or constant, found list int` | list as a value | lists are only keys/`inList` |
+| `listMap needs a list that is already a column` | list built by an aggregate in the same stage | put `agg` in its own stage |
 | `\`byId\` does not match its signature` | bare `query ?r` annotation on a column-reading helper | name the field: `query { id = int \| r }` |
 | `\`main\` must be a query, found ...` | scalar definition named `main` | make `main` a query, or omit it for a library |
 | `a line starting with an identifier in column 0 begins a new definition` | unindented continuation | indent the line, or terminate the previous item with `;` |

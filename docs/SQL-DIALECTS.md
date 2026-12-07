@@ -68,7 +68,7 @@ inherits whichever family happened to claim it. That is not hypothetical: the
 | `RANGE` frame | every target whose `NULLS LAST` is native | — | every target that emulates `NULLS LAST` with a second sort key |
 | `QUALIFY` | DuckDB, Snowflake, BigQuery | everywhere else (a derived table) | — |
 | `FILTER (WHERE …)` | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Snowflake, Redshift | everywhere else (`SUM(CASE WHEN …)`) | — |
-| `list` / arrays | ANSI, PostgreSQL, DuckDB | — | everywhere else |
+| `list` / arrays | ANSI, PostgreSQL, DuckDB, Trino, Presto, Athena, Spark, Databricks, ClickHouse, BigQuery | — | everywhere else |
 | exact `DECIMAL(p, s)` | everything else | — | SQLite |
 
 The `RANGE` row is derived rather than listed twice: a dialect needs the second sort
@@ -91,12 +91,36 @@ MariaDB) are a local run. `CAGARA_ENGINES` picks the engines a run may use, so t
 CI job requires the two it installs without failing on the three it does not — see
 [`ENGINE-TESTS.md`](ENGINE-TESTS.md).
 
-`list` is the one value type that is not portable. `arrayAgg`, a list literal, `<>`, `listLength`,
-`listContains` and `unnest` are spelled for PostgreSQL (`ARRAY[…]`, `ARRAY_AGG`, `||`,
-`cardinality`, `x = ANY(xs)`, a `LATERAL` subquery over `UNNEST`) and DuckDB (`list_value`, `list`,
-`list_concat`, `len`, `list_contains`, the same `LATERAL`); every other dialect refuses the query at
-compile time with a message naming what needs an array. A list is never lowered to JSON text — that would change the column's type without
-saying so.
+`list` is the one value type that is not portable. PostgreSQL spells `arrayAgg`, a list literal,
+`<>`, `listLength`, `listContains` as `ARRAY[…]`, `ARRAY_AGG`, `||`, `cardinality`, `x = ANY(xs)`,
+and DuckDB as `list_value`, `list`, `list_concat`, `len`, `list_contains`; both add a `LATERAL`
+subquery over `UNNEST` for `unnest`. A dialect without an array type refuses the query at compile
+time with a message naming what needs one. A list is never lowered to JSON text — that would change
+the column's type without saying so.
+
+The array *type* is native on Trino/Presto/Athena, Spark/Databricks, ClickHouse and BigQuery as
+well, with each target's own functions: `size`/`collect_list`/`element_at`/`array_contains`/`concat`
+on Spark, `length`/`groupArray`/`has`/`arrayElement`/`arrayConcat` on ClickHouse, and
+`cardinality`/`array_agg`/`element_at`/`contains`/`concat` on Trino. BigQuery uses `[…]`,
+`ARRAY_AGG`, `ARRAY_LENGTH`, `value IN (SELECT v FROM UNNEST(xs) AS v)`, `SAFE_OFFSET`,
+`ARRAY_CONCAT`, and an `UNNEST` whose alias names the element; it has no lambda, so `listMap` and
+`listFilter` refuse, and a filtered `arrayAgg` refuses because `ARRAY_AGG` keeps the NULLs the
+portable `CASE` would add. ClickHouse's out-of-range
+subscript is the type's default rather than NULL, so `listAt` there is guarded and answers NULL.
+`arrayAggBy` is refused on Spark, Databricks and ClickHouse: their array aggregates take no
+`ORDER BY`. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a LATERAL subquery,
+Trino/Presto/Athena and BigQuery `CROSS JOIN UNNEST(...)`, ClickHouse `ARRAY JOIN xs AS value`, and
+Spark/Databricks `LATERAL VIEW explode(xs) t AS value`.
+
+`listMap`/`listFilter` need the target to run a lambda: DuckDB uses
+`list_transform`/`list_filter` with the current `lambda x: …`; Trino/Presto/Athena and
+Spark/Databricks use `transform`/`filter` with `x -> …`; ClickHouse uses
+`arrayMap`/`arrayFilter` with the lambda first. PostgreSQL, which has no lambda, lowers to an
+ordered scalar subquery over `generate_subscripts(xs, 1)` with `array_agg`, and coalesces the
+empty result to `'{}'` (array_agg is NULL on no rows). ANSI and BigQuery have the array type but no
+lambda, so they refuse with a message naming the targets that have one. A list produced by `arrayAgg` in the
+same `agg` stage is refused too: the aggregate is not a column yet, and the SQL lambda cannot read
+it there.
 
 Filtered aggregates are `FILTER (WHERE …)` where the target has the clause —
 the ANSI family, SQLite, DuckDB, PostgreSQL, Trino and Snowflake — and the

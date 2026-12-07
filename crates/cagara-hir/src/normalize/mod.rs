@@ -244,6 +244,13 @@ pub(crate) enum Value<'a> {
         args: Vec<Value<'a>>,
         origin: Origin,
     },
+    /// `listMap f xs` / `listFilter p xs`, collecting the function and then
+    /// the list.
+    ListOp {
+        kind: crate::primitive::ListKind,
+        args: Vec<Value<'a>>,
+        origin: Origin,
+    },
     /// A record or a list: its values in source order, and — for a record — its
     /// field names, because a projection's output row is stated by the checker
     /// in record order and the two must not drift.
@@ -447,6 +454,10 @@ pub(crate) struct Normalizer<'i, 'a> {
     /// closures and primitives in their own module, but the checker records
     /// the resulting stage at the caller's application.
     pub(crate) definition_site: Option<Site>,
+    /// Names handed out to `listMap`/`listFilter` element binders. Unique per
+    /// normalization, so a nested list function cannot capture another's
+    /// element.
+    pub(crate) lambda_seq: usize,
 }
 
 impl<'i, 'a> Normalizer<'i, 'a> {
@@ -460,6 +471,7 @@ impl<'i, 'a> Normalizer<'i, 'a> {
             module: 0,
             sites: Vec::new(),
             definition_site: None,
+            lambda_seq: 0,
             _marker: std::marker::PhantomData,
         }
     }

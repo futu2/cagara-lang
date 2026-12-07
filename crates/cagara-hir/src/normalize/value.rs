@@ -385,6 +385,17 @@ impl<'a> Normalizer<'a, 'a> {
                 }
                 self.saturated_lift(args, origin)
             }
+            Value::ListOp {
+                kind,
+                mut args,
+                origin,
+            } => {
+                args.push(arg);
+                if args.len() < 2 {
+                    return Ok(Value::ListOp { kind, args, origin });
+                }
+                self.saturated_list_op(kind, args, origin)
+            }
             Value::Stage(stage) => self.apply_stage(stage, arg),
             Value::Combine(combine) => self.apply_combine(combine, arg),
             Value::Template(template) => scalar::apply_template(self, template, arg),
@@ -594,6 +605,138 @@ impl<'a> Normalizer<'a, 'a> {
             origin,
         )
         .map_err(Control::Program)?;
+        Ok(Value::Scalar(out))
+    }
+
+    /// `listMap f xs` / `listFilter p xs`: apply the compile-time function to a
+    /// symbolic element, then hand the resulting body to the backend inside a
+    /// list operation.
+    ///
+    /// The element is a **name**, not a column: it erases to a bare SQL
+    /// identifier, and the backend binds it in a lambda (DuckDB) or substitutes
+    /// it for `xs[i]` (PostgreSQL). That is why the body can read the enclosing
+    /// row: the element is a value in the function's scope, and outer columns
+    /// are still columns.
+    ///
+    /// The name is chosen here rather than by the backend because the body is
+    /// already built; a candidate that an outer column already uses would be
+    /// shadowed by the binder, so a collision is detected from the body's own
+    /// column list and the function is applied again under the next name. The
+    /// binders are unique per normalization, so nesting cannot capture either.
+    fn saturated_list_op(
+        &mut self,
+        kind: crate::primitive::ListKind,
+        args: Vec<Value<'a>>,
+        _origin: Origin,
+    ) -> Result<Value<'a>, Control> {
+        // The call, not the primitive's prelude body: a refusal here is about
+        // the list the user passed, and pointing at `primitive "__list:map"`
+        // tells them nothing they can fix.
+        let origin = self.origin();
+        let operation = match kind {
+            crate::primitive::ListKind::Map => "`listMap`",
+            crate::primitive::ListKind::Filter => "`listFilter`",
+        };
+        let [func, list] = <[Value<'a>; 2]>::try_from(args).map_err(|_| {
+            Control::unsupported(origin, format!("{operation} needs a function and a list"))
+        })?;
+        let list = self.as_expr(list, self.call_module(), self.call_expr()?)?;
+        // A list literal's checked expression carries `Unknown`: its element
+        // type is the checker's (it typed the literal from its items), and
+        // normalization only needs the shape. The function body still knows its
+        // own result type, so a map's result is precise; a filter's answer is
+        // the input list, whose shape is all that is needed here.
+        let elem = match list.ty() {
+            ScalarType::List(inner) => (**inner).clone(),
+            ScalarType::Unknown => ScalarType::Unknown,
+            other => {
+                return Err(Control::unsupported(
+                    origin,
+                    format!(
+                        "{operation} needs a list, and this is `{other}`; a list is built by \
+                         `arrayAgg`, a list literal, or `<>`"
+                    ),
+                ))
+            }
+        };
+        let phase = list.phase();
+        if matches!(phase, crate::ir::Phase::Agg | crate::ir::Phase::Win) {
+            // A program error, not a compiler gap: moving the aggregate into its
+            // own `agg` stage is the fix, and the reader can write it.
+            return Err(Control::Program(
+                Error::new(format!(
+                    "{operation} needs a list that is already a column; this one is built by \
+                     an aggregate or window in the same stage. Put `arrayAgg` in one `agg` \
+                     and {operation} in the next stage, so the SQL can read the array \
+                     from a column"
+                ))
+                .at(origin),
+            ));
+        }
+        let list_columns = list.node().columns();
+        let (body, name, index) = loop {
+            self.lambda_seq += 1;
+            let name = format!("cagara_elem_{}", self.lambda_seq);
+            // PostgreSQL's lowering names the subquery's index column, and that
+            // alias is in scope over the body and the list expression. It is
+            // chosen here for the same reason the element is: a column of the
+            // same name would be shadowed, and the list expression is read
+            // inside the FROM that binds it.
+            let index = format!("cagara_idx_{}", self.lambda_seq);
+            let element = CheckedExpr::lambda_var(&name, elem.clone(), phase, origin);
+            let applied = self.apply(func.clone(), Value::Scalar(element))?;
+            let Value::Scalar(body) = applied else {
+                return Err(Control::unsupported(
+                    origin,
+                    format!(
+                        "{operation} needs a function from an expression to an expression, \
+                         and this one gives {}",
+                        value_class(&applied)
+                    ),
+                ));
+            };
+            let body_columns = body.node().columns();
+            let clashes = |c: &str| {
+                body_columns.iter().any(|(_, n)| n == c) || list_columns.iter().any(|(_, n)| n == c)
+            };
+            if !clashes(&name) && !clashes(&index) {
+                break (body, name, index);
+            }
+            // The body reads an outer column with the same name. Try the next
+            // name; a wrong binder would silently change which value the body
+            // sees, which is worse than one more application.
+            if self.lambda_seq > 64 {
+                return Err(Control::unsupported(
+                    origin,
+                    format!("{operation} could not find a name for its element that is not also a column"),
+                ));
+            }
+        };
+        let (sql, ty) = match kind {
+            crate::primitive::ListKind::Map => (
+                "CAGARA_LIST_MAP($1, $2, $3, $4)",
+                ScalarType::List(Box::new(body.ty().clone())),
+            ),
+            crate::primitive::ListKind::Filter => {
+                if !body.ty().is_bool() {
+                    return Err(Control::unsupported(
+                        origin,
+                        format!(
+                            "`listFilter` needs a predicate, and this one is `{}`; write \
+                             `x => …` that answers `bool`",
+                            body.ty()
+                        ),
+                    ));
+                }
+                (
+                    "CAGARA_LIST_FILTER($1, $2, $3, $4)",
+                    ScalarType::List(Box::new(elem)),
+                )
+            }
+        };
+        let param = CheckedExpr::lit(crate::ir::Lit::Str(name), origin);
+        let index = CheckedExpr::lit(crate::ir::Lit::Str(index), origin);
+        let out = CheckedExpr::template(sql, vec![list, body, param, index], ty, origin)?;
         Ok(Value::Scalar(out))
     }
 
@@ -1598,6 +1741,11 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
             names: names.clone(),
         },
         Value::Lift { .. } => Value::Label(Label::text("")),
+        Value::ListOp { kind, args, origin } => Value::ListOp {
+            kind: *kind,
+            args: args.iter().map(own).collect(),
+            origin: *origin,
+        },
         Value::Closure(_) => Value::Label(Label::text("")),
         Value::Name(name) => Value::Name(name.clone()),
     }
@@ -1607,6 +1755,7 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
 pub(crate) fn value_class(value: &Value<'_>) -> &'static str {
     match value {
         Value::Lift { .. } => "a `lift` awaiting its function",
+        Value::ListOp { .. } => "a list function awaiting its list",
         Value::Closure(_) => "a function",
         Value::Name(_) => "a name",
         Value::Query(_) => "a query",

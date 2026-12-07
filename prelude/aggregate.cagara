@@ -134,9 +134,10 @@ over : winspec ?r -> expr agg ?r (maybe ?a) -> expr win ?r (maybe ?a) = primitiv
 --- `ARRAY_AGG(amount)` beside the grouping key.
 ---
 --- `list` is a value type, so the result can be read by a later stage and
---- combined with `<>`. Only a dialect with an array type can hold one
---- (ANSI, PostgreSQL, DuckDB, Materialize, RisingWave); one without refuses the
---- query rather than writing something else.
+--- combined with `<>`. A dialect with an array type can hold one (ANSI,
+--- PostgreSQL, DuckDB, Materialize, RisingWave, Trino, Presto, Athena, Spark,
+--- Databricks, ClickHouse, BigQuery); one without refuses the query rather than
+--- writing something else.
 arrayAgg : expr col ?r ?a -> expr agg ?r (list ?a) = sql "CAGARA_ARRAY_AGG($1)"
 
 --- `arrayAggBy [asc .ts] .id`: the values of `e` in one list, **in the order the

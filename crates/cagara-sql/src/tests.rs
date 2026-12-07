@@ -4404,6 +4404,253 @@ fn a_list_value_is_a_column_an_aggregate_and_a_literal() {
     assert!(e.contains("a list literal"), "{e}");
 }
 
+/// A list can be mapped and filtered with an ordinary Cagara function.
+///
+/// The element is a symbolic value, not a column: DuckDB binds it in a lambda,
+/// and PostgreSQL — which has no lambda — reads it through the list's
+/// subscripts in index order. The body may read the enclosing row, which is
+/// what makes `x => x * .factor` a real closure rather than a string
+/// substitution.
+#[test]
+fn a_list_can_be_mapped_and_filtered() {
+    let src = concat!(
+        "t : query { k = int, xs = list int, factor = int } = table \"s\" \"t\"\n",
+        "a = t & select { ys = listMap (x => x + .factor) .xs }\n",
+        "b = t & select { ys = listFilter (x => x > 2) .xs }\n",
+        "c = t & select { ys = listMap (x => x + 1) [1, 2] }\n",
+        "d = t & agg { ys = listMap (x => x + 1) (arrayAgg .k) }\n",
+    );
+    // DuckDB: a real lambda, and the outer column is captured.
+    assert_eq!(
+        dialect(src, "a", "duckdb").unwrap(),
+        "SELECT list_transform(xs, lambda cagara_elem_1: (cagara_elem_1 + factor)) AS ys FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "b", "duckdb").unwrap(),
+        "SELECT list_filter(xs, lambda cagara_elem_1: (cagara_elem_1 > 2)) AS ys FROM s.t"
+    );
+    // PostgreSQL: a scalar subquery over `generate_subscripts`, ordered by
+    // index; `array_agg` is NULL on an empty list, so the empty array is the
+    // other half of the COALESCE.
+    assert_eq!(
+        dialect(src, "a", "postgres").unwrap(),
+        "SELECT (COALESCE((SELECT ARRAY_AGG((xs[cagara_idx_1] + factor) \
+         ORDER BY cagara_idx_1) FROM GENERATE_SUBSCRIPTS(xs, 1) \
+         AS cagara_idx_1), '{}')) AS ys FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "b", "postgres").unwrap(),
+        "SELECT (COALESCE((SELECT ARRAY_AGG(xs[cagara_idx_1] ORDER BY cagara_idx_1) \
+         FROM GENERATE_SUBSCRIPTS(xs, 1) AS cagara_idx_1 \
+         WHERE (xs[cagara_idx_1] > 2)), '{}')) AS ys FROM s.t"
+    );
+    // A literal list needs no column.
+    assert_eq!(
+        dialect(src, "c", "duckdb").unwrap(),
+        "SELECT list_transform(list_value(1, 2), lambda cagara_elem_1: (cagara_elem_1 + 1)) AS ys \
+         FROM s.t"
+    );
+    // A list produced by an aggregate in the *same* stage cannot be read by a
+    // lambda: the aggregate is not a column yet. The fix is a later stage.
+    let e = dialect(src, "d", "duckdb").unwrap_err();
+    assert!(e.contains("already a column"), "{e}");
+    // Targets without a list lambda refuse, naming the operation and the two
+    // that have one.
+    for d in ["ansi", "sqlite"] {
+        let e = dialect(src, "a", d).unwrap_err();
+        assert!(e.contains("`listMap`"), "{d}: {e}");
+    }
+    let e = dialect(src, "a", "ansi").unwrap_err();
+    assert!(e.contains("needs a target that can run a lambda"), "{e}");
+}
+
+/// Trino has arrays and higher-order functions, so the list vocabulary is spelled
+/// with its own names rather than ANSI's.
+///
+/// Trino's `UNNEST` is a lateral table function with a column list, which is the
+/// one part sqlglot cannot build; `dialect::finalize` adds `(value)` after the
+/// alias.
+#[test]
+fn a_list_on_trino_uses_its_array_functions() {
+    let src = concat!(
+        "t : query { k = int, xs = list int } = table \"s\" \"t\"\n",
+        "a = t & select { n = listLength .xs, has = listContains .xs 2, at = listAt 1 .xs }\n",
+        "b = t & agg { k = group .k, xs = arrayAgg .k }\n",
+        "c = t & select { ys = listMap (x => x + 1) .xs, zs = listFilter (x => x > 2) .xs }\n",
+        "d = t & select { ys = [1, 2] <> .xs }\n",
+        "u = t & unnest .xs\n",
+    );
+    assert_eq!(
+        dialect(src, "a", "trino").unwrap(),
+        "SELECT cardinality(xs) AS n, contains(xs, 2) AS has, element_at(xs, 1) AS at FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "b", "trino").unwrap(),
+        "SELECT k, ARRAY_AGG(k) AS xs FROM s.t GROUP BY k"
+    );
+    assert_eq!(
+        dialect(src, "c", "trino").unwrap(),
+        "SELECT transform(xs, cagara_elem_1 -> (cagara_elem_1 + 1)) AS ys, \
+         filter(xs, cagara_elem_2 -> (cagara_elem_2 > 2)) AS zs FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "d", "trino").unwrap(),
+        "SELECT concat(ARRAY[1, 2], xs) AS ys FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "u", "trino").unwrap(),
+        "SELECT k, xs, t1.value FROM s.t CROSS JOIN UNNEST(xs) AS t1(value)"
+    );
+}
+
+/// Spark and ClickHouse have arrays and higher-order functions too, with their
+/// own function names; the aggregate modifiers are mapped where they differ.
+#[test]
+fn a_list_on_spark_and_clickhouse_uses_their_array_functions() {
+    let src = concat!(
+        "t : query { k = int, xs = list int } = table \"s\" \"t\"\n",
+        "a = t & select { n = listLength .xs, has = listContains .xs 2, at = listAt 1 .xs }\n",
+        "b = t & agg { k = group .k, xs = arrayAgg .k }\n",
+        "c = t & select { ys = listMap (x => x + 1) .xs, zs = listFilter (x => x > 2) .xs }\n",
+        "d = t & select { ys = [1, 2] <> .xs }\n",
+        "e = t & agg { k = group .k, xs = distinctAgg (arrayAgg .k) }\n",
+        "f = t & agg { k = group .k, xs = arrayAggBy [asc .k] .k }\n",
+        "g = t & agg { k = group .k, xs = filtered (.k > 1) (arrayAgg .k) }\n",
+        "u = t & unnest .xs\n",
+    );
+    assert_eq!(
+        dialect(src, "a", "spark").unwrap(),
+        "SELECT size(xs) AS n, array_contains(xs, 2) AS has, element_at(xs, 1) AS at FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "b", "spark").unwrap(),
+        "SELECT k, collect_list(k) AS xs FROM s.t GROUP BY k"
+    );
+    assert_eq!(
+        dialect(src, "c", "spark").unwrap(),
+        "SELECT transform(xs, cagara_elem_1 -> (cagara_elem_1 + 1)) AS ys, \
+         filter(xs, cagara_elem_2 -> (cagara_elem_2 > 2)) AS zs FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "d", "spark").unwrap(),
+        "SELECT concat(array(1, 2), xs) AS ys FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "e", "spark").unwrap(),
+        "SELECT k, collect_set(k) AS xs FROM s.t GROUP BY k"
+    );
+    assert_eq!(
+        dialect(src, "g", "spark").unwrap(),
+        "SELECT k, collect_list(CASE WHEN k > 1 THEN k END) AS xs FROM s.t GROUP BY k"
+    );
+
+    assert_eq!(
+        dialect(src, "a", "clickhouse").unwrap(),
+        "SELECT length(xs) AS n, has(xs, 2) AS has, \
+         if(1 >= 1 AND 1 <= length(xs), arrayElement(xs, 1), NULL) AS at FROM s.t \
+         SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
+    );
+    assert_eq!(
+        dialect(src, "b", "clickhouse").unwrap(),
+        "SELECT k, groupArray(k) AS xs FROM s.t GROUP BY k \
+         SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
+    );
+    assert_eq!(
+        dialect(src, "c", "clickhouse").unwrap(),
+        "SELECT arrayMap(cagara_elem_1 -> (cagara_elem_1 + 1), xs) AS ys, \
+         arrayFilter(cagara_elem_2 -> (cagara_elem_2 > 2), xs) AS zs FROM s.t \
+         SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
+    );
+    assert_eq!(
+        dialect(src, "e", "clickhouse").unwrap(),
+        "SELECT k, groupArray(DISTINCT k) AS xs FROM s.t GROUP BY k \
+         SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
+    );
+    assert_eq!(
+        dialect(src, "g", "clickhouse").unwrap(),
+        "SELECT k, groupArray(CASE WHEN k > 1 THEN k END) AS xs FROM s.t GROUP BY k \
+         SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
+    );
+
+    assert_eq!(
+        dialect(src, "u", "clickhouse").unwrap(),
+        "SELECT k, xs, value FROM s.t ARRAY JOIN xs AS value \
+         SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
+    );
+    assert_eq!(
+        dialect(src, "u", "spark").unwrap(),
+        "SELECT k, xs, t1.value FROM s.t LATERAL VIEW explode(xs) t1 AS value"
+    );
+    for d in ["spark", "clickhouse"] {
+        let e = dialect(src, "f", d).unwrap_err();
+        assert!(e.contains("`arrayAggBy`"), "{d}: {e}");
+    }
+}
+
+/// A Spark generator is a `LATERAL VIEW` clause, not a join, so a join after an
+/// `unnest` has to wrap the generator stage — a `JOIN` cannot follow the clause.
+#[test]
+fn a_generator_stage_is_wrapped_before_a_join() {
+    let src = concat!(
+        "t : query { id = int, xs = list int } = table \"s\" \"t\"\n",
+        "u : query { id = int, name = string } = table \"s\" \"u\"\n",
+        "q = t & unnest .xs & innerJoin u (.<id == .>id)\n",
+    );
+    assert_eq!(
+        dialect(src, "q", "spark").unwrap(),
+        "SELECT t2.id, t2.xs, t2.value, t3.id AS right_id, t3.name FROM \
+         (SELECT id, xs, t1.value FROM s.t LATERAL VIEW explode(xs) t1 AS value) AS t2 \
+         INNER JOIN s.u AS t3 ON t2.id = t3.id"
+    );
+}
+
+/// BigQuery's array vocabulary is its own: `[…]` literals, `ARRAY_LENGTH`,
+/// `value IN (SELECT v FROM UNNEST(xs) AS v)`, `SAFE_OFFSET`, and an UNNEST
+/// whose alias names the element. It has no lambda, so `listMap`/`listFilter`
+/// refuse; a filtered `arrayAgg` also refuses because `ARRAY_AGG` keeps the
+/// NULLs the portable `CASE` would add.
+#[test]
+fn a_list_on_bigquery_uses_its_array_functions() {
+    let src = concat!(
+        "t : query { k = int, xs = list int } = table \"s\" \"t\"\n",
+        "a = t & select { n = listLength .xs, has = listContains .xs 2, at = listAt 1 .xs, ys = [1, 2] <> .xs }\n",
+        "b = t & agg { k = group .k, xs = arrayAgg .k }\n",
+        "c = t & unnest .xs\n",
+        "d = t & select { m = listMap (x => x + 1) .xs }\n",
+        "e = t & agg { k = group .k, xs = filtered (.k > 1) (arrayAgg .k) }\n",
+        "f = t & agg { k = group .k, xs = distinctAgg (arrayAgg .k) }\n",
+        "g = t & agg { k = group .k, xs = arrayAggBy [asc .k] .k }\n",
+    );
+    assert_eq!(
+        dialect(src, "a", "bigquery").unwrap(),
+        "SELECT ARRAY_LENGTH(xs) AS n, (2 IN (SELECT v FROM UNNEST(xs) AS v)) AS has, \
+         (xs[SAFE_OFFSET(1 - 1)]) AS at, ARRAY_CONCAT([1, 2], xs) AS ys FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "b", "bigquery").unwrap(),
+        "SELECT k, ARRAY_AGG(k) AS xs FROM s.t GROUP BY k"
+    );
+    assert_eq!(
+        dialect(src, "c", "bigquery").unwrap(),
+        "SELECT k, xs, value FROM s.t CROSS JOIN UNNEST(xs) AS value"
+    );
+    assert_eq!(
+        dialect(src, "f", "bigquery").unwrap(),
+        "SELECT k, ARRAY_AGG(DISTINCT k) AS xs FROM s.t GROUP BY k"
+    );
+    assert_eq!(
+        dialect(src, "g", "bigquery").unwrap(),
+        "SELECT k, ARRAY_AGG(k ORDER BY k NULLS LAST) AS xs FROM s.t GROUP BY k"
+    );
+    let e = dialect(src, "d", "bigquery").unwrap_err();
+    assert!(e.contains("needs a target that can run a lambda"), "{e}");
+    let e = dialect(src, "e", "bigquery").unwrap_err();
+    assert!(
+        e.contains("`filtered` over `arrayAgg` is not lowered"),
+        "{e}"
+    );
+}
+
 /// A sort key that names an output column is written as that name, not as the
 /// expression behind it.
 ///

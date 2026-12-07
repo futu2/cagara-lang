@@ -190,6 +190,29 @@ impl CheckedExpr {
         })
     }
 
+    /// A name that is bound by the SQL lambda a `listMap`/`listFilter` builds.
+    ///
+    /// It is written as a template of one bare name so it erases to the same
+    /// SQL a column does; the difference is that the normalizer chose the name
+    /// and the type, and the backend wraps it in a lambda binder rather than
+    /// resolving it against the stage's input row.
+    pub fn lambda_var(
+        name: impl Into<String>,
+        ty: ScalarType,
+        phase: Phase,
+        origin: Origin,
+    ) -> Self {
+        CheckedExpr {
+            phase,
+            ty,
+            node: CheckedExprNode::Template {
+                sql: name.into(),
+                args: Vec::new(),
+            },
+            origin,
+        }
+    }
+
     /// An aggregate template: every argument must be row phase (the depth-1
     /// rule — aggregates do not nest). The result is `Agg` phase whatever the
     /// arguments' own phases were, as long as they were row/const.

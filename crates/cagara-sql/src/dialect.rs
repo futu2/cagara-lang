@@ -302,23 +302,24 @@ fn filter(d: Dialect) -> Support {
 
 /// A `list` value, which needs an array type.
 ///
-/// `arrayAgg`, a list literal, `<>`, `listLength`, `listContains` and `unnest`
-/// are spelled for ANSI, PostgreSQL, DuckDB, Materialize and RisingWave. Every
-/// other dialect refuses the query
-/// rather than writing JSON text, which would change the column's type without
-/// saying so — so this is the one capability whose non-`Native` answer is
-/// `Unsupported` almost everywhere.
+/// The type and its functions are spelled for ANSI, PostgreSQL, DuckDB,
+/// Materialize, RisingWave, Trino/Presto/Athena, Spark/Databricks, ClickHouse and
+/// BigQuery. A dialect without an array type refuses the query rather than
+/// writing JSON text, which would change the column's type without saying so.
 ///
-/// The list is short and explicit because the spelling is: a target whose
-/// intrinsic spelling was never written cannot be handed `ARRAY_AGG` on the
-/// strength of "its family has arrays".
+/// The list is explicit because the spelling is: a target whose intrinsic
+/// spelling was never written cannot be handed `ARRAY_AGG` on the strength of
+/// "its family has arrays". `unnest` is narrower than this capability — it
+/// additionally needs a LATERAL relation — and is refused separately.
 fn arrays(d: Dialect) -> Support {
     use Dialect::*;
     match d {
-        Ansi | Postgres | DuckDb | Materialize | RisingWave => Support::Native,
-        Athena | BigQuery | ClickHouse | Databricks | Dremio | Drill | Druid | Doris | Exasol
-        | Fabric | Hive | Mysql | Oracle | Presto | Prql | Redshift | SingleStore | Snowflake
-        | Spark | Sqlite | StarRocks | Tableau | Teradata | Trino | Tsql => Support::Unsupported,
+        Ansi | Postgres | DuckDb | Materialize | RisingWave | Trino | Presto | Athena | Spark
+        | Databricks | ClickHouse | BigQuery => Support::Native,
+        Dremio | Drill | Druid | Doris | Exasol | Fabric | Hive | Mysql | Oracle | Prql
+        | Redshift | SingleStore | Snowflake | Sqlite | StarRocks | Tableau | Teradata | Tsql => {
+            Support::Unsupported
+        }
     }
 }
 
@@ -598,12 +599,16 @@ fn block(sel: &mut SelectStatement, to: Dialect) -> Result<(), String> {
 /// name is left alone.
 pub(crate) fn finalize(sql: String, to: Dialect) -> String {
     match to {
-        Dialect::BigQuery => backslash_escaped_literals(&explicit_set_operation_distinct(&sql)),
+        Dialect::BigQuery => bigquery_arrays(&backslash_escaped_literals(
+            &explicit_set_operation_distinct(&sql),
+        )),
         // Spark, Databricks and Hive read a backslash as an escape and do not
         // read the standard doubled quote: measured on Spark 3.5.3,
         // `SELECT 'it''s'` is the two-character `'it'` next to `'s'` (it
         // concatenates), not `it's`.
-        Dialect::Spark | Dialect::Databricks | Dialect::Hive => backslash_escaped_literals(&sql),
+        Dialect::Spark | Dialect::Databricks | Dialect::Hive => {
+            backslash_escaped_literals(&spark_unnest(&sql))
+        }
         // ClickHouse defaults are not SQL defaults in two ways that change
         // answers rather than spellings, so the query states them:
         //
@@ -619,11 +624,433 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
         // Both are measured on ClickHouse 24.8. `explicit_set_operation_distinct`
         // is shared with BigQuery: ClickHouse also rejects a bare `UNION`.
         Dialect::ClickHouse => {
-            let sql = explicit_set_operation_distinct(&sql);
+            let sql = clickhouse_unnest(&explicit_set_operation_distinct(&sql));
             format!("{sql} SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1")
         }
+        // DuckDB 2 reads `lambda x: body`; sqlglot 0.13 writes the deprecated
+        // `x -> body` and has no dialect hook for the spelling. The backend
+        // leaves a marker call where a lambda belongs, and this pass turns it
+        // into the syntax the current DuckDB accepts.
+        Dialect::DuckDb => duckdb_lambdas(&sql),
+        // Trino's UNNEST names its one column with a column list; sqlglot's
+        // TableSource has only a table alias, so the lowerer leaves a marker
+        // call and this pass appends `(value)`.
+        Dialect::Trino | Dialect::Presto | Dialect::Athena => trino_unnest(&sql),
         _ => sql,
     }
+}
+
+/// Rewrite `CAGARA_BQ_ARRAY(…)` markers to BigQuery's `[…]` literals.
+///
+/// sqlglot writes `ARRAY[…]` for every target; BigQuery's literal is `[…]`, and
+/// its nested literal is `[[…]]` as well. The marker keeps the conversion out of
+/// the generic generator and the scan is quote-aware and balanced.
+fn bigquery_arrays(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 4);
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_ARRAY") {
+            out.push('[');
+            out.push_str(&bigquery_arrays(&inner));
+            out.push(']');
+            i = next;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Rewrite `CAGARA_LAMBDA(param, body)` markers to DuckDB's `lambda param: body`.
+///
+/// The scan is quote-aware and the marker's arguments are read with balanced
+/// parentheses, so a comma or a `)` inside a nested call, a string, or another
+/// marker does not end the argument. Nested markers are rewritten first by
+/// recursing into the body; the result is the spelling DuckDB 2 requires.
+fn duckdb_lambdas(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if let Some((param, body, next)) = parse_lambda_marker(&chars, i) {
+            out.push_str("lambda ");
+            out.push_str(param.trim());
+            out.push_str(": ");
+            out.push_str(duckdb_lambdas(body.trim()).trim());
+            i = next;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Read one `CAGARA_LAMBDA(param, body)` at `start`, if one is there.
+///
+/// Returns the two argument slices and the index just past the closing `)`.
+fn parse_lambda_marker(chars: &[char], start: usize) -> Option<(String, String, usize)> {
+    const NAME: &str = "CAGARA_LAMBDA";
+    let name: Vec<char> = NAME.chars().collect();
+    if chars.get(start..start + name.len()) != Some(name.as_slice()) {
+        return None;
+    }
+    let mut i = start + name.len();
+    while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    if chars.get(i) != Some(&'(') {
+        return None;
+    }
+    let open = i;
+    i += 1;
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    let mut comma = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == '\\' {
+                i += 2;
+                continue;
+            }
+            if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let inner_start = open + 1;
+                    let inner_end = i;
+                    let comma = comma?;
+                    let param: String = chars[inner_start..comma].iter().collect();
+                    let body: String = chars[comma + 1..inner_end].iter().collect();
+                    return Some((param, body, i + 1));
+                }
+            }
+            ',' if depth == 1 => comma = Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Rewrite `CAGARA_UNNEST(xs) AS t1` to `UNNEST(xs) AS t1(value)`.
+///
+/// The table alias is the one part sqlglot's `TableSource::TableFunction` can
+/// express and the column list is the part it cannot; the lowerer emits the
+/// marker only for the three Trino spellings.
+fn trino_unnest(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_UNNEST") {
+            let mut j = next;
+            while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                j += 1;
+            }
+            let as_word: String = chars.get(j..j + 2).unwrap_or(&[]).iter().collect();
+            if as_word.eq_ignore_ascii_case("AS") {
+                j += 2;
+                while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                    j += 1;
+                }
+                let start = j;
+                while chars
+                    .get(j)
+                    .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '"' || *c == '`')
+                {
+                    j += 1;
+                }
+                if j > start {
+                    let alias: String = chars[start..j].iter().collect();
+                    out.push_str("UNNEST(");
+                    out.push_str(&trino_unnest(&inner));
+                    out.push_str(") AS ");
+                    out.push_str(&alias);
+                    out.push_str("(value)");
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// The text inside `NAME(...)` at `start`, and the index just past its `)`.
+fn marker_arguments(chars: &[char], start: usize, name: &str) -> Option<(String, usize)> {
+    let name: Vec<char> = name.chars().collect();
+    if chars.get(start..start + name.len()) != Some(name.as_slice()) {
+        return None;
+    }
+    let mut i = start + name.len();
+    while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    if chars.get(i) != Some(&'(') {
+        return None;
+    }
+    let inner_start = i + 1;
+    i += 1;
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == '\\' {
+                i += 2;
+                continue;
+            }
+            if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let inner: String = chars[inner_start..i].iter().collect();
+                    return Some((inner, i + 1));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Rewrite `CROSS JOIN CAGARA_ARRAY_JOIN(xs)` to `ARRAY JOIN xs AS value`.
+///
+/// ClickHouse's `ARRAY JOIN` is a clause, not a table source, and its column is
+/// named by the `AS value` on the array expression rather than by a table alias.
+/// The lowerer leaves the marker where the join would be; ClickHouse accepts the
+/// clause after the other joins and before WHERE, which is that position.
+fn clickhouse_unnest(sql: &str) -> String {
+    const MARKER: &str = "CROSS JOIN CAGARA_ARRAY_JOIN";
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, MARKER) {
+            out.push_str("ARRAY JOIN ");
+            out.push_str(&clickhouse_unnest(&inner));
+            out.push_str(" AS value");
+            i = next;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Rewrite `CROSS JOIN CAGARA_LATERAL_VIEW(xs) AS t1` to
+/// `LATERAL VIEW explode(xs) t1 AS value`.
+///
+/// Spark's generator is a clause, not a join, and its column is named by the
+/// `AS value` after the table alias. `Stage::has_generator` keeps a later join
+/// from being placed after this clause.
+fn spark_unnest(sql: &str) -> String {
+    const MARKER: &str = "CROSS JOIN CAGARA_LATERAL_VIEW";
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, MARKER) {
+            let mut j = next;
+            while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                j += 1;
+            }
+            let as_word: String = chars.get(j..j + 2).unwrap_or(&[]).iter().collect();
+            if as_word.eq_ignore_ascii_case("AS") {
+                j += 2;
+                while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                    j += 1;
+                }
+                let start = j;
+                while chars
+                    .get(j)
+                    .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '"' || *c == '`')
+                {
+                    j += 1;
+                }
+                if j > start {
+                    let alias: String = chars[start..j].iter().collect();
+                    out.push_str("LATERAL VIEW explode(");
+                    out.push_str(&spark_unnest(&inner));
+                    out.push_str(") ");
+                    out.push_str(&alias);
+                    out.push_str(" AS value");
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 /// Write a quote inside a string literal the way BigQuery writes it.
@@ -1334,6 +1761,61 @@ mod tests {
         assert!(Support::Unverified.emits());
         assert!(!Support::Emulated.emits());
         assert!(!Support::Unsupported.emits());
+    }
+
+    /// DuckDB 2's lambda spelling is rewritten from the marker the backend
+    /// leaves; the scan is quote-aware and balanced, so nested lambdas and a
+    /// comma inside the body survive.
+    #[test]
+    fn duckdb_lambdas_are_rewritten_quote_aware() {
+        assert_eq!(
+            duckdb_lambdas("SELECT list_transform(xs, CAGARA_LAMBDA(x, (x + 1)))"),
+            "SELECT list_transform(xs, lambda x: (x + 1))"
+        );
+        assert_eq!(
+            duckdb_lambdas("CAGARA_LAMBDA(x, coalesce(x, 0))"),
+            "lambda x: coalesce(x, 0)"
+        );
+        assert_eq!(
+            duckdb_lambdas("CAGARA_LAMBDA(x, list_transform(ys, CAGARA_LAMBDA(y, (y + x))))"),
+            "lambda x: list_transform(ys, lambda y: (y + x))"
+        );
+        // A user string or identifier is not a marker.
+        assert_eq!(
+            duckdb_lambdas("SELECT 'CAGARA_LAMBDA(x, 1)', \"CAGARA_LAMBDA\" FROM t"),
+            "SELECT 'CAGARA_LAMBDA(x, 1)', \"CAGARA_LAMBDA\" FROM t"
+        );
+        // Pretty printing may put whitespace between the name and its arguments.
+        assert_eq!(
+            duckdb_lambdas("CAGARA_LAMBDA\n  (x, (x + 1))"),
+            "lambda x: (x + 1)"
+        );
+    }
+
+    /// The two unnest markers become each target's own clause, quote-aware and
+    /// balanced so a comma or a string in the array expression survives.
+    #[test]
+    fn unnest_markers_become_the_targets_clause() {
+        assert_eq!(
+            trino_unnest("FROM t CROSS JOIN CAGARA_UNNEST(xs) AS t1"),
+            "FROM t CROSS JOIN UNNEST(xs) AS t1(value)"
+        );
+        assert_eq!(
+            trino_unnest("CAGARA_UNNEST(coalesce(xs, ys)) AS t1"),
+            "UNNEST(coalesce(xs, ys)) AS t1(value)"
+        );
+        assert_eq!(
+            trino_unnest("SELECT 'CAGARA_UNNEST(xs) AS t1'"),
+            "SELECT 'CAGARA_UNNEST(xs) AS t1'"
+        );
+        assert_eq!(
+            clickhouse_unnest("FROM t CROSS JOIN CAGARA_ARRAY_JOIN(xs)"),
+            "FROM t ARRAY JOIN xs AS value"
+        );
+        assert_eq!(
+            clickhouse_unnest("CROSS JOIN CAGARA_ARRAY_JOIN(arrayConcat(xs, ys))"),
+            "ARRAY JOIN arrayConcat(xs, ys) AS value"
+        );
     }
 
     /// `QUALIFY` is the one capability whose fallback is a derived table, so the

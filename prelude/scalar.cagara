@@ -284,6 +284,30 @@ listContains : expr ?g ?r (list ?a) -> expr ?g ?r ?a -> expr ?g ?r bool =
 listAt : expr ?g ?r int -> expr ?g ?r (list ?a) -> expr ?g ?r (maybe ?a) =
   sql "CAGARA_LIST_AT($2, $1)"
 
+--- `listMap f xs` — apply `f` to every element, keeping the order:
+--- `listMap (x => parseDate "%Y%m%d" x) .days`.
+---
+--- The function is a **compile-time value** applied to a symbolic element, so
+--- `f` is ordinary Cagara: `x => x + 1`, `abs`, `lift (roundTo 2)`, or a
+--- definition of the caller's. The body may read the enclosing row, so
+--- `listMap (x => x * .factor) .xs` means what it says; the generated SQL is a
+--- lambda (`list_transform`) where the target has one and a subquery over the
+--- list's indexes on PostgreSQL.
+---
+--- The element is bound to the function's parameter, not to a column name, so
+--- an outer column with any name is still readable.
+listMap : (expr ?g ?r ?a -> expr ?g ?r ?b) -> expr ?g ?r (list ?a) -> expr ?g ?r (list ?b) =
+  primitive "__list:map"
+
+--- `listFilter p xs` — keep the elements where `p` is true, in order:
+--- `listFilter (x => x > 0) .deltas`.
+---
+--- The predicate is the same compile-time function `listMap` takes, and the
+--- result keeps the input's element type. NULL is not a special case: a
+--- predicate that is NULL drops its element, exactly as `where` does.
+listFilter : (expr ?g ?r ?a -> expr ?g ?r bool) -> expr ?g ?r (list ?a) -> expr ?g ?r (list ?a) =
+  primitive "__list:filter"
+
 --- `lift f x` — apply a function to the value inside a `maybe`: `nothing` stays
 --- `nothing`, `just v` becomes `just (f v)`. The result is a `maybe`, so a
 --- missing value never flows into a place that expects a present one — and a

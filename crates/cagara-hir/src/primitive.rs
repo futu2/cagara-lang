@@ -80,6 +80,10 @@ pub enum Prim {
     ArrayAggBy,
     /// `rename "to" "from"`: rename one column, leaving the rest.
     Rename,
+    /// `__list:map` / `__list:filter`: apply a function to every element of a
+    /// list. The operation is a tag because map and filter share one arity and
+    /// one shape; only the body's type and the SQL function differ.
+    ListOp,
 }
 
 /// The `__` vocabulary of `primitive "..."`.
@@ -127,6 +131,7 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__nullsFirst", Prim::NullsFirst),
     ("__arrayAggBy", Prim::ArrayAggBy),
     ("__rename", Prim::Rename),
+    ("__list", Prim::ListOp),
 ];
 
 /// The primitive `name` stands for, if it names one.
@@ -149,7 +154,26 @@ pub fn tags(prim: Prim) -> &'static [&'static str] {
     match prim {
         Prim::Set => &["union", "unionAll", "intersect", "except"],
         Prim::Join => &["inner", "left", "right", "full"],
+        Prim::ListOp => &["map", "filter"],
         _ => &[],
+    }
+}
+
+/// Which operation a `__list` tag selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    /// `__list:map`
+    Map,
+    /// `__list:filter`
+    Filter,
+}
+
+/// The operation a `__list` tag names.
+pub fn list_kind(tag: &str) -> Option<ListKind> {
+    match tag {
+        "map" => Some(ListKind::Map),
+        "filter" => Some(ListKind::Filter),
+        _ => None,
     }
 }
 
@@ -326,8 +350,8 @@ impl Prim {
             Join => Contract::Join,
             Set => Contract::Set,
             Table | Unnest | Lift | In | Filtered | DistinctAgg | Over | MarkExists | Group
-            | Grouping | SortKey | NullsFirst | ArrayAggBy | Rename | Order | Limit | Offset
-            | Distinct => return None,
+            | Grouping | SortKey | NullsFirst | ArrayAggBy | Rename | ListOp | Order | Limit
+            | Offset | Distinct => return None,
         })
     }
 
@@ -361,7 +385,7 @@ impl Prim {
             Offset => RowStage::Offset,
             Distinct => RowStage::Distinct,
             Table | In | Lift | Join | Set | MarkExists | Group | Grouping | SortKey
-            | NullsFirst | ArrayAggBy | Filtered | DistinctAgg | Over => return None,
+            | NullsFirst | ArrayAggBy | Filtered | DistinctAgg | Over | ListOp => return None,
         })
     }
 
@@ -374,7 +398,7 @@ impl Prim {
             Distinct => 1,
             In => 2,
             Join | MarkExists | Rename => 3,
-            Filtered | Over | ArrayAggBy => 2,
+            Filtered | Over | ArrayAggBy | ListOp => 2,
             DistinctAgg => 1,
             Set => 2,
         }

@@ -132,6 +132,20 @@ pub(crate) fn primitive<'a>(
             args: Vec::new(),
             origin,
         }),
+        crate::primitive::Prim::ListOp => {
+            let Some(kind) = tag.and_then(crate::primitive::list_kind) else {
+                return Err(Control::unsupported(
+                    origin,
+                    "`__list` has no operation; write `primitive \"__list:map\"` or \
+                     `primitive \"__list:filter\"`",
+                ));
+            };
+            Ok(Value::ListOp {
+                kind,
+                args: Vec::new(),
+                origin,
+            })
+        }
         crate::primitive::Prim::In => Ok(Value::Membership {
             list: None,
             value: None,

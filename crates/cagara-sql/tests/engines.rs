@@ -2169,9 +2169,17 @@ fn a_parsed_and_printed_date_agrees_on_the_engines() {
 /// Exercise representation changes with real consumers, not just SQL spellings.
 #[test]
 fn singleton_lists_and_exact_decimal_means_match_their_types() {
-    let src = r#"t : query { id = int, x = maybe (decimal 38 2) } = table "" "vals"
+    let src = r#"t : query { id = int, x = maybe (decimal 38 2), xs = list int } = table "" "vals"
+e : query { id = int, xs = list int } = table "" "empties"
 lists = t & order [asc .id] & select { x = [.x], id = [.id] }
        & select { n = listLength .x, first = listAt 1 .id }
+map = t & order [asc .id]
+    & select { ys = listMap (x => x + 1) .xs, zs = listFilter (x => x > 2) .xs }
+    & select { a = listAt 1 .ys, n = listLength .zs }
+capture = t & order [asc .id]
+        & select { v = listMap (x => x * .id) .xs } & select { a = listAt 1 .v }
+emptymap = e & select { ys = listMap (x => x + 1) .xs, zs = listFilter (x => x > 2) .xs }
+    & select { n = listLength .ys, m = listLength .zs, a = listAt 1 .ys }
 means = t & agg { x = filtered (.id != 4) (distinctAgg (avg .x)), none = filtered (.id == 1) (avg .x) }
 empty = t & where false & agg { x = avg .x }
 windowed = t & select { id = .id, x = over { partition = [.id] } (avg .x) } & order [asc .id]
@@ -2179,7 +2187,7 @@ mean = avg
 nullableMean = x => mean x
 bad = t & where (.id == 3 || .id == 4) & agg { x = nullableMean .x }
 "#;
-    let setup = "CREATE TABLE vals(id INTEGER, x DECIMAL(38,2));\n                 INSERT INTO vals VALUES (1,NULL), (2,-9007199254740993.01), (3,-9007199254740993.03), (4,-9007199254740993.04), (5,-9007199254740993.01);\n";
+    let setup = "CREATE TABLE vals(id INTEGER, x DECIMAL(38,2), xs INTEGER[]);\n                 INSERT INTO vals VALUES (1,NULL,ARRAY[1,2,3]), (2,-9007199254740993.01,ARRAY[1,2,3]), (3,-9007199254740993.03,ARRAY[1,2,3]), (4,-9007199254740993.04,ARRAY[1,2,3]), (5,-9007199254740993.01,ARRAY[1,2,3]);\n                 CREATE TABLE empties(id INTEGER, xs INTEGER[]);\n                 INSERT INTO empties VALUES (1,ARRAY[]::INTEGER[]);\n";
     let ws = Workspace::from_source(src);
     let queries = root_queries(&ws);
     let duck = Engine {
@@ -2201,6 +2209,9 @@ bad = t & where (.id == 3 || .id == 4) & agg { x = nullableMean .x }
         };
         for (name, expected) in [
             ("lists", &["1|1", "1|2", "1|3", "1|4", "1|5"][..]),
+            ("map", &["2|1", "2|1", "2|1", "2|1", "2|1"]),
+            ("capture", &["1", "2", "3", "4", "5"]),
+            ("emptymap", &["0|0|NULL"]),
             ("means", &["-9007199254740993.02|NULL"]),
             ("empty", &["NULL"]),
             (
@@ -2634,6 +2645,64 @@ fn the_report_example_runs_on_every_engine() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     eprintln!("{ran} report runs");
+}
+
+/// The list functions run on Trino as well as SQLite/DuckDB/PostgreSQL.
+///
+/// Trino is the strictest of the array targets — no implicit casts, its own
+/// higher-order function names, and `element_at` rather than a subscript — so
+/// the mapped and filtered results are checked by their scalar projections, not
+/// by printing an array the harness would have to format.
+#[test]
+fn a_list_runs_on_trino() {
+    if !engine_enabled("trino") {
+        eprintln!("skipping: this test's engines are not in CAGARA_ENGINES");
+        return;
+    }
+    let harness = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/trino.sh");
+    let ready = Command::new("bash")
+        .args([harness, "--check"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ready {
+        assert!(
+            !must_run("trino"),
+            "no Trino at ${{TRINO_URL:-http://localhost:18080}} (CAGARA_REQUIRE_ENGINES is set)"
+        );
+        eprintln!("skipping trino: no server answers");
+        return;
+    }
+    let setup = "DROP TABLE IF EXISTS main.listvals\n\
+                 CREATE TABLE main.listvals (id INTEGER, xs ARRAY(INTEGER))\n\
+                 INSERT INTO main.listvals VALUES (1, ARRAY[1,2,3]), (2, ARRAY[])";
+    let src = "t : query { id = int, xs = list int } = table \"main\" \"listvals\"\n\
+               q = t & select { n = listLength .xs, at = listAt 1 .xs, \
+                   first = listAt 1 (listMap (x => x + 1) .xs), \
+                   m = listLength (listFilter (x => x == 2) .xs), \
+                   z = listLength (listFilter (x => x > 2) .xs) } \
+                 & order [asc .id]\n\
+               u = t & unnest .xs & select { id = .id, v = .value } \
+                 & order [asc .id, asc .v]\n";
+    let ws = Workspace::from_source(src);
+    assert!(ws.diags.is_empty(), "{:?}", ws.diags);
+    let rels = root_queries(&ws);
+    let sql = |name: &str| {
+        let (_, rel) = rels.iter().find(|(n, _)| n == name).expect(name);
+        compile(
+            rel.as_ref()
+                .unwrap_or_else(|d| panic!("{name}: {}", d.message)),
+            Options {
+                dialect: Dialect::Trino,
+                ..Options::default()
+            },
+        )
+        .expect("trino")
+    };
+    let queries = [sql("q"), sql("u")];
+    let rows = trino_batch(harness, setup, &queries);
+    assert_eq!(rows[0], ["3|1|2|1|1", "0|NULL|NULL|0|0"], "{}", queries[0]);
+    assert_eq!(rows[1], ["1|1", "1|2", "1|3"], "{}", queries[1]);
 }
 
 /// A `list` query runs on an engine that has arrays.

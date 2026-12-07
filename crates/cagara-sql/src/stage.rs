@@ -34,6 +34,10 @@ pub struct Stage {
     pub(crate) qualify: Option<Expr>,
     pub(crate) has_agg: bool,
     pub(crate) has_win: bool,
+    /// This stage has a row-generating lateral view (`unnest` on Spark). A join
+    /// cannot absorb it: the generator is a clause after the FROM items, and
+    /// putting a later JOIN after it is not the grammar. `join_input` wraps it.
+    pub(crate) has_generator: bool,
 }
 
 pub fn col(table: Option<&str>, name: &str) -> Expr {
@@ -331,6 +335,7 @@ impl Stage {
             qualify: None,
             has_agg: false,
             has_win: false,
+            has_generator: false,
         }
     }
 

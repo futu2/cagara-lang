@@ -176,8 +176,10 @@ nullsLast : sortkey ?r -> sortkey ?r = id
 --- `unnest xs` — every input row once per element of the list, the element
 --- under `value`: `agg { k = group .id, ids = arrayAgg .id } & unnest .ids`
 --- gives the rows back. The SQL is a LATERAL join over the array, so the other
---- columns repeat. Needs a dialect with an array type (ANSI, PostgreSQL, DuckDB,
---- Materialize, RisingWave).
+--- columns repeat. The spelling is the target's: a LATERAL subquery on ANSI,
+--- PostgreSQL, DuckDB, Materialize and RisingWave; `CROSS JOIN UNNEST(...) AS
+--- t(value)` on Trino/Presto/Athena; `ARRAY JOIN xs AS value` on ClickHouse; and
+--- `LATERAL VIEW explode(xs) t AS value` on Spark/Databricks.
 unnest : expr col ?r (list ?a) -> query ?r -> query (merge ?r { value = ?a }) = primitive "__unnest"
 
 -- `select {a = .a, b = .b}` is written `select {.a, .b}`. To recompute or

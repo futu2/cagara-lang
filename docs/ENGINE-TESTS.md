@@ -62,7 +62,7 @@ itself:
 | engine | pinned version | where the pin lives |
 |---|---|---|
 | SQLite | 3.54.1 | `.github/workflows/ci.yml`, with its SHA-256 |
-| DuckDB | v1.5.6 | `.github/workflows/ci.yml`, with its SHA-256 |
+| DuckDB | v2.0.1 | `.github/workflows/ci.yml`, with its SHA-256 |
 
 The `engines` job downloads exactly those two, verifies the digests, fails if
 `sqlite3 --version` or `duckdb --version` is not the pinned one, and then runs:
@@ -272,7 +272,7 @@ the text checks could not.
 | engine | version | how it ran | result |
 |---|---|---|---|
 | SQLite | 3.54.1 | `sqlite3` shell | shared cases pass |
-| DuckDB | 2.0.1 (CI pins 1.5.6) | `duckdb` shell | shared cases pass |
+| DuckDB | 2.0.1 | `duckdb` shell | shared cases pass |
 | PostgreSQL | PGlite 0.5.16 (WASM) | `node` harness | shared cases pass |
 | MariaDB | 11.4.14 | cached tarball, socket + `--skip-grant-tables` | shared cases pass after two fixes |
 | Trino | 435, Java 17 | `memory` connector on `:18080` | shared cases pass after the setup fix |

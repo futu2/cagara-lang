@@ -101,9 +101,11 @@ jobs:
       # `3540100` is 3.54.1 in SQLite's own `MmmPPpp` numbering.
       SQLITE_ARCHIVE: "sqlite-tools-linux-x64-3540100.zip"
       SQLITE_SHA256: "a21062b333c7d66d7d8c42054c0fab1c1899729185289ad14bd4f25f9f576d14"
-      DUCKDB_VERSION: "v1.5.6"
-      DUCKDB_ARCHIVE: "duckdb_cli-linux-amd64.zip"
-      DUCKDB_SHA256: "6e89deac1ebbc36eed0291caf8b567b030c7b86ac35998f71854e22b3c5d5e2f"
+      DUCKDB_VERSION: "v2.0.1"
+      # DuckDB 2 publishes a tarball, not the `duckdb_cli-*.zip` the 1.x
+      # releases used; the CLI inside is still `duckdb`.
+      DUCKDB_ARCHIVE: "duckdb-cli-linux-amd64.tar.gz"
+      DUCKDB_SHA256: "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -129,7 +131,8 @@ jobs:
           echo "$SQLITE_SHA256  $SQLITE_ARCHIVE" | sha256sum -c -
           echo "$DUCKDB_SHA256  $DUCKDB_ARCHIVE" | sha256sum -c -
           unzip -q -o "$SQLITE_ARCHIVE" -d sqlite
-          unzip -q -o "$DUCKDB_ARCHIVE" -d duckdb
+          mkdir -p duckdb
+          tar -xzf "$DUCKDB_ARCHIVE" -C duckdb
           install -m 0755 sqlite/sqlite3 duckdb/duckdb "$RUNNER_TEMP/engines/bin/"
           echo "$RUNNER_TEMP/engines/bin" >> "$GITHUB_PATH"
       - name: The installed versions are the pinned ones

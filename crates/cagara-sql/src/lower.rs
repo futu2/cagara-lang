@@ -14,6 +14,7 @@ use sqlglot_rust::ast::{
     BinaryOperator, Expr, JoinClause, JoinType, OrderByItem, QuoteStyle, SetOperationStatement,
     SetOperationType, Statement, TableRef, TableSource,
 };
+use sqlglot_rust::Dialect;
 use std::collections::{HashMap, HashSet};
 
 /// Has this stage grouped, with nothing after grouping pending?
@@ -204,7 +205,8 @@ impl Lowerer {
             && st.offset.is_none()
             && !st.distinct
             && !st.has_agg
-            && !st.has_win;
+            && !st.has_win
+            && !st.has_generator;
         match st.from {
             TableSource::Table(mut t) if fusable && st.joins.is_empty() => {
                 // A table that already carries an alias is one a previous stage
@@ -655,6 +657,85 @@ impl Lowerer {
         }
         let expr = st.resolve(list)?;
         let alias = self.alias();
+        // Trino's `UNNEST` is already a lateral table function when it is the
+        // right side of a CROSS JOIN: `CROSS JOIN UNNEST(xs) AS u(value)`. The
+        // alias's column list is the one part sqlglot cannot build, so the
+        // backend leaves a marked table function and `dialect::finalize` adds
+        // the `(value)` once it can see the alias.
+        if matches!(
+            self.dialect,
+            Dialect::Trino | Dialect::Presto | Dialect::Athena
+        ) {
+            st.joins.push(JoinClause {
+                join_type: JoinType::Cross,
+                table: TableSource::TableFunction {
+                    name: "CAGARA_UNNEST".into(),
+                    args: vec![expr],
+                    alias: Some(alias.clone()),
+                    alias_quote_style: QuoteStyle::None,
+                },
+                on: None,
+                using: vec![],
+            });
+            st.items.push(("value".into(), col(Some(&alias), "value")));
+            return Ok(st);
+        }
+        // BigQuery spells this `CROSS JOIN UNNEST(xs) AS value`, and the alias
+        // names the element column directly, so no column list is needed.
+        if matches!(self.dialect, Dialect::BigQuery) {
+            st.joins.push(JoinClause {
+                join_type: JoinType::Cross,
+                table: TableSource::Unnest {
+                    expr: Box::new(expr),
+                    alias: Some("value".into()),
+                    alias_quote_style: QuoteStyle::None,
+                    with_offset: false,
+                },
+                on: None,
+                using: vec![],
+            });
+            st.items.push(("value".into(), col(None, "value")));
+            return Ok(st);
+        }
+        // Spark's generator is a `LATERAL VIEW`, a clause after the FROM items
+        // rather than a join. The marker sits where a cross join would and
+        // `finalize` turns it into the clause; `has_generator` keeps a later
+        // join from putting its JOIN after the LATERAL VIEW.
+        if matches!(self.dialect, Dialect::Spark | Dialect::Databricks) {
+            st.joins.push(JoinClause {
+                join_type: JoinType::Cross,
+                table: TableSource::TableFunction {
+                    name: "CAGARA_LATERAL_VIEW".into(),
+                    args: vec![expr],
+                    alias: Some(alias.clone()),
+                    alias_quote_style: QuoteStyle::None,
+                },
+                on: None,
+                using: vec![],
+            });
+            st.items.push(("value".into(), col(Some(&alias), "value")));
+            st.has_generator = true;
+            return Ok(st);
+        }
+        // ClickHouse spells this `ARRAY JOIN xs AS value`: a clause, not a
+        // table source. The marker is a cross join while the AST is built and
+        // `finalize` turns it into the clause; ClickHouse accepts an ARRAY JOIN
+        // after the joins and before WHERE, which is where the marker sits.
+        if matches!(self.dialect, Dialect::ClickHouse) {
+            st.joins.push(JoinClause {
+                join_type: JoinType::Cross,
+                table: TableSource::TableFunction {
+                    name: "CAGARA_ARRAY_JOIN".into(),
+                    args: vec![expr],
+                    alias: None,
+                    alias_quote_style: QuoteStyle::None,
+                },
+                on: None,
+                using: vec![],
+            });
+            st.items.push(("value".into(), col(None, "value")));
+            return Ok(st);
+        }
         // A lateral *subquery* rather than a lateral table function: the two
         // engines name a bare `UNNEST(…) AS t2`'s column differently (PostgreSQL
         // calls it `t2`, DuckDB `unnest`), and a projection inside names it once.

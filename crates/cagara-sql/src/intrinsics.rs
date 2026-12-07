@@ -102,8 +102,40 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     if let Some(msg) = list_refusal(&upper, to) {
         return Err(msg);
     }
+    if let Some(msg) = list_lambda_refusal(&upper, to) {
+        return Err(msg);
+    }
     if let Some(msg) = decimal_refusal(&upper, to) {
         return Err(msg);
+    }
+    // BigQuery has no `FILTER (WHERE …)` and its `ARRAY_AGG` keeps the NULLs
+    // that the portable `CASE` spelling would add, so a filtered array aggregate
+    // would change the list's contents rather than just its spelling.
+    if upper == "CAGARA_ARRAY_AGG" && filter.is_some() && to == Dialect::BigQuery {
+        return Err(
+            "`filtered` over `arrayAgg` is not lowered for BigQuery: it has no \
+                    FILTER clause, and its ARRAY_AGG keeps the NULLs that the portable \
+                    CASE would add. Filter the rows in an earlier stage, or aggregate \
+                    a CASE you write yourself"
+                .into(),
+        );
+    }
+    // `arrayAggBy` carries its keys inside the aggregate call. DuckDB,
+    // PostgreSQL and Trino read `ARRAY_AGG(x ORDER BY k)`; Spark's
+    // `collect_list` and ClickHouse's `groupArray` have no such argument form.
+    if upper == "CAGARA_ARRAY_AGG"
+        && !order_by.is_empty()
+        && matches!(
+            to,
+            Dialect::Spark | Dialect::Databricks | Dialect::ClickHouse
+        )
+    {
+        return Err(format!(
+            "`arrayAggBy` needs a target whose array aggregate can take an ORDER BY; \
+             DuckDB, PostgreSQL and Trino can, and {} cannot. `arrayAgg` (unordered) \
+             still works there",
+            crate::dialect::name(to)
+        ));
     }
     // A format conversion takes a *format string*, which the language writes in
     // one vocabulary and each target spells in its own; that translation is
@@ -138,9 +170,41 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
         // `ARRAY_AGG(x)`: the predicate reached this function attached to the
         // call, and the rebuilt call dropped it. Only an aggregate can carry
         // either, so an intrinsic without one cannot reach here with them set.
-        Some(out) => Ok(atomic(with_aggregate_modifiers(
-            out, distinct, filter, order_by,
-        ))),
+        Some(out) => {
+            // Spark's `collect_list` has no DISTINCT form; `collect_set` is the
+            // same unique list, and `distinctAgg` promises no order anyway.
+            let mut distinct = distinct;
+            let out = if distinct && matches!(to, Dialect::Spark | Dialect::Databricks) {
+                match out {
+                    Expr::Function {
+                        name,
+                        args,
+                        distinct: existing,
+                        filter,
+                        over,
+                        order_by,
+                        within_group,
+                    } if name.eq_ignore_ascii_case("collect_list") => {
+                        distinct = false;
+                        Expr::Function {
+                            name: "collect_set".into(),
+                            args,
+                            distinct: existing,
+                            filter,
+                            over,
+                            order_by,
+                            within_group,
+                        }
+                    }
+                    other => other,
+                }
+            } else {
+                out
+            };
+            Ok(atomic(with_aggregate_modifiers(
+                out, distinct, filter, order_by,
+            )))
+        }
         None => Err(match refusal(&upper) {
             // A known intrinsic this target cannot express. The message names the
             // function the *reader* wrote and says what the target lacks — the
@@ -153,6 +217,220 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
             ),
         }),
     }
+}
+
+/// `listMap` / `listFilter` on a target that can run a lambda over a list.
+///
+/// DuckDB has `list_transform`/`list_filter` with a real lambda. PostgreSQL has
+/// no lambda, so the same operation is a scalar subquery over the list's
+/// subscripts, ordered by index: `COALESCE((SELECT array_agg(body ORDER BY i)
+/// FROM generate_subscripts(xs, 1) AS i), '{}')`, where `i` is a name chosen
+/// not to collide with a column of the body or the list. `generate_subscripts` is what
+/// keeps the result in the input's order, which a bare `unnest` does not
+/// promise. The empty list is `array_agg`'s NULL coalesced with PostgreSQL's
+/// untyped empty-array literal; the outer type comes from the other branch.
+///
+/// Anything else refuses. A lambda is not a spelling that can be emulated with
+/// text, so a target without one gets a message naming the targets that have it
+/// rather than SQL its parser would reject.
+fn list_lambda(
+    f: Fam,
+    to: Dialect,
+    list: Expr,
+    body: Expr,
+    param: String,
+    index: String,
+    filter: bool,
+) -> Option<Expr> {
+    match f {
+        Fam::Duck => Some(func(
+            if filter {
+                "list_filter"
+            } else {
+                "list_transform"
+            },
+            vec![list, duckdb_lambda(param, body)],
+        )),
+        // Trino/Presto/Athena and Spark/Databricks use the arrow lambda with
+        // `transform`/`filter`, which sqlglot's `Expr::Lambda` already renders.
+        // ClickHouse has the same lambda but the function names and argument
+        // order are its own: `arrayMap(x -> body, xs)`.
+        Fam::Trino | Fam::Spark => Some(func(
+            if filter { "filter" } else { "transform" },
+            vec![
+                list,
+                Expr::Lambda {
+                    params: vec![param],
+                    body: Box::new(body),
+                },
+            ],
+        )),
+        Fam::Ansi if matches!(to, Dialect::ClickHouse) => Some(func(
+            if filter { "arrayFilter" } else { "arrayMap" },
+            vec![
+                Expr::Lambda {
+                    params: vec![param],
+                    body: Box::new(body),
+                },
+                list,
+            ],
+        )),
+        Fam::Ansi if matches!(to, Dialect::Postgres) => {
+            let index_column = Expr::Column {
+                table: None,
+                name: index.clone(),
+                quote_style: QuoteStyle::None,
+                table_quote_style: QuoteStyle::None,
+            };
+            // `xs[i]` binds tighter than a binary operator: the list may be
+            // `a || b`, and an unwrapped index would subscript only `b`. The
+            // same parenthesisation `listAt` needs, for the same reason.
+            let element = Expr::ArrayIndex {
+                expr: Box::new(atomic(list.clone())),
+                index: Box::new(index_column.clone()),
+            };
+            let body = replace_column(body, &param, &element);
+            let value = if filter { element } else { body.clone() };
+            let aggregate = Expr::Function {
+                name: "ARRAY_AGG".into(),
+                args: vec![value],
+                distinct: false,
+                filter: None,
+                over: None,
+                order_by: vec![OrderByItem {
+                    expr: index_column,
+                    ascending: true,
+                    nulls_first: None,
+                }],
+                within_group: false,
+            };
+            let select = SelectStatement {
+                comments: Vec::new(),
+                ctes: Vec::new(),
+                distinct: false,
+                top: None,
+                columns: vec![SelectItem::Expr {
+                    expr: aggregate,
+                    alias: None,
+                    alias_quote_style: QuoteStyle::None,
+                }],
+                from: Some(FromClause {
+                    source: TableSource::TableFunction {
+                        name: "GENERATE_SUBSCRIPTS".into(),
+                        args: vec![list, Expr::Number("1".into())],
+                        alias: Some(index),
+                        alias_quote_style: QuoteStyle::None,
+                    },
+                }),
+                joins: Vec::new(),
+                where_clause: filter.then_some(body),
+                group_by: Vec::new(),
+                having: None,
+                order_by: Vec::new(),
+                limit: None,
+                offset: None,
+                fetch_first: None,
+                qualify: None,
+                window_definitions: Vec::new(),
+                query_options: None,
+            };
+            Some(Expr::Coalesce(vec![
+                Expr::Subquery(Box::new(Statement::Select(select))),
+                Expr::StringLiteral("{}".into()),
+            ]))
+        }
+        _ => None,
+    }
+}
+
+/// `value IN (SELECT v FROM UNNEST(list) AS v)` — BigQuery's membership test.
+///
+/// The standard `= ANY` spelling and a `contains(array, value)` function do not
+/// exist there; `IN UNNEST` is the form, and sqlglot's AST has no node for it, so
+/// it is a subquery over the table source it can build.
+fn bigquery_in_unnest(list: &Expr, value: &Expr) -> Expr {
+    let select = SelectStatement {
+        comments: Vec::new(),
+        ctes: Vec::new(),
+        distinct: false,
+        top: None,
+        columns: vec![SelectItem::Expr {
+            expr: Expr::Column {
+                table: None,
+                name: "v".into(),
+                quote_style: QuoteStyle::None,
+                table_quote_style: QuoteStyle::None,
+            },
+            alias: None,
+            alias_quote_style: QuoteStyle::None,
+        }],
+        from: Some(FromClause {
+            source: TableSource::Unnest {
+                expr: Box::new(list.clone()),
+                alias: Some("v".into()),
+                alias_quote_style: QuoteStyle::None,
+                with_offset: false,
+            },
+        }),
+        joins: Vec::new(),
+        where_clause: None,
+        group_by: Vec::new(),
+        having: None,
+        order_by: Vec::new(),
+        limit: None,
+        offset: None,
+        fetch_first: None,
+        qualify: None,
+        window_definitions: Vec::new(),
+        query_options: None,
+    };
+    Expr::InSubquery {
+        expr: Box::new(value.clone()),
+        subquery: Box::new(Statement::Select(select)),
+        negated: false,
+    }
+}
+
+/// A DuckDB lambda, as a marker the post-generation pass rewrites.
+///
+/// DuckDB 2's lambda syntax is `lambda x: body`; sqlglot 0.13 writes the
+/// deprecated `x -> body` for every target and has no dialect hook for it.
+/// Rather than vendor the parser for one rendering, the backend builds a
+/// uniquely named call — `CAGARA_LAMBDA(x, body)` — and [`crate::dialect::finalize`]
+/// rewrites that call to the syntax DuckDB actually reads. The marker is in the
+/// internal `CAGARA_*` namespace, which a user template cannot reach (an unknown
+/// intrinsic is refused), so no user SQL can be rewritten by accident.
+fn duckdb_lambda(param: String, body: Expr) -> Expr {
+    func(
+        "CAGARA_LAMBDA",
+        vec![
+            Expr::Column {
+                table: None,
+                name: param,
+                quote_style: QuoteStyle::None,
+                table_quote_style: QuoteStyle::None,
+            },
+            body,
+        ],
+    )
+}
+
+/// Replace every occurrence of the lambda parameter `param` with `value`.
+///
+/// Used only by the PostgreSQL lowering, which has no lambda: the body is
+/// written against the element name and then read through the list's index.
+fn replace_column(e: Expr, param: &str, value: &Expr) -> Expr {
+    crate::stage::try_transform_deep(e, &|e| match &e {
+        Expr::Column {
+            table: None, name, ..
+        } if name == param => Ok(value.clone()),
+        // A nested list lambda binds its own element under a name this
+        // normalization made unique, so the outer name cannot occur inside it.
+        // Keeping it whole also avoids rewriting a shadowed binder by accident.
+        Expr::Lambda { .. } => Ok(e),
+        _ => Ok(e),
+    })
+    .expect("replacing a column never fails")
 }
 
 /// Test divisibility *before* producing a fixed-scale quotient. SUM and COUNT
@@ -713,9 +991,45 @@ fn parse_or_format(name: &str, args: &[Expr], f: Fam) -> Result<Expr, String> {
 fn no_list(name: &str, d: Dialect) -> String {
     format!(
         "`{name}` needs a dialect with an array type, and `{}` has none; \
-         `list` values need ANSI, PostgreSQL, DuckDB, Materialize or RisingWave",
+         `list` values need ANSI, PostgreSQL, DuckDB, Trino, Presto, Athena, Spark, \
+         Databricks or ClickHouse",
         crate::dialect::name(d)
     )
+}
+
+/// The refusal for a list function that needs the target to run a lambda.
+///
+/// `list` itself is wider: ANSI has the type but no lambda, so its answer is
+/// this message rather than a missing type. A target with no array type was
+/// already refused by [`list_refusal`] with a message about the list.
+fn list_lambda_refusal(name: &str, to: Dialect) -> Option<String> {
+    if !matches!(name, "CAGARA_LIST_MAP" | "CAGARA_LIST_FILTER") {
+        return None;
+    }
+    let supported = matches!(
+        to,
+        Dialect::DuckDb
+            | Dialect::Postgres
+            | Dialect::Trino
+            | Dialect::Presto
+            | Dialect::Athena
+            | Dialect::Spark
+            | Dialect::Databricks
+            | Dialect::ClickHouse
+    );
+    (!supported).then(|| {
+        let function = if name == "CAGARA_LIST_MAP" {
+            "`listMap`"
+        } else {
+            "`listFilter`"
+        };
+        format!(
+            "{function} needs a target that can run a lambda over a list; DuckDB, \
+             PostgreSQL, Trino, Spark and ClickHouse can, and {} cannot. A pipeline \
+             can still map over rows with `select`/`agg` there.",
+            crate::dialect::name(to)
+        )
+    })
 }
 
 /// The dialects that can express a `list` at all.
@@ -754,6 +1068,10 @@ fn decimal_refusal(name: &str, d: Dialect) -> Option<String> {
 /// The refusal for `unnest`, which is a relational node rather than a template:
 /// the lowerer emits its SQL directly, so it asks here for the wording.
 pub(crate) fn unnest_refusal(d: Dialect) -> Option<String> {
+    // Every target that has a list now has an unnest lowering: the ANSI LATERAL
+    // subquery, Trino's `CROSS JOIN UNNEST`, ClickHouse's `ARRAY JOIN`, or
+    // Spark's `LATERAL VIEW`. A target without the type is refused here with the
+    // same message as the rest of the list vocabulary.
     list_refusal("CAGARA_UNNEST", d)
 }
 
@@ -770,6 +1088,8 @@ fn list_refusal(name: &str, d: Dialect) -> Option<String> {
         "CAGARA_LIST_LENGTH" => "`listLength`",
         "CAGARA_LIST_CONTAINS" => "`listContains`",
         "CAGARA_LIST_AT" => "`listAt`",
+        "CAGARA_LIST_MAP" => "`listMap`",
+        "CAGARA_LIST_FILTER" => "`listFilter`",
         "CAGARA_UNNEST" => "`unnest`",
         _ => return None,
     };
@@ -1321,31 +1641,69 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         // PostgreSQL spells a list literal `ARRAY[…]`; DuckDB spells it
         // `list_value(…)`, which is the same value and does not depend on
         // `ARRAY[…]` being accepted there.
-        ("CAGARA_LIST", _) => match f {
-            Fam::Duck => func("list_value", a.to_vec()),
+        ("CAGARA_LIST", _) => match (f, to) {
+            (Fam::Duck, _) => func("list_value", a.to_vec()),
+            (Fam::Spark, _) => func("array", a.to_vec()),
+            (Fam::Ansi, Dialect::ClickHouse) => func("array", a.to_vec()),
+            // BigQuery's literal is `[…]`; sqlglot writes `ARRAY[…]` for every
+            // target. The marker keeps the bracket conversion out of the
+            // generator and lets `finalize` do it quote-aware.
+            (Fam::BigQuery, _) => func("CAGARA_BQ_ARRAY", a.to_vec()),
             _ => Expr::ArrayLiteral(a.to_vec()),
         },
-        ("CAGARA_ARRAY_AGG", 1) => match f {
-            Fam::Duck => func("list", a.to_vec()),
+        ("CAGARA_ARRAY_AGG", 1) => match (f, to) {
+            (Fam::Duck, _) => func("list", a.to_vec()),
+            (_, Dialect::ClickHouse) => func("groupArray", a.to_vec()),
+            (Fam::Spark, _) => func("collect_list", a.to_vec()),
             _ => func("ARRAY_AGG", a.to_vec()),
         },
-        ("CAGARA_LIST_LENGTH", 1) => match f {
-            Fam::Duck => func("len", a.to_vec()),
+        ("CAGARA_LIST_LENGTH", 1) => match (f, to) {
+            (Fam::Duck, _) => func("len", a.to_vec()),
+            (_, Dialect::ClickHouse) => func("length", a.to_vec()),
+            (Fam::Spark, _) => func("size", a.to_vec()),
+            (Fam::BigQuery, _) => func("ARRAY_LENGTH", a.to_vec()),
             _ => func("cardinality", a.to_vec()),
         },
-        ("CAGARA_LIST_AT", 2) => match f {
+        ("CAGARA_LIST_AT", 2) => match (f, to) {
             // DuckDB has `list_extract(xs, i)`, which is 1-based and NULL when the
             // list is shorter — measured. That is exactly what `maybe a` promises, so
             // no guard is needed.
-            //
-            // PostgreSQL would need the subscript `xs[i]`, and `sqlglot-rust` can
-            // *build* that node (`Expr::ArrayIndex`) but does not *parenthesise* it:
-            // `(ARRAY_AGG(id)[2])` is what it generates, and PostgreSQL rejects it with
-            // `syntax error at or near "["` — the aggregate has to be wrapped,
-            // `(ARRAY_AGG(id))[2]`. Measured on PGlite: the wrapped form is `20`. Since
-            // the only list a query can subscript is usually an aggregate's result,
-            // emitting the unwrapped form would be SQL that runs nowhere.
-            Fam::Duck => func("list_extract", vec![a[0].clone(), a[1].clone()]),
+            (Fam::Duck, _) => func("list_extract", vec![a[0].clone(), a[1].clone()]),
+            // Trino has no subscript spelling; `element_at(array, index)` is the
+            // 1-based accessor and answers NULL past the end, which is exactly
+            // the `maybe a` the signature promises. Spark spells it the same way.
+            (Fam::Trino | Fam::Spark, _) => func("element_at", vec![a[0].clone(), a[1].clone()]),
+            // ClickHouse returns the element type's default past the end, not
+            // NULL, so the access is guarded. `if` still evaluates the access
+            // (it is a function, not a form), but an out-of-range subscript is
+            // the default rather than an error, and the guard chooses NULL.
+            (Fam::Ansi, Dialect::ClickHouse) => {
+                let xs = a[0].clone();
+                let i = a[1].clone();
+                let inside = bin(
+                    bin(i.clone(), BinaryOperator::GtEq, n("1")),
+                    BinaryOperator::And,
+                    bin(
+                        i.clone(),
+                        BinaryOperator::LtEq,
+                        func("length", vec![xs.clone()]),
+                    ),
+                );
+                func(
+                    "if",
+                    vec![inside, func("arrayElement", vec![xs, i]), Expr::Null],
+                )
+            }
+            // BigQuery subscripts count from 0 and an out-of-range one is an
+            // error unless it is `SAFE_OFFSET`; the language counts from 1 and
+            // promises NULL, so the index is shifted and made safe.
+            (Fam::BigQuery, _) => Expr::ArrayIndex {
+                expr: Box::new(atomic(a[0].clone())),
+                index: Box::new(func(
+                    "SAFE_OFFSET",
+                    vec![bin(atomic(a[1].clone()), BinaryOperator::Minus, n("1"))],
+                )),
+            },
             // The standard says `array_agg(id)[2]` — a subscript applies to the whole
             // expression — and most targets read it that way. PostgreSQL and Redshift
             // do not: there `ARRAY_AGG(id)[2]` is `syntax error at or near "["`, and
@@ -1357,7 +1715,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             // Oracle, Redshift and Snowflake into `Fam::Ansi`, and only two of those
             // need a parenthesis the other three do not. Writing one everywhere is
             // harmless but redundant SQL, so the two that need it are named.
-            Fam::Ansi => {
+            (Fam::Ansi, _) => {
                 let needs_parens = matches!(to, Dialect::Postgres | Dialect::Redshift);
                 let subject = atomic(a[0].clone());
                 Expr::ArrayIndex {
@@ -1370,27 +1728,19 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
                 }
             }
             // A target with no array type never reaches here: `list_refusal` refuses
-            // the whole query first, with a message naming what needs an array. Listed
-            // so the match is exhaustive rather than falling into a catch-all that
-            // would silently emit `list_extract` for MySQL.
-            //
-            // Trino is here because `has_list` does not include it. Trino *does* have
-            // `ARRAY_AGG` and `element_at` — measured — so `has_list` is narrower than
-            // the truth; widening it is a separate change, because it would turn every
-            // existing `arrayAgg` on Trino from a refusal into a query, and that
-            // deserves its own tests rather than riding along with `listAt`.
-            // PostgreSQL is here for the parenthesisation reason above, not for want of
-            // an array type or a subscript.
-            Fam::Mysql
-            | Fam::Sqlite
-            | Fam::Tsql
-            | Fam::BigQuery
-            | Fam::Snowflake
-            | Fam::Spark
-            | Fam::Trino => return None,
+            // the whole query first, with a message naming what needs an array. The
+            // arm is exhaustive rather than a catch-all that could silently emit
+            // `list_extract` for MySQL.
+            (Fam::Mysql | Fam::Sqlite | Fam::Tsql | Fam::Snowflake, _) => return None,
         },
-        ("CAGARA_LIST_CONTAINS", 2) => match f {
-            Fam::Duck => func("list_contains", a.to_vec()),
+        ("CAGARA_LIST_CONTAINS", 2) => match (f, to) {
+            (Fam::Duck, _) => func("list_contains", a.to_vec()),
+            (_, Dialect::ClickHouse) => func("has", a.to_vec()),
+            (Fam::Spark, _) => func("array_contains", a.to_vec()),
+            (Fam::Trino, _) => func("contains", a.to_vec()),
+            // BigQuery has no `contains(array, value)`; membership is
+            // `value IN (SELECT v FROM UNNEST(array) AS v)`.
+            (Fam::BigQuery, _) => bigquery_in_unnest(&a[0], &a[1]),
             // `x = ANY(list)` is the standard spelling; it is a comparison
             // rather than a function call, so it is built as one.
             _ => Expr::AnyOp {
@@ -1399,14 +1749,32 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
                 right: Box::new(a[0].clone()),
             },
         },
-        ("CAGARA_LIST_CONCAT", 2) => match f {
-            Fam::Duck => func("list_concat", a.to_vec()),
+        ("CAGARA_LIST_CONCAT", 2) => match (f, to) {
+            (Fam::Duck, _) => func("list_concat", a.to_vec()),
+            (_, Dialect::ClickHouse) => func("arrayConcat", a.to_vec()),
+            (Fam::Spark | Fam::Trino, _) => func("concat", a.to_vec()),
+            (Fam::BigQuery, _) => func("ARRAY_CONCAT", a.to_vec()),
             _ => Expr::BinaryOp {
                 left: Box::new(a[0].clone()),
                 op: BinaryOperator::Concat,
                 right: Box::new(a[1].clone()),
             },
         },
+        ("CAGARA_LIST_MAP" | "CAGARA_LIST_FILTER", 4) => {
+            let (Expr::StringLiteral(param), Expr::StringLiteral(index)) = (&a[2], &a[3]) else {
+                return None;
+            };
+            let filter = name == "CAGARA_LIST_FILTER";
+            list_lambda(
+                f,
+                to,
+                a[0].clone(),
+                a[1].clone(),
+                param.clone(),
+                index.clone(),
+                filter,
+            )?
+        }
         _ => return None,
     })
 }

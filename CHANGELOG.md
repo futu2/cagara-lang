@@ -2,6 +2,65 @@
 
 ## Unreleased
 
+- **DuckDB 2 is the only DuckDB now, and its lambda syntax is the current one.**
+  DuckDB 2 reads `lambda x: body`; the `x -> body` form that 1.x used is a
+  deprecation that 2.0 rejects by default. sqlglot 0.13 still generates the arrow
+  for every target and has no dialect hook, so the backend builds a uniquely named
+  `CAGARA_LAMBDA(x, body)` marker and `dialect::finalize` rewrites it to
+  `lambda x: body` with a quote-aware, parenthesis-balanced scan. The marker is in
+  the internal `CAGARA_*` namespace, which a user `sql` template cannot reach. The
+  CI pin moves from v1.5.6 to v2.0.1, and the archive from the 1.x
+  `duckdb_cli-*.zip` to 2.x's `duckdb-cli-linux-amd64.tar.gz`; the workflow's
+  SHA-256 is for that archive, and `duckdb --version` still prints the pinned
+  `v2.0.1`.
+- **`list` is native on Trino, Spark/Databricks and ClickHouse.** The array type
+  and the list functions were limited to ANSI, PostgreSQL and DuckDB; the three
+  higher-order-function targets get their own spellings: Trino
+  (`ARRAY[…]`, `array_agg`, `cardinality`, `contains`, `element_at`, `concat`,
+  `transform`/`filter`), Spark/Databricks (`array`, `collect_list`, `size`,
+  `array_contains`, `element_at`, `concat`, `transform`/`filter`) and ClickHouse
+  (`array`, `groupArray`, `length`, `has`, `arrayElement` behind an out-of-range
+  guard, `arrayConcat`, `arrayMap`/`arrayFilter`). `distinctAgg (arrayAgg …)`
+  becomes `collect_set` on Spark and stays `groupArray(DISTINCT …)` on ClickHouse;
+  `filtered` is already the portable `CASE` on both, and `collect_list`/
+  `groupArray` drop the NULLs the `CASE` makes, so it keeps its meaning.
+  **BigQuery follows the same round**: `[…]` literals, `ARRAY_AGG`, `ARRAY_LENGTH`,
+  `value IN (SELECT v FROM UNNEST(xs) AS v)`, `SAFE_OFFSET`, `ARRAY_CONCAT`, and
+  `CROSS JOIN UNNEST(xs) AS value`. It has no lambda, so `listMap`/`listFilter`
+  refuse, and `filtered` over `arrayAgg` refuses because BigQuery has no `FILTER`
+  clause and its `ARRAY_AGG` keeps the NULLs the portable `CASE` would add.
+  `arrayAggBy` is refused on Spark, Databricks and ClickHouse because their array
+  aggregates have no `ORDER BY` argument form. `unnest` is also lowered for
+  Trino/Presto/Athena: `CROSS JOIN UNNEST(xs) AS t(value)` names its column with
+  a column list sqlglot's `TableSource` cannot express, so the lowerer emits a
+  `CAGARA_UNNEST` marker and `finalize` appends `(value)` after the alias.
+  ClickHouse gets `ARRAY JOIN xs AS value` from a `CAGARA_ARRAY_JOIN` marker, and
+  Spark/Databricks get `LATERAL VIEW explode(xs) t AS value` from a
+  `CAGARA_LATERAL_VIEW` marker. Spark's generator is a clause, not a join, so
+  `Stage::has_generator` makes a later join wrap the stage rather than write a
+  JOIN after the LATERAL VIEW. The capability table, `Prelude` docs and the dialect table in
+  `docs/SQL-DIALECTS.md` carry the new rows.
+- **Lists can be mapped and filtered with an ordinary lambda.** `listMap f xs` and
+  `listFilter p xs` apply a compile-time Cagara function to every element, in order;
+  the body may read the enclosing row (`x => x * .factor`). A Cagara lambda
+  beta-reduces, so the normalizer applies it to a **symbolic element** — a name with
+  the element's type, not a column — and the backend binds that name in the target's
+  scope. DuckDB gets `list_transform`/`list_filter` with a real lambda. PostgreSQL has
+  no lambda, so it gets an ordered scalar subquery over `generate_subscripts(xs, 1)`
+  with `array_agg` (`generate_subscripts`, not a bare `unnest`, because the order is
+  the point), and the empty list is `array_agg`'s NULL coalesced with `'{}'`. ANSI has
+  the array type but no lambda and refuses with a message naming the targets that
+  have one. A list produced by `arrayAgg` in the same `agg` is refused as well: the
+  aggregate is not a column yet, and a later stage is the spelling. The binder name is
+  chosen against the body's own column list, so an outer column called
+  `cagara_elem_1` cannot be shadowed (`listMap (x => x + .cagara_elem_1) .xs` binds
+  `cagara_elem_2`). PostgreSQL's subquery index alias is chosen the same way
+  (`cagara_idx_N`), because that alias is in scope over both the body and the list
+  expression. Measured on DuckDB and PGlite: `[1,2,3]` maps to `[2,3,4]` and
+  filters to `[3]`, the empty list stays empty, and a closure over a row column
+  agrees on both. The kernel gains `__list` (one primitive, two tags); the surface is
+  28 primitives.
+
 - **sqlglot-rust is 0.13.0, and `CAGARA_NOW` and `CAGARA_STRPOS` are gone.**
   The four upstream PRs Cagara's differential had argued for
   ([#53](https://github.com/protegrity/sql-glot-rust/pull/53),

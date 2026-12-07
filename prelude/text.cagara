@@ -30,8 +30,9 @@ _<>_ : expr col ?r (maybe string) -> expr col ?r (maybe string) -> expr col ?r (
 
 --- `a <> b` on lists: the same combining operation on a third type, and what
 --- makes two `arrayAgg` results compose across a grouping. `CAGARA_LIST_CONCAT`
---- is `||` on PostgreSQL and `list_concat` on DuckDB; a dialect with no `list`
---- type refuses the query rather than writing something else.
+--- is each target's own (PostgreSQL `||`, DuckDB `list_concat`, Spark `concat`,
+--- ClickHouse `arrayConcat`, Trino `concat`); a dialect with no `list` type
+--- refuses the query rather than writing something else.
 _<>_ : expr col ?r (list ?a) -> expr col ?r (list ?a) -> expr col ?r (list ?a) =
   sql "CAGARA_LIST_CONCAT($1, $2)"
 

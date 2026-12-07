@@ -35,8 +35,8 @@
   **BigQuery follows the same round**: `[…]` literals, `ARRAY_AGG`, `ARRAY_LENGTH`,
   `value IN UNNEST(xs)`, `SAFE_OFFSET`, `ARRAY_CONCAT`, and
   `CROSS JOIN UNNEST(xs) AS value`. It has no lambda, so `listMap`/`listFilter`
-  refuse, and `filtered` over `arrayAgg` refuses because BigQuery has no `FILTER`
-  clause and its `ARRAY_AGG` keeps the NULLs the portable `CASE` would add.
+  refuse. A filtered `arrayAgg` is `ARRAY_AGG(CASE … IGNORE NULLS)`: the CASE's
+  NULLs are exactly the rows the predicate rejects, and IGNORE NULLS drops them.
   `arrayAggBy` works on Spark/Databricks by collecting
   `named_struct('v', value, 'k0', key0, …)` and sorting it with `array_sort` and
   a comparator that walks the keys in order and puts NULL last in both

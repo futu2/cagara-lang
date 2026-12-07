@@ -4692,10 +4692,10 @@ fn a_list_on_bigquery_uses_its_array_functions() {
     );
     let e = dialect(src, "d", "bigquery").unwrap_err();
     assert!(e.contains("needs a target that can run a lambda"), "{e}");
-    let e = dialect(src, "e", "bigquery").unwrap_err();
-    assert!(
-        e.contains("`filtered` over `arrayAgg` is not lowered"),
-        "{e}"
+    assert_eq!(
+        dialect(src, "e", "bigquery").unwrap(),
+        "SELECT k, ARRAY_AGG(CASE WHEN k > 1 THEN k END IGNORE NULLS) AS xs \
+         FROM s.t GROUP BY k"
     );
 }
 

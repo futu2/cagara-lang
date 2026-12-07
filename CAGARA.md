@@ -676,9 +676,9 @@ the first, and a position past the end is `nothing` rather than an error. `listL
 Presto, Athena, Spark, Databricks, ClickHouse and BigQuery as well; their spellings
 are the target's (`size`/`collect_list`/`groupArray`, `element_at`, `has`,
 `arrayMap`/`ARRAY_LENGTH`/`SAFE_OFFSET`, …). BigQuery has no lambda, so
-`listMap`/`listFilter` refuse there; `filtered` over `arrayAgg` refuses as well,
-because BigQuery has no `FILTER` clause and its `ARRAY_AGG` keeps the NULLs a
-portable `CASE` would add.
+`listMap`/`listFilter` refuse there; `filtered` over `arrayAgg` is
+`ARRAY_AGG(CASE … IGNORE NULLS)`, which is the filtering because the aggregate's
+input type is non-null.
 Two things remain narrower than the type: `unnest` is lowered everywhere the list type is
 (ANSI/PostgreSQL/DuckDB use a LATERAL subquery, Trino `CROSS JOIN UNNEST`, ClickHouse
 `ARRAY JOIN`, Spark/Databricks `LATERAL VIEW explode`), and `arrayAggBy` is refused on ClickHouse, whose `groupArray` has no comparator form;

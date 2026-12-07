@@ -678,6 +678,23 @@ fn bigquery_arrays(sql: &str) -> String {
             i += 1;
             continue;
         }
+        if let Some((inner, next)) =
+            marker_arguments(&chars, i, "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS_DISTINCT")
+        {
+            out.push_str("ARRAY_AGG(DISTINCT ");
+            out.push_str(&bigquery_arrays(&inner));
+            out.push_str(" IGNORE NULLS)");
+            i = next;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS")
+        {
+            out.push_str("ARRAY_AGG(");
+            out.push_str(&bigquery_arrays(&inner));
+            out.push_str(" IGNORE NULLS)");
+            i = next;
+            continue;
+        }
         if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_ARRAY") {
             out.push('[');
             out.push_str(&bigquery_arrays(&inner));
@@ -1916,6 +1933,27 @@ mod tests {
         assert_eq!(
             clickhouse_unnest("CROSS JOIN CAGARA_ARRAY_JOIN(arrayConcat(xs, ys))"),
             "ARRAY JOIN arrayConcat(xs, ys) AS value"
+        );
+    }
+
+    /// BigQuery's three list markers: `[…]`, `IN UNNEST(…)`, and the
+    /// `IGNORE NULLS` array aggregate that spells a filtered list.
+    #[test]
+    fn bigquery_list_markers_become_its_syntax() {
+        assert_eq!(bigquery_arrays("CAGARA_BQ_ARRAY(1, 2)"), "[1, 2]");
+        assert_eq!(
+            bigquery_arrays("CAGARA_BQ_IN_UNNEST(2, xs)"),
+            "2 IN UNNEST(xs)"
+        );
+        assert_eq!(
+            bigquery_arrays("CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS(CASE WHEN k > 1 THEN k END)"),
+            "ARRAY_AGG(CASE WHEN k > 1 THEN k END IGNORE NULLS)"
+        );
+        assert_eq!(
+            bigquery_arrays(
+                "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS_DISTINCT(CASE WHEN k > 1 THEN k END)"
+            ),
+            "ARRAY_AGG(DISTINCT CASE WHEN k > 1 THEN k END IGNORE NULLS)"
         );
     }
 

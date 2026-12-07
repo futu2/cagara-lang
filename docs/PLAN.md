@@ -88,7 +88,7 @@ column list so an outer column cannot be shadowed.
 | Trino, Spark | `transform(xs, x -> f[x])` |
 | ClickHouse | `arrayMap(x -> f[x], xs)` |
 | PostgreSQL | `COALESCE((SELECT array_agg(f[x] ORDER BY i) FROM generate_subscripts(xs, 1) AS i), '{}')` |
-| BigQuery | refused: the type exists, the lambda does not (and a filtered `arrayAgg` refuses because `ARRAY_AGG` keeps the `CASE` NULLs) |
+| BigQuery | refused: the type exists, the lambda does not |
 | ANSI | refused: the type exists, the lambda does not |
 | every other target | refused: no `list` type, as before |
 

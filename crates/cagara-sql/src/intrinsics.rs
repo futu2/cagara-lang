@@ -111,17 +111,45 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     if let Some(msg) = decimal_refusal(&upper, to) {
         return Err(msg);
     }
-    // BigQuery has no `FILTER (WHERE …)` and its `ARRAY_AGG` keeps the NULLs
-    // that the portable `CASE` spelling would add, so a filtered array aggregate
-    // would change the list's contents rather than just its spelling.
-    if upper == "CAGARA_ARRAY_AGG" && filter.is_some() && to == Dialect::BigQuery {
-        return Err(
-            "`filtered` over `arrayAgg` is not lowered for BigQuery: it has no \
-                    FILTER clause, and its ARRAY_AGG keeps the NULLs that the portable \
-                    CASE would add. Filter the rows in an earlier stage, or aggregate \
-                    a CASE you write yourself"
-                .into(),
-        );
+    // BigQuery has no `FILTER (WHERE …)`, and a portable `CASE` argument would
+    // leave NULLs that `ARRAY_AGG` keeps. `IGNORE NULLS` is exactly the
+    // filtered list here: the aggregate's input type is non-null, so the only
+    // NULLs the CASE makes are the rows the predicate rejected. sqlglot has no
+    // IGNORE NULLS flag, so a marker carries the whole call to `finalize`.
+    if upper == "CAGARA_ARRAY_AGG" && to == Dialect::BigQuery {
+        if let Some(predicate) = filter.as_ref() {
+            if over.is_some() {
+                return Err(
+                    "`filtered` over `arrayAgg` as a window function is not lowered \
+                     for BigQuery; aggregate the rows in an earlier stage"
+                        .into(),
+                );
+            }
+            if !order_by.is_empty() {
+                return Err(
+                    "`arrayAggBy` cannot take `filtered`; the ordered aggregate \
+                     rewrites its argument"
+                        .into(),
+                );
+            }
+            let [value] = args.as_slice() else {
+                return Err(format!(
+                    "unknown SQL intrinsic `{upper}` with {} argument(s)",
+                    args.len()
+                ));
+            };
+            let case = Expr::Case {
+                operand: None,
+                when_clauses: vec![((**predicate).clone(), value.clone())],
+                else_clause: None,
+            };
+            let marker = if distinct {
+                "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS_DISTINCT"
+            } else {
+                "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS"
+            };
+            return Ok(atomic(func(marker, vec![case])));
+        }
     }
     // `arrayAggBy` carries its keys inside the aggregate call. DuckDB,
     // PostgreSQL, Trino and BigQuery read `ARRAY_AGG(x ORDER BY k)`. Spark's

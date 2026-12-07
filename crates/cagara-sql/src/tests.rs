@@ -4515,6 +4515,7 @@ fn a_list_on_spark_and_clickhouse_uses_their_array_functions() {
         "d = t & select { ys = [1, 2] <> .xs }\n",
         "e = t & agg { k = group .k, xs = distinctAgg (arrayAgg .k) }\n",
         "f = t & agg { k = group .k, xs = arrayAggBy [asc .k] .k }\n",
+        "h = t & agg { k = group .k, xs = arrayAggBy [desc .k] .k }\n",
         "g = t & agg { k = group .k, xs = filtered (.k > 1) (arrayAgg .k) }\n",
         "u = t & unnest .xs\n",
     );
@@ -4590,8 +4591,17 @@ fn a_list_on_spark_and_clickhouse_uses_their_array_functions() {
     );
     assert!(ordered.contains("(a, b) -> CASE"), "{ordered}");
     assert!(ordered.contains("x -> x.v"), "{ordered}");
-    let e = dialect(src, "f", "clickhouse").unwrap_err();
-    assert!(e.contains("`arrayAggBy`"), "{e}");
+    assert_eq!(
+        dialect(src, "f", "clickhouse").unwrap(),
+        "SELECT k, arrayMap(x -> tupleElement(x, 1), \
+         arraySort(x -> tupleElement(x, 2), groupArray(tuple(k, k)))) AS xs FROM s.t \
+         GROUP BY k SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
+    );
+    let e = dialect(src, "h", "clickhouse").unwrap_err();
+    assert!(
+        e.contains("`desc` key is not lowered for ClickHouse"),
+        "{e}"
+    );
 }
 
 /// A Spark generator is a `LATERAL VIEW` clause, not a join, so a join after an

@@ -40,8 +40,9 @@
   `arrayAggBy` works on Spark/Databricks by collecting
   `named_struct('v', value, 'k0', key0, …)` and sorting it with `array_sort` and
   a comparator that walks the keys in order and puts NULL last in both
-  directions; ClickHouse still refuses because `groupArray` has no comparator
-  form. `unnest` is also lowered for
+  directions. ClickHouse sorts `groupArray(tuple(value, key…))` with `arraySort`,
+  so ascending keys work; a `desc` key is refused because `arraySort` has no
+  comparator form. `unnest` is also lowered for
   Trino/Presto/Athena: `CROSS JOIN UNNEST(xs) AS t(value)` names its column with
   a column list sqlglot's `TableSource` cannot express, so the lowerer emits a
   `CAGARA_UNNEST` marker and `finalize` appends `(value)` after the alias.

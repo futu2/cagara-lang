@@ -681,8 +681,9 @@ are the target's (`size`/`collect_list`/`groupArray`, `element_at`, `has`,
 input type is non-null.
 Two things remain narrower than the type: `unnest` is lowered everywhere the list type is
 (ANSI/PostgreSQL/DuckDB use a LATERAL subquery, Trino `CROSS JOIN UNNEST`, ClickHouse
-`ARRAY JOIN`, Spark/Databricks `LATERAL VIEW explode`), and `arrayAggBy` is refused on ClickHouse, whose `groupArray` has no comparator form;
-Spark and Databricks sort collected structs with a comparator. `arrayAgg` (unordered)
+`ARRAY JOIN`, Spark/Databricks `LATERAL VIEW explode`), and `arrayAggBy` on ClickHouse sorts a collected tuple by its keys, so ascending keys
+work; a `desc` key is refused, because `arraySort` has no comparator form. Spark
+and Databricks sort collected structs with a comparator. `arrayAgg` (unordered)
 works everywhere the type does.
 
 `listMap f xs` applies `f` to every element, `listFilter p xs` keeps the elements where `p`

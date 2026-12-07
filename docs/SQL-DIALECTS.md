@@ -107,9 +107,9 @@ on Spark, `length`/`groupArray`/`has`/`arrayElement`/`arrayConcat` on ClickHouse
 `listFilter` refuse; a filtered `arrayAgg` is `ARRAY_AGG(CASE … IGNORE NULLS)`, the CASE's NULLs
 being exactly the rows the predicate rejects. ClickHouse's out-of-range
 subscript is the type's default rather than NULL, so `listAt` there is guarded and answers NULL.
-`arrayAggBy` is refused on ClickHouse: `groupArray` has no comparator form. Spark and Databricks
-collect the rows as structs and use `array_sort` with a comparator, so the ordered aggregate works
-there. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a LATERAL subquery,
+`arrayAggBy` on ClickHouse sorts `groupArray(tuple(value, key…))` with `arraySort`, so ascending
+keys work; a descending key is refused because `arraySort` has no comparator form. Spark and
+Databricks collect the rows as structs and use `array_sort` with a comparator. `unnest` is lowered for every list target: ANSI/PostgreSQL/DuckDB use a LATERAL subquery,
 Trino/Presto/Athena and BigQuery `CROSS JOIN UNNEST(...)`, ClickHouse `ARRAY JOIN xs AS value`, and
 Spark/Databricks `LATERAL VIEW explode(xs) t AS value`.
 

@@ -173,12 +173,25 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
                 return Ok(atomic(spark_ordered_array(value, &order_by)));
             }
             Dialect::ClickHouse => {
-                return Err(format!(
-                    "`arrayAggBy` needs a target whose array aggregate can take an ORDER BY; \
-                     DuckDB, PostgreSQL, Trino and BigQuery can, and {} cannot. \
-                     `arrayAgg` (unordered) still works there",
-                    crate::dialect::name(to)
-                ));
+                if distinct || filter.is_some() {
+                    return Err("`arrayAggBy` cannot take `filtered` or `distinctAgg`; \
+                                the ordered aggregate rewrites its argument"
+                        .into());
+                }
+                let [value] = args.as_slice() else {
+                    return Err(format!(
+                        "unknown SQL intrinsic `{upper}` with {} argument(s)",
+                        args.len()
+                    ));
+                };
+                if order_by.iter().any(|k| !k.ascending) {
+                    return Err("`arrayAggBy` with a `desc` key is not lowered for \
+                                ClickHouse: `arraySort` takes a key function, not a \
+                                comparator, so only ascending keys are expressible. \
+                                `arrayAgg` (unordered) still works there"
+                        .into());
+                }
+                return Ok(atomic(clickhouse_ordered_array(value, &order_by)));
             }
             _ => {}
         }
@@ -387,6 +400,66 @@ fn list_lambda(
         }
         _ => None,
     }
+}
+
+/// `arrayAggBy` on ClickHouse, for ascending keys.
+///
+/// `groupArray(tuple(value, key…))` keeps the rows; `arraySort` is stable only in
+/// the sense that it sorts by a key function, and a tuple of the keys is
+/// lexicographic. `arrayMap` projects the value back out. A descending key has no
+/// key-function spelling (`arraySort` has no comparator), so it is refused before
+/// this point.
+fn clickhouse_ordered_array(value: &Expr, keys: &[OrderByItem]) -> Expr {
+    let mut tuple_items = vec![value.clone()];
+    tuple_items.extend(keys.iter().map(|k| k.expr.clone()));
+    let grouped = func("groupArray", vec![func("tuple", tuple_items)]);
+
+    let field = |n: usize| {
+        func(
+            "tupleElement",
+            vec![
+                Expr::Column {
+                    table: None,
+                    name: "x".into(),
+                    quote_style: QuoteStyle::None,
+                    table_quote_style: QuoteStyle::None,
+                },
+                Expr::Number(n.to_string()),
+            ],
+        )
+    };
+    let sort_key = if keys.len() == 1 {
+        field(2)
+    } else {
+        func("tuple", keys.iter().map(|_| field(2)).collect())
+    };
+    // `tupleElement(x, 2)` for every key would repeat the first key; the map
+    // above needs the index of each key in the grouped tuple.
+    let sort_key = if keys.len() == 1 {
+        sort_key
+    } else {
+        func("tuple", (0..keys.len()).map(|i| field(i + 2)).collect())
+    };
+    let sorted = func(
+        "arraySort",
+        vec![
+            Expr::Lambda {
+                params: vec!["x".into()],
+                body: Box::new(sort_key),
+            },
+            grouped,
+        ],
+    );
+    func(
+        "arrayMap",
+        vec![
+            Expr::Lambda {
+                params: vec!["x".into()],
+                body: Box::new(field(1)),
+            },
+            sorted,
+        ],
+    )
 }
 
 /// `arrayAggBy` on Spark, where `collect_list` has no `ORDER BY`.

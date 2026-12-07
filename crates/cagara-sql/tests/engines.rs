@@ -2202,6 +2202,11 @@ capture = t & order [asc .id]
         & select { v = listMap (x => x * .id) .xs } & select { a = listAt 1 .v }
 emptymap = e & select { ys = listMap (x => x + 1) .xs, zs = listFilter (x => x > 2) .xs }
     & select { n = listLength .ys, m = listLength .zs, a = listAt 1 .ys }
+jsonmap = t & order [asc .id]
+    & select { n = lift listLength (jsonToList (listToJson .xs)),
+               missing = isNull (jsonToList (listToJson .xs)) }
+jsonempty = e & select { n = lift listLength (jsonToList (listToJson .xs)),
+                         missing = isNull (jsonToList (listToJson .xs)) }
 means = t & agg { x = filtered (.id != 4) (distinctAgg (avg .x)), none = filtered (.id == 1) (avg .x) }
 empty = t & where false & agg { x = avg .x }
 windowed = t & select { id = .id, x = over { partition = [.id] } (avg .x) } & order [asc .id]
@@ -2234,6 +2239,8 @@ bad = t & where (.id == 3 || .id == 4) & agg { x = nullableMean .x }
             ("map", &["2|1", "2|1", "2|1", "2|1", "2|1"]),
             ("capture", &["1", "2", "3", "4", "5"]),
             ("emptymap", &["0|0|NULL"]),
+            ("jsonmap", &["3|0", "3|0", "3|0", "3|0", "3|0"]),
+            ("jsonempty", &["0|0"]),
             ("means", &["-9007199254740993.02|NULL"]),
             ("empty", &["NULL"]),
             (

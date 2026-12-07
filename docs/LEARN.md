@@ -135,6 +135,7 @@ The scalar types are:
 | `bool` | boolean | `true` / `false` comparisons produce it |
 | `date` | date | string literals widen to it |
 | `timestamp` | timestamp | string literals widen to it |
+| `json` | JSON / JSONB | opaque; `listToJson` and `jsonToList` bridge it to `list` |
 
 There is also `maybe a`, a value that may be SQL `NULL`; see
 [section 8](#8-nulls).
@@ -712,6 +713,9 @@ list type is — PostgreSQL/DuckDB/ANSI use a LATERAL subquery, Trino `CROSS JOI
 `ARRAY JOIN`, Spark `LATERAL VIEW explode`, BigQuery `CROSS JOIN UNNEST` — and a target without the
 type refuses the query. ANSI has no lambda either, so `listMap`/`listFilter`/`listFlatMap` use
 standard ordered `UNNEST` and `ARRAY_AGG`; BigQuery's are correlated `ARRAY(SELECT …)` subqueries.
+A `json` value is opaque: `listToJson` builds a JSON array, and `jsonToList` answers
+`maybe (list json)` (`nothing` for valid JSON that is not an array). Spark/Databricks and ClickHouse
+can build one but not read one back as a nullable array, so `jsonToList` refuses there.
 
 `asc` / `desc` take an expression, not another sort key: `asc (desc .x)` is a
 type error. A key without a direction is one too: `order [.a]` is refused with

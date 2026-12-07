@@ -355,6 +355,7 @@ parentheses: write `coalesce 0 .x`, never `coalesce(0, .x)`.
 | `timestamp` | timestamp | string literals widen to it where a `timestamp` is expected |
 | `decimal p s` | `DECIMAL(p,s)` / `NUMERIC` / `NUMBER` | exact fixed point: `p` digits, `s` after the point |
 | `maybe a` | nullable `a` | explicit nullability; see §6.3 |
+| `json` | `JSON` / `JSONB` | an opaque JSON value; `listToJson`, `jsonToList` |
 | `list a` | a SQL array value | literals, `arrayAgg`, `<>`, `listLength`, `listContains`, `listAt`, `listMap`, `listFilter`, `unnest` |
 
 `decimal p s` is the type of money: both parameters are integers, `0 ≤ s ≤ p ≤ 38` (38 is what every
@@ -691,6 +692,24 @@ key's sorted distinct values and sorts once by those rank tuples, negated for a
 descending key, so both directions and NULLS LAST fit one sort. Spark and
 Databricks sort collected structs with a comparator, so they take any mix. `arrayAgg` (unordered)
 works everywhere the type does.
+
+`json` is an opaque JSON value. The list-facing pair is:
+
+```cagara
+t : query { xs = list int } = table "public" "t"
+
+document = t & select { js = listToJson .xs }                -- a JSON array value
+elements = t & select { back = jsonToList (listToJson .xs) } -- maybe (list json)
+```
+
+`listToJson` is the target's array-to-JSON constructor (`to_jsonb`, `to_json`,
+`TO_JSON`, `CAST(… AS JSON)`, `toJSONString`). `jsonToList` answers `just` the
+element list when the value is a JSON array and `nothing` when it is valid JSON
+but not an array; the elements are `json` values, not decoded scalars. An invalid
+JSON value is the target's own error, the same way `parseDate` is strict.
+Spark/Databricks and ClickHouse can build the JSON value but cannot read it back
+as a nullable array of JSON values, so `jsonToList` refuses there; ANSI has no
+JSON value and refuses both.
 
 `listMap f xs` applies `f` to every element, `listFilter p xs` keeps the elements where `p`
 holds, and `listFlatMap f xs` concatenates the lists `f` returns, all in the list's order:

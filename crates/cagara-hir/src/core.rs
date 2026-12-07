@@ -39,6 +39,9 @@ pub enum ScalarType {
     Bool,
     Date,
     Timestamp,
+    /// A JSON value. The type is opaque: its shape is a run-time property, and
+    /// the JSON-facing list functions are the only way this language inspects it.
+    Json,
     /// `decimal p s`: an exact fixed-point number, `p` digits wide with `s` of
     /// them after the point. The parameters travel with the type so that a
     /// mismatch can say which of the two is wrong.
@@ -122,6 +125,7 @@ impl std::fmt::Display for ScalarType {
             ScalarType::Bool => f.write_str("bool"),
             ScalarType::Date => f.write_str("date"),
             ScalarType::Timestamp => f.write_str("timestamp"),
+            ScalarType::Json => f.write_str("json"),
             ScalarType::Unknown => f.write_str("?"),
             ScalarType::Maybe(t) => write!(f, "maybe {t}"),
             ScalarType::List(t) => write!(f, "list {t}"),

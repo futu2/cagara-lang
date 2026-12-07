@@ -726,6 +726,7 @@ pub(crate) fn ty_to_scalar(t: &Ty) -> ScalarType {
             ("bool", 0) => ScalarType::Bool,
             ("date", 0) => ScalarType::Date,
             ("timestamp", 0) => ScalarType::Timestamp,
+            ("json", 0) => ScalarType::Json,
             ("decimal", 2) => match (&args[0], &args[1]) {
                 (Ty::Nat(precision), Ty::Nat(scale)) => ScalarType::Decimal {
                     precision: *precision,
@@ -1574,6 +1575,7 @@ pub(crate) fn sql_type_spelling(t: &Ty) -> Result<String, String> {
             "bool" => Ok("BOOLEAN".into()),
             "date" => Ok("DATE".into()),
             "timestamp" => Ok("TIMESTAMP".into()),
+            "json" => Ok("JSON".into()),
             other => Err(format!("`{other}` has no SQL type spelling")),
         },
         Ty::Con("decimal", args) if args.len() == 2 => match (&args[0], &args[1]) {

@@ -636,8 +636,9 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
         // TableSource has only a table alias, so the lowerer leaves a marker
         // call and this pass appends `(value)`.
         Dialect::Trino | Dialect::Presto | Dialect::Athena => trino_unnest(&sql),
-        Dialect::Postgres => pg_unnest_ord(&sql),
-        Dialect::Ansi | Dialect::Materialize | Dialect::RisingWave => ansi_list_unnest(&sql),
+        Dialect::Postgres => array_subqueries(&pg_unnest_ord(&sql)),
+        Dialect::Ansi => ansi_list_unnest(&sql),
+        Dialect::Materialize | Dialect::RisingWave => array_subqueries(&ansi_list_unnest(&sql)),
         _ => sql,
     }
 }
@@ -819,6 +820,61 @@ fn pg_unnest_ord(sql: &str) -> String {
             out.push_str("UNNEST(");
             out.push_str(&pg_unnest_ord(&inner));
             out.push_str(") WITH ORDINALITY AS cagara_unnest(v, ord)");
+            i = next;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Rewrite `CAGARA_ARRAY_SUBQUERY((SELECT …))` to `ARRAY(SELECT …)`.
+///
+/// PostgreSQL, Materialize and RisingWave spell the array constructor over a
+/// subquery this way; sqlglot's expression subquery renders only the
+/// parentheses, so the marker carries the `ARRAY` and `finalize` writes it.
+fn array_subqueries(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_ARRAY_SUBQUERY") {
+            let inner = inner.trim();
+            let inner = inner
+                .strip_prefix('(')
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or(inner);
+            out.push_str("ARRAY(");
+            out.push_str(&array_subqueries(inner));
+            out.push(')');
             i = next;
             continue;
         }

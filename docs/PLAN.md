@@ -72,8 +72,13 @@ on BigQuery — and a dialect with no array type refuses the query instead of wr
 which would change the type silently. A list can be built (`[1, 2]`, `arrayAgg`), combined (`<>`), measured and searched (`listLength`,
 `listContains`), compared as a value (`==`, `!=`, `<` — the generic comparisons take `a` on both
 sides and a `list a` is an `a`; measured on DuckDB and PostgreSQL, which compare arrays
-element-wise) and unpacked (`unnest`). What is still missing is the JSON-facing list functions, which would need
-their own intrinsic per dialect.
+element-wise) and unpacked (`unnest`). `json` is an opaque value type, and
+`listToJson`/`jsonToList` are the JSON-facing pair: the first builds a JSON array,
+the second reads an array back as `maybe (list json)` (`nothing` when the value is
+not an array). PostgreSQL, DuckDB, Trino, BigQuery, Materialize and RisingWave
+lower both; Spark/Databricks and ClickHouse can build a JSON value but cannot read
+it back as a nullable array of JSON values, so `jsonToList` refuses there; ANSI
+has no JSON value and refuses both.
 
 **`listMap` and `listFilter` are built.** A Cagara lambda is a compile-time value,
 so the normalizer applies it to a **symbolic element** — a name with the element's
@@ -180,8 +185,6 @@ it would take:
 
 - a nested right-hand join without a derived table — an AST node for a nested join,
   which is sqlglot's to add ([Current boundaries](#current-boundaries));
-- JSON-facing list functions, which need their own intrinsic per dialect
-  ([Lists](#lists));
 - an explicit binder for type parameters, so a one-letter typo is reportable
   ([Current boundaries](#current-boundaries)).
 

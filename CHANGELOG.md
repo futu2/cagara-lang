@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`json` is a value type, with `listToJson` and `jsonToList`.** `listToJson`
+  builds a JSON array from a list (`to_jsonb`, `to_json`, `TO_JSON`,
+  `CAST(… AS JSON)`, `toJSONString`, depending on the target); `jsonToList`
+  reads a JSON array back as `maybe (list json)`, answering `nothing` when the
+  value is valid JSON but not an array. The elements stay `json` values rather
+  than being decoded into some guessed scalar type. The type is added to the
+  scalar family (`json` in a column or signature), and the pair is lowered for
+  PostgreSQL, DuckDB, Trino/Presto/Athena, BigQuery, Materialize and RisingWave.
+  Spark/Databricks and ClickHouse can build the value but cannot hold a nullable
+  array of JSON values, so `jsonToList` refuses there; ANSI has no JSON value and
+  refuses both. `jsonToList` is strict on invalid JSON, like `parseDate`; a
+  `try` spelling is not part of this round.
 - **Materialize and RisingWave get the list mapping functions.** Both are
   PostgreSQL-flavoured and expose `UNNEST ... WITH ORDINALITY`, so
   `listMap`/`listFilter`/`listFlatMap` use the same ordered-UNNEST lowering as

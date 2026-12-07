@@ -4474,6 +4474,76 @@ fn a_list_can_be_mapped_and_filtered() {
     assert!(e.contains("needs a dialect with an array type"), "{e}");
 }
 
+/// `listToJson` builds a JSON array value, and `jsonToList` reads one back as a
+/// `list json`; a valid JSON value that is not an array is `nothing`.
+#[test]
+fn a_list_converts_to_json_and_back() {
+    let src = concat!(
+        "t : query { xs = list int } = table \"s\" \"t\"\n",
+        "q = t & select { js = listToJson .xs, back = jsonToList (listToJson .xs) }\n",
+        "one = t & select { js = listToJson .xs }\n",
+        "j : query { js = json } = table \"s\" \"j\"\n",
+        "val = j & select { .js }\n",
+    );
+    assert_eq!(
+        dialect(src, "q", "postgres").unwrap(),
+        "SELECT to_jsonb(xs) AS js, CASE WHEN jsonb_typeof(to_jsonb(xs)) = 'array' \
+         THEN ARRAY(SELECT jsonb_array_elements(to_jsonb(xs))) ELSE NULL END AS back \
+         FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "q", "duckdb").unwrap(),
+        "SELECT to_json(xs) AS js, CASE WHEN json_type(to_json(xs)) = 'ARRAY' \
+         THEN json_extract(to_json(xs), '$[*]') ELSE NULL END AS back FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "q", "bigquery").unwrap(),
+        "SELECT TO_JSON(xs) AS js, IF(JSON_TYPE(TO_JSON(xs)) = 'ARRAY', \
+         JSON_QUERY_ARRAY(TO_JSON(xs)), NULL) AS back FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "q", "trino").unwrap(),
+        "SELECT CAST(xs AS JSON) AS js, CASE WHEN \
+         json_array_length(CAST(xs AS JSON)) IS NOT NULL THEN \
+         CAST(CAST(xs AS JSON) AS ARRAY(JSON)) ELSE NULL END AS back FROM s.t"
+    );
+    // Spark and ClickHouse can build the JSON value but cannot turn it into a
+    // nullable array of JSON values.
+    assert_eq!(
+        dialect(src, "one", "spark").unwrap(),
+        "SELECT to_json(xs) AS js FROM s.t"
+    );
+    assert_eq!(
+        dialect(src, "one", "clickhouse").unwrap(),
+        "SELECT toJSONString(xs) AS js FROM s.t SETTINGS join_use_nulls = 1, \
+         prefer_column_name_to_alias = 1"
+    );
+    let e = dialect(src, "q", "spark").unwrap_err();
+    assert!(e.contains("`jsonToList`"), "{e}");
+    let e = dialect(src, "q", "clickhouse").unwrap_err();
+    assert!(e.contains("`jsonToList`"), "{e}");
+    let e = dialect(src, "one", "ansi").unwrap_err();
+    assert!(e.contains("`listToJson`"), "{e}");
+    // A `json` column is an ordinary value type.
+    assert_eq!(
+        dialect(src, "val", "postgres").unwrap(),
+        "SELECT js FROM s.j"
+    );
+    for d in [Dialect::Materialize, Dialect::RisingWave] {
+        let out = run_in(src, d);
+        let q = out
+            .iter()
+            .find(|(n, _)| n == "q")
+            .and_then(|(_, r)| r.clone().ok())
+            .unwrap_or_else(|| panic!("{d:?}"));
+        assert!(q.contains("to_jsonb(xs)"), "{d:?}: {q}");
+        assert!(
+            q.contains("ARRAY(SELECT jsonb_array_elements"),
+            "{d:?}: {q}"
+        );
+    }
+}
+
 /// Materialize and RisingWave are PostgreSQL-flavoured and expose the ANSI
 /// ordered-UNNEST functions; their empty array is the untyped `'{}'` literal.
 #[test]

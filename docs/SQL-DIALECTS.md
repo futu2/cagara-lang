@@ -69,6 +69,7 @@ inherits whichever family happened to claim it. That is not hypothetical: the
 | `QUALIFY` | DuckDB, Snowflake, BigQuery | everywhere else (a derived table) | — |
 | `FILTER (WHERE …)` | ANSI, PostgreSQL, DuckDB, SQLite, Trino, Presto, Athena, Snowflake, Redshift | everywhere else (`SUM(CASE WHEN …)`) | — |
 | `list` / arrays | ANSI, PostgreSQL, DuckDB, Trino, Presto, Athena, Spark, Databricks, ClickHouse, BigQuery | — | everywhere else |
+| `json` value | PostgreSQL, DuckDB, Trino, Presto, Athena, Spark, Databricks, ClickHouse, BigQuery, Materialize, RisingWave | — | ANSI |
 | exact `DECIMAL(p, s)` | everything else | — | SQLite |
 
 The `RANGE` row is derived rather than listed twice: a dialect needs the second sort
@@ -134,6 +135,13 @@ it uses a correlated array subquery: `ARRAY(SELECT body FROM UNNEST(xs) AS x)` f
 for a flat map. A list produced by `arrayAgg` in the
 same `agg` stage is refused too: the aggregate is not a column yet, and the SQL lambda cannot read
 it there.
+
+`json` is an opaque scalar value. `listToJson` is `to_jsonb`/`to_json`/`TO_JSON`/`CAST(… AS JSON)`/
+`toJSONString`; `jsonToList` is the target's "an array of JSON values, or NULL" spelling, e.g.
+PostgreSQL's `ARRAY(SELECT jsonb_array_elements(js))` under a `jsonb_typeof` check and DuckDB's
+`json_extract(js, '$[*]')` under a `json_type` check. Spark/Databricks and ClickHouse can build the
+value but not return a nullable array of JSON values, so `jsonToList` refuses; ANSI has no JSON
+value and refuses both.
 
 Filtered aggregates are `FILTER (WHERE …)` where the target has the clause —
 the ANSI family, SQLite, DuckDB, PostgreSQL, Trino and Snowflake — and the

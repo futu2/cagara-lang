@@ -284,6 +284,22 @@ listContains : expr ?g ?r (list ?a) -> expr ?g ?r ?a -> expr ?g ?r bool =
 listAt : expr ?g ?r int -> expr ?g ?r (list ?a) -> expr ?g ?r (maybe ?a) =
   sql "CAGARA_LIST_AT($2, $1)"
 
+--- `listToJson xs` — the list as a JSON array value:
+--- `listToJson .ids` is `to_jsonb(ids)` on PostgreSQL and `to_json(ids)` on
+--- DuckDB. The result is typed `json`, which is opaque: `jsonToList` is how it
+--- is read again. A target without a JSON value (ANSI) refuses the query rather
+--- than writing a string that only looks like JSON.
+listToJson : expr ?g ?r (list ?a) -> expr ?g ?r json = sql "CAGARA_LIST_TO_JSON($1)"
+
+--- `jsonToList js` — the elements of a JSON array as a list of `json` values:
+--- `jsonToList (listToJson [1, 2])` is `just [json 1, json 2]`.
+---
+--- The result is `nothing` when the value is valid JSON but not an array. An
+--- invalid JSON value is the target's own error, the same way `parseDate` does
+--- not spell a bad date as `nothing`; `tryDate` is the safe spelling and JSON
+--- has no `try` form yet. The element order is the array's order.
+jsonToList : expr ?g ?r json -> expr ?g ?r (maybe (list json)) = sql "CAGARA_JSON_TO_LIST($1)"
+
 --- `listMap f xs` — apply `f` to every element, keeping the order:
 --- `listMap (x => parseDate "%Y%m%d" x) .days`.
 ---

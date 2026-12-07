@@ -102,6 +102,9 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     if let Some(msg) = list_refusal(&upper, to) {
         return Err(msg);
     }
+    if let Some(msg) = json_refusal(&upper, to) {
+        return Err(msg);
+    }
     if let Some(msg) = decimal_refusal(&upper, to) {
         return Err(msg);
     }
@@ -1394,6 +1397,140 @@ fn parse_or_format(name: &str, args: &[Expr], f: Fam) -> Result<Expr, String> {
     }
 }
 
+/// `listToJson`: the target's constructor for a JSON array value.
+fn list_to_json(to: Dialect, list: Expr) -> Option<Expr> {
+    match to {
+        Dialect::Postgres | Dialect::Materialize | Dialect::RisingWave => {
+            Some(func("to_jsonb", vec![list]))
+        }
+        Dialect::DuckDb => Some(func("to_json", vec![list])),
+        Dialect::BigQuery => Some(func("TO_JSON", vec![list])),
+        Dialect::Trino | Dialect::Presto | Dialect::Athena => Some(cast(list, DataType::Json)),
+        Dialect::Spark | Dialect::Databricks => Some(func("to_json", vec![list])),
+        Dialect::ClickHouse => Some(func("toJSONString", vec![list])),
+        _ => None,
+    }
+}
+
+/// `jsonToList`: the target's spelling for "an array of JSON values, or NULL if
+/// this is not an array".
+fn json_to_list(to: Dialect, value: Expr) -> Option<Expr> {
+    match to {
+        Dialect::Postgres | Dialect::Materialize | Dialect::RisingWave => {
+            let elements = Expr::Function {
+                name: "jsonb_array_elements".into(),
+                args: vec![value.clone()],
+                distinct: false,
+                filter: None,
+                over: None,
+                order_by: Vec::new(),
+                within_group: false,
+            };
+            let select = SelectStatement {
+                comments: Vec::new(),
+                ctes: Vec::new(),
+                distinct: false,
+                top: None,
+                columns: vec![SelectItem::Expr {
+                    expr: elements,
+                    alias: None,
+                    alias_quote_style: QuoteStyle::None,
+                }],
+                from: None,
+                joins: Vec::new(),
+                where_clause: None,
+                group_by: Vec::new(),
+                having: None,
+                order_by: Vec::new(),
+                limit: None,
+                offset: None,
+                fetch_first: None,
+                qualify: None,
+                window_definitions: Vec::new(),
+                query_options: None,
+            };
+            let array = func(
+                "CAGARA_ARRAY_SUBQUERY",
+                vec![Expr::Subquery(Box::new(Statement::Select(select)))],
+            );
+            Some(case(
+                bin(
+                    func("jsonb_typeof", vec![value]),
+                    BinaryOperator::Eq,
+                    s("array"),
+                ),
+                array,
+                Expr::Null,
+            ))
+        }
+        Dialect::DuckDb => Some(case(
+            bin(
+                func("json_type", vec![value.clone()]),
+                BinaryOperator::Eq,
+                s("ARRAY"),
+            ),
+            // `json_extract(..., '$[*]')` already answers `JSON[]`; DuckDB
+            // does not read sqlglot's generic `ARRAY<JSON>` spelling.
+            func("json_extract", vec![value, s("$[*]")]),
+            Expr::Null,
+        )),
+        Dialect::BigQuery => Some(func(
+            "IF",
+            vec![
+                bin(
+                    func("JSON_TYPE", vec![value.clone()]),
+                    BinaryOperator::Eq,
+                    s("ARRAY"),
+                ),
+                func("JSON_QUERY_ARRAY", vec![value]),
+                Expr::Null,
+            ],
+        )),
+        Dialect::Trino | Dialect::Presto | Dialect::Athena => Some(case(
+            Expr::IsNull {
+                expr: Box::new(func("json_array_length", vec![value.clone()])),
+                negated: true,
+            },
+            cast(value, DataType::Unknown("ARRAY(JSON)".into())),
+            Expr::Null,
+        )),
+        _ => None,
+    }
+}
+
+/// The refusal for a JSON-facing list function on a target whose JSON support
+/// cannot express it. A target with no list type is refused earlier, by
+/// [`list_refusal`].
+fn json_refusal(name: &str, to: Dialect) -> Option<String> {
+    if !has_list(to) {
+        return None;
+    }
+    let target = crate::dialect::name(to);
+    match name {
+        "CAGARA_LIST_TO_JSON" => matches!(to, Dialect::Ansi).then(|| {
+            format!(
+                "`listToJson` needs a target with a JSON value type; PostgreSQL, DuckDB, \
+                 Trino, Spark, ClickHouse, BigQuery, Materialize and RisingWave have one, \
+                 and `{target}` does not"
+            )
+        }),
+        "CAGARA_JSON_TO_LIST" => matches!(
+            to,
+            Dialect::Ansi | Dialect::Spark | Dialect::Databricks | Dialect::ClickHouse
+        )
+        .then(|| {
+            format!(
+                "`jsonToList` needs a target with a JSON value type that can be NULL; \
+                 PostgreSQL, DuckDB, Trino, BigQuery, Materialize and RisingWave can, \
+                 and `{target}` cannot. Spark/Databricks keep JSON as text, ClickHouse \
+                 cannot hold a NULL array, and ANSI has no JSON value; `listToJson` \
+                 still works where a JSON value exists"
+            )
+        }),
+        _ => None,
+    }
+}
+
 /// The message a dialect without an array type gives. A `list` has no SQL type
 /// there, and pretending it is JSON text would change the type without saying
 /// so.
@@ -1799,6 +1936,8 @@ fn list_refusal(name: &str, d: Dialect) -> Option<String> {
         "CAGARA_LIST_MAP" => "`listMap`",
         "CAGARA_LIST_FILTER" => "`listFilter`",
         "CAGARA_LIST_FLATMAP" => "`listFlatMap`",
+        "CAGARA_LIST_TO_JSON" => "`listToJson`",
+        "CAGARA_JSON_TO_LIST" => "`jsonToList`",
         "CAGARA_UNNEST" => "`unnest`",
         _ => return None,
     };
@@ -2483,6 +2622,8 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
                 index.clone(),
             )?
         }
+        ("CAGARA_LIST_TO_JSON", 1) => list_to_json(to, a[0].clone())?,
+        ("CAGARA_JSON_TO_LIST", 1) => json_to_list(to, a[0].clone())?,
         ("CAGARA_LIST_MAP" | "CAGARA_LIST_FILTER", 4) => {
             let (Expr::StringLiteral(param), Expr::StringLiteral(index)) = (&a[2], &a[3]) else {
                 return None;

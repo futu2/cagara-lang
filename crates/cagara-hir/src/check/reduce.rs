@@ -293,7 +293,15 @@ pub(crate) fn kind_of(t: &Ty, vars: &[VarInfo]) -> Kind {
     }
 }
 
-pub(crate) const SCALARS: &[&str] = &["int", "float", "string", "bool", "date", "timestamp"];
+pub(crate) const SCALARS: &[&str] = &[
+    "int",
+    "float",
+    "string",
+    "bool",
+    "date",
+    "timestamp",
+    "json",
+];
 
 /// Type constructors usable in signatures, with their arities.
 pub(crate) const CONS: &[(&str, usize)] = &[
@@ -303,6 +311,7 @@ pub(crate) const CONS: &[(&str, usize)] = &[
     ("bool", 0),
     ("date", 0),
     ("timestamp", 0),
+    ("json", 0),
     // `decimal p s`: both arguments are `TypeExpr::Nat`, and the checker reads
     // them as the precision and the scale. The widest portable family is 38
     // digits (Trino, Spark, DuckDB and MySQL all cap there), so the language

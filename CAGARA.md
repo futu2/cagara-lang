@@ -700,8 +700,9 @@ twice   = t & select { ys = listFlatMap (x => [x, x]) .xs }
 The function is compile-time Cagara, applied to a symbolic element, so it can be a lambda, a
 prelude function, or the caller's own definition. The body may read the enclosing row. PostgreSQL
 has no lambda, so it lowers to a subquery over the list's indexes (ordered, and `'{}'` for an empty
-list); DuckDB lowers to `list_transform`/`list_filter`/`flatten`. `listFlatMap` needs a native flatten of
-an array of arrays, so PostgreSQL and BigQuery refuse it. A list built by an aggregate in the same
+list); DuckDB lowers to `list_transform`/`list_filter`/`flatten`. `listFlatMap` uses a native flatten of an
+array of arrays (or PostgreSQL's ordered `UNNEST ... WITH ORDINALITY`), and
+BigQuery — which has no lambda — refuses it. A list built by an aggregate in the same
 stage is refused — put `agg` in one stage and the list function in the next, so the array is a
 column.
 

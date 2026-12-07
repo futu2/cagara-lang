@@ -101,7 +101,8 @@ stage is refused: the aggregate is not a column yet, and the lambda cannot read 
 there; an `agg` followed by a stage that maps the resulting column is the spelling.
 `listFlatMap` followed: the function returns a `list ?b` and the target's native
 flatten concatenates the packets, so no second quantified expression is needed.
-PostgreSQL and BigQuery have no such flatten and refuse.
+PostgreSQL spells it with ordered `UNNEST ... WITH ORDINALITY` and `array_agg`;
+BigQuery has no lambda and refuses.
 
 `unnest` is lowered on every list target. The Trino spelling is
 `CROSS JOIN UNNEST(xs) AS t(value)`, which sqlglot cannot build past the table

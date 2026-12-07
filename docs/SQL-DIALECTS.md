@@ -117,10 +117,11 @@ Spark/Databricks `LATERAL VIEW explode(xs) t AS value`.
 native flatten of an array of arrays): DuckDB uses
 `list_transform`/`list_filter` with the current `lambda x: …`; Trino/Presto/Athena and
 Spark/Databricks use `transform`/`filter` with `x -> …`; ClickHouse uses
-`arrayMap`/`arrayFilter`/`arrayFlatten(arrayMap(…))` with the lambda first. PostgreSQL, which has no lambda, lowers to an
+`arrayMap`/`arrayFilter`/`arrayFlatten(arrayMap(…))` with the lambda first. PostgreSQL, which has no lambda, lowers `listMap`/`listFilter` to an
 ordered scalar subquery over `generate_subscripts(xs, 1)` with `array_agg`, and coalesces the
-empty result to `'{}'` (array_agg is NULL on no rows). ANSI and BigQuery have the array type but no
-lambda, so they refuse with a message naming the targets that have one. A list produced by `arrayAgg` in the
+empty result to `'{}'` (array_agg is NULL on no rows), and `listFlatMap` to an ordered
+`UNNEST(...) WITH ORDINALITY` plus `array_agg`. ANSI and BigQuery have the array type but no lambda,
+so they refuse with a message naming the targets that have one. A list produced by `arrayAgg` in the
 same `agg` stage is refused too: the aggregate is not a column yet, and the SQL lambda cannot read
 it there.
 

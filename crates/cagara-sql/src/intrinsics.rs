@@ -1047,7 +1047,14 @@ fn no_list(name: &str, d: Dialect) -> String {
 }
 
 /// `listFlatMap` on a target with a native flatten of an array of arrays.
-fn list_flatmap(f: Fam, to: Dialect, list: Expr, body: Expr, param: String) -> Option<Expr> {
+fn list_flatmap(
+    f: Fam,
+    to: Dialect,
+    list: Expr,
+    body: Expr,
+    param: String,
+    index: String,
+) -> Option<Expr> {
     match f {
         Fam::Duck => Some(func(
             "flatten",
@@ -1082,8 +1089,135 @@ fn list_flatmap(f: Fam, to: Dialect, list: Expr, body: Expr, param: String) -> O
                 ],
             )],
         )),
+        // PostgreSQL has no flatten, but it has ordered UNNEST. The mapped
+        // array is built as in `listMap`; `WITH ORDINALITY` gives the order the
+        // flatten has to keep, and the marker is rewritten in `finalize`
+        // because sqlglot's `TableSource::Unnest` has no ordinality column.
+        Fam::Ansi if matches!(to, Dialect::Postgres) => {
+            let mapped = pg_list_map(list, body, &param, &index);
+            let aggregate = Expr::Function {
+                name: "ARRAY_AGG".into(),
+                args: vec![Expr::Column {
+                    table: None,
+                    name: "v".into(),
+                    quote_style: QuoteStyle::None,
+                    table_quote_style: QuoteStyle::None,
+                }],
+                distinct: false,
+                filter: None,
+                over: None,
+                order_by: vec![OrderByItem {
+                    expr: Expr::Column {
+                        table: None,
+                        name: "ord".into(),
+                        quote_style: QuoteStyle::None,
+                        table_quote_style: QuoteStyle::None,
+                    },
+                    ascending: true,
+                    nulls_first: None,
+                }],
+                within_group: false,
+            };
+            let select = SelectStatement {
+                comments: Vec::new(),
+                ctes: Vec::new(),
+                distinct: false,
+                top: None,
+                columns: vec![SelectItem::Expr {
+                    expr: aggregate,
+                    alias: None,
+                    alias_quote_style: QuoteStyle::None,
+                }],
+                from: Some(FromClause {
+                    source: TableSource::TableFunction {
+                        name: "CAGARA_PG_UNNEST_ORD".into(),
+                        args: vec![mapped],
+                        alias: None,
+                        alias_quote_style: QuoteStyle::None,
+                    },
+                }),
+                joins: Vec::new(),
+                where_clause: None,
+                group_by: Vec::new(),
+                having: None,
+                order_by: Vec::new(),
+                limit: None,
+                offset: None,
+                fetch_first: None,
+                qualify: None,
+                window_definitions: Vec::new(),
+                query_options: None,
+            };
+            Some(Expr::Coalesce(vec![
+                Expr::Subquery(Box::new(Statement::Select(select))),
+                Expr::StringLiteral("{}".into()),
+            ]))
+        }
         _ => None,
     }
+}
+
+/// The mapped array for a PostgreSQL list function: one `ARRAY_AGG` over the
+/// list's indexes, ordered by index, with the empty array as the no-row branch.
+fn pg_list_map(list: Expr, body: Expr, param: &str, index: &str) -> Expr {
+    let index_column = Expr::Column {
+        table: None,
+        name: index.to_string(),
+        quote_style: QuoteStyle::None,
+        table_quote_style: QuoteStyle::None,
+    };
+    let element = Expr::ArrayIndex {
+        expr: Box::new(atomic(list.clone())),
+        index: Box::new(index_column.clone()),
+    };
+    let body = replace_column(body, param, &element);
+    let aggregate = Expr::Function {
+        name: "ARRAY_AGG".into(),
+        args: vec![body],
+        distinct: false,
+        filter: None,
+        over: None,
+        order_by: vec![OrderByItem {
+            expr: index_column,
+            ascending: true,
+            nulls_first: None,
+        }],
+        within_group: false,
+    };
+    let select = SelectStatement {
+        comments: Vec::new(),
+        ctes: Vec::new(),
+        distinct: false,
+        top: None,
+        columns: vec![SelectItem::Expr {
+            expr: aggregate,
+            alias: None,
+            alias_quote_style: QuoteStyle::None,
+        }],
+        from: Some(FromClause {
+            source: TableSource::TableFunction {
+                name: "GENERATE_SUBSCRIPTS".into(),
+                args: vec![list, Expr::Number("1".into())],
+                alias: Some(index.to_string()),
+                alias_quote_style: QuoteStyle::None,
+            },
+        }),
+        joins: Vec::new(),
+        where_clause: None,
+        group_by: Vec::new(),
+        having: None,
+        order_by: Vec::new(),
+        limit: None,
+        offset: None,
+        fetch_first: None,
+        qualify: None,
+        window_definitions: Vec::new(),
+        query_options: None,
+    };
+    Expr::Coalesce(vec![
+        Expr::Subquery(Box::new(Statement::Select(select))),
+        Expr::StringLiteral("{}".into()),
+    ])
 }
 
 /// The refusal for `listFlatMap` on a list target with no native flatten.
@@ -1094,6 +1228,7 @@ fn list_flatmap_refusal(name: &str, to: Dialect) -> Option<String> {
     let supported = matches!(
         to,
         Dialect::DuckDb
+            | Dialect::Postgres
             | Dialect::Trino
             | Dialect::Presto
             | Dialect::Athena
@@ -1104,8 +1239,8 @@ fn list_flatmap_refusal(name: &str, to: Dialect) -> Option<String> {
     (!supported && has_list(to)).then(|| {
         concat!(
             "`listFlatMap` needs a target with a native flatten of an array of arrays; ",
-            "DuckDB, Trino, Spark and ClickHouse have one, and this target does not. ",
-            "`listMap` still works there"
+            "DuckDB, PostgreSQL, Trino, Spark and ClickHouse have one, and this target ",
+            "does not. `listMap` still works there"
         )
         .to_string()
     })
@@ -1877,10 +2012,17 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             },
         },
         ("CAGARA_LIST_FLATMAP", 4) => {
-            let Expr::StringLiteral(param) = &a[2] else {
+            let (Expr::StringLiteral(param), Expr::StringLiteral(index)) = (&a[2], &a[3]) else {
                 return None;
             };
-            list_flatmap(f, to, a[0].clone(), a[1].clone(), param.clone())?
+            list_flatmap(
+                f,
+                to,
+                a[0].clone(),
+                a[1].clone(),
+                param.clone(),
+                index.clone(),
+            )?
         }
         ("CAGARA_LIST_MAP" | "CAGARA_LIST_FILTER", 4) => {
             let (Expr::StringLiteral(param), Expr::StringLiteral(index)) = (&a[2], &a[3]) else {

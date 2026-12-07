@@ -636,6 +636,7 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
         // TableSource has only a table alias, so the lowerer leaves a marker
         // call and this pass appends `(value)`.
         Dialect::Trino | Dialect::Presto | Dialect::Athena => trino_unnest(&sql),
+        Dialect::Postgres => pg_unnest_ord(&sql),
         _ => sql,
     }
 }
@@ -736,6 +737,58 @@ fn split_top_level_comma(inner: &str) -> Option<(&str, &str)> {
         i += 1;
     }
     None
+}
+
+/// Rewrite `CAGARA_PG_UNNEST_ORD(xs)` to
+/// `UNNEST(xs) WITH ORDINALITY AS cagara_unnest(v, ord)`.
+///
+/// sqlglot's `TableSource::Unnest` has `with_offset` (BigQuery's `WITH OFFSET`)
+/// but no ordinality column. The flat map needs the ordinal to keep the
+/// flattened list's order, so the marker carries the unnest and `finalize`
+/// writes the clause.
+fn pg_unnest_ord(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 48);
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 2;
+                    continue;
+                }
+            } else if c == q {
+                if chars.get(i + 1) == Some(&q) {
+                    out.push(q);
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_PG_UNNEST_ORD") {
+            out.push_str("UNNEST(");
+            out.push_str(&pg_unnest_ord(&inner));
+            out.push_str(") WITH ORDINALITY AS cagara_unnest(v, ord)");
+            i = next;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 /// Rewrite `CAGARA_LAMBDA(param, body)` markers to DuckDB's `lambda param: body`.

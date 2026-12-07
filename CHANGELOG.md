@@ -6,9 +6,9 @@
   is still enough: the function's body is a `list ?b`, and the target's own
   flatten concatenates the packets — DuckDB `flatten(list_transform(…))`, Trino
   and Spark `flatten(transform(…))`, ClickHouse
-  `arrayFlatten(arrayMap(…))`. PostgreSQL has no flatten for a computed array and
-  BigQuery has no lambda, so both refuse with a message naming the four targets
-  that have one. The `__list` primitive gains a `flatMap` tag; the surface count
+  `arrayFlatten(arrayMap(…))`. PostgreSQL has no flatten function either, so it
+  uses ordered `UNNEST(...) WITH ORDINALITY` plus `array_agg`; BigQuery has no
+  lambda and refuses, naming the targets that have a flatten. The `__list` primitive gains a `flatMap` tag; the surface count
   is unchanged.
 - **DuckDB 2 is the only DuckDB now, and its lambda syntax is the current one.**
   DuckDB 2 reads `lambda x: body`; the `x -> body` form that 1.x used is a

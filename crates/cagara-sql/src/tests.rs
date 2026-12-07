@@ -4639,13 +4639,17 @@ fn a_list_can_be_flat_mapped_on_the_targets_with_flatten() {
         "SELECT arrayFlatten(arrayMap(cagara_elem_1 -> array(cagara_elem_1, (cagara_elem_1 + 1)), \
          xs)) AS ys FROM s.t SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1"
     );
-    for d in ["postgres", "bigquery"] {
-        let e = dialect(src, "q", d).unwrap_err();
-        assert!(
-            e.contains("`listFlatMap` needs a target with a native flatten"),
-            "{d}: {e}"
-        );
-    }
+    let postgres = dialect(src, "q", "postgres").unwrap();
+    assert!(
+        postgres.contains("WITH ORDINALITY AS cagara_unnest(v, ord)"),
+        "{postgres}"
+    );
+    assert!(postgres.contains("ARRAY_AGG(v ORDER BY ord)"), "{postgres}");
+    let e = dialect(src, "q", "bigquery").unwrap_err();
+    assert!(
+        e.contains("`listFlatMap` needs a target with a native flatten"),
+        "{e}"
+    );
 }
 
 /// BigQuery's array vocabulary is its own: `[…]` literals, `ARRAY_LENGTH`,

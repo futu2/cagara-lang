@@ -1040,6 +1040,40 @@ takes a non-null `bool`; to filter on a column that may be `NULL`, decide what
 `NULL` means for that predicate — `where (.flag ?? false)` drops such rows,
 `whereTrue .flag` is the same choice made for you.
 
+### Dropping the rows where a column is missing
+
+`requirePresent .email` keeps the rows where `email` is not NULL **and** makes
+`email` non-null in the output row. Every other column keeps its type and
+position. This is the one way to turn "may be null" into "is not null", and it
+is what makes a nullable column usable by an operation that refuses one:
+
+```cagara
+contacts : query { email = maybe string, phone = maybe string } = table "app" "contacts"
+main = contacts & requirePresent .email & select { normalized = upper .email, .phone }
+```
+
+`upper .email` is legal only because of the narrowing. The stage names its
+column by **reference**, not by a string, so the column tested and the column
+narrowed are the same occurrence:
+
+```cagara
+contacts : query { email = maybe string, phone = maybe string, id = int } =
+  table "app" "contacts"
+
+hasEmail = contacts & requirePresent .email
+hasPhone = contacts & requirePresent .phone
+```
+
+Each of these is refused, because the label has to come from the column itself:
+`requirePresent "email"` (a string is not a reference), `requirePresent .id`
+(`id` is `int`, so there is nothing to narrow), and
+`requirePresent (upper .email)` (a computed value is not a column).
+
+It is not `where (isNotNull .email)`, which keeps the row but leaves the type
+`maybe string` — the checker will then refuse `upper .email`. Writing both is
+harmless only if the column is still nullable at the second one; applying it
+twice to the same column is refused, because the second has nothing to narrow.
+
 For a full treatment, see the [nullability reference](NULLABILITY.md).
 
 ---
@@ -1098,12 +1132,45 @@ order_names =
 `.<x` / `.>x` name the inputs only *inside* the predicate; after the join the two
 columns are `.x` and `.right_x`.
 
+### Left joining a summary
+
+`lookupJoin` is `leftJoin` under a second name: it keeps unmatched left rows,
+which have NULLs for the right columns, and it has exactly `leftJoin`'s
+multiplicity — duplicate right matches produce duplicate output rows. Aggregate
+the right side when you want one summary row per key.
+
+```cagara
+customers : query { id = int } = table "public" "customers"
+orders : query { customer_id = int } = table "public" "orders"
+summary = orders & agg { customer = group .customer_id, n = count }
+main = customers & lookupJoin summary (.<id == .>customer) & select { .id, .n }
+```
+
+The right-hand aggregate makes the match key unique, which is what a lookup
+wants. Use `innerJoin` when unmatched left rows should be dropped — or keep the
+left join and drop them afterwards, which is the next section.
+
 ### Nullability after an outer join
 
 After a left join, the right side's columns are `maybe` (never doubly so), and
 the join predicate itself still sees the plain, non-null types. This is what
 makes the errors in [section 8](#8-nulls) appear exactly where the null could
 originate.
+
+To keep only the rows where a joined column really matched, narrow it with
+`requirePresent`. It filters the NULL rows out and makes the column non-null in
+the output row, so an operation that refuses a `maybe` accepts it afterwards:
+
+```cagara
+customers : query { id = int } = table "public" "customers"
+orders : query { customer_id = int } = table "public" "orders"
+summary = orders & agg { customer = group .customer_id, n = count }
+
+matched = customers & lookupJoin summary (.<id == .>customer) & requirePresent .n
+```
+
+`requirePresent` is described with the other null helpers in
+[section 8](#8-nulls).
 
 ---
 

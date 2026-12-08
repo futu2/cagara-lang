@@ -13,14 +13,41 @@ use crate::rules::{self, Place};
 /// `keyLabel` around a type variable; the call site binds that variable to the
 /// literal's `Sym`.
 fn is_key_parameter(p: &Ty) -> bool {
-    matches!(p, Ty::Con("keyLabel", _))
+    matches!(p, Ty::Con("keyLabel" | "valueLabel" | "columnLabel", _))
+}
+
+/// How a key position reads its label from the surface syntax.
+///
+/// Two spellings, because two things are being named. A *literal* parameter
+/// (`symbol ?k`, `valueLabel ?w`) takes `omit "a"`: the stage's witness is a
+/// name written as data. A *column* parameter (`columnLabel ?k`) takes
+/// `requirePresent .a`: the witness is the field reference itself, so the label
+/// and the column the reader can see are the same syntax, and no string can
+/// disagree with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LabelForm {
+    /// `symbol ?k` / `valueLabel ?w` — a string literal or a helper's parameter.
+    Literal,
+    /// `columnLabel ?k` — a direct, single-sided column reference.
+    Column,
+}
+
+/// Which form a key parameter takes, if it is one.
+fn label_form(p: &Ty) -> Option<LabelForm> {
+    match p {
+        Ty::Con("columnLabel", _) => Some(LabelForm::Column),
+        Ty::Con("keyLabel" | "valueLabel", _) => Some(LabelForm::Literal),
+        _ => None,
+    }
 }
 
 /// The label a key parameter declares: the type variable inside `keyLabel`, or
 /// the marker itself for a hand-written signature that uses one.
 fn key_label(p: &Ty) -> Ty {
     match p {
-        Ty::Con("keyLabel", args) if args.len() == 1 => args[0].clone(),
+        Ty::Con("keyLabel" | "valueLabel" | "columnLabel", args) if args.len() == 1 => {
+            args[0].clone()
+        }
         other => other.clone(),
     }
 }
@@ -71,6 +98,16 @@ fn is_key_argument(arg: &ast::Expr) -> bool {
     )
 }
 
+/// Is this argument a direct column reference — the form a `columnLabel`
+/// parameter reads its label from?
+///
+/// A single-sided field is the only shape that names exactly one column of the
+/// row being refined, so it is the only one that can be the witness. `.a` is
+/// one; `.<a`, `.>a`, `upper .a`, and a bare name are not.
+fn is_column_argument(arg: &ast::Expr) -> bool {
+    matches!(arg.kind, ExprKind::Field(ast::Side::Single, _))
+}
+
 /// Why a key argument has to be a label, and what to write instead.
 ///
 /// The message names the stage when the source does, because that is what the
@@ -95,6 +132,10 @@ fn key_argument_message(f: &ast::Expr) -> String {
         }
         ExprKind::Name(n) if n == "rename" => {
             "`rename` needs two literal column names, such as `rename \"years\" \"age\"`".into()
+        }
+        ExprKind::Name(n) if n == "requirePresent" => {
+            "`requirePresent` needs a direct nullable column, such as `requirePresent .email`"
+                .into()
         }
         // A helper's own parameter: name the property, not a stage the helper may
         // have nothing to do with. Suggesting `prefix "user_"` for `rename 1 2`
@@ -1164,6 +1205,15 @@ impl<'w> Checker<'w> {
                             None => Ok(remove_key(k, r)),
                         }
                     }
+                    // `present ?k ?r` — `r` with its nullable field `k` made
+                    // non-null. Same shape as `removeKey`: the label is a type,
+                    // so the signature links `k` to the result and the term
+                    // reduces as soon as both are known.
+                    "present" => {
+                        let k = self.kinded(&args[0], names, Kind::Type)?;
+                        let r = self.kinded(&args[1], names, Kind::Row)?;
+                        Ok(present_field(k, r))
+                    }
                     "mapValue" => {
                         let mapper = self.conv_value_mapper(&args[0], names)?;
                         let values = self.kinded(&args[1], names, Kind::Row)?;
@@ -1814,6 +1864,52 @@ impl<'w> Checker<'w> {
                 self.pending.push((Cons::Ascribe { inner, want }, e.span));
                 Ok(expected.clone())
             }
+            // A `columnLabel ?k ?a` position reads its label from the field
+            // reference itself: `requirePresent .email` binds `k` to `"email"`
+            // and requires the reference to be `maybe ?a`. The alternative — a
+            // separate `symbol ?k` argument — is `omit`'s spelling, and it would
+            // let the string and the column the reader can see disagree.
+            //
+            // The marker deliberately carries no row: the reference has a row of
+            // its own (the column it reads, with an open tail), and unifying it
+            // with the query's row would leave that row open for the next stage.
+            ExprKind::Field(Side::Single, name)
+                if matches!(
+                    self.resolve(expected),
+                    Ty::Con("columnLabel", ref a) if a.len() == 2
+                ) =>
+            {
+                let Ty::Con(_, label) = self.resolve(expected) else {
+                    unreachable!("matched a columnLabel expectation")
+                };
+                self.unify(&label[0], &Ty::Sym(name.clone()))
+                    .map_err(at(e.span))?;
+                let actual = self.infer(env, e)?;
+                // Only the reference's *value* is constrained. Its row is the
+                // column it reads plus an open tail — a singleton, not the query
+                // row — so unifying the whole expression with an `expr col ?r _`
+                // would bind the query's row to that singleton and leave it open.
+                // That `?r` is a column of the row being refined is what
+                // `Cons::Present` states, by reducing `present ?k ?r` over the
+                // stage's actual input.
+                let Ty::Con("expr", actual_args) = self.resolve(&actual) else {
+                    return Err(at(e.span)("`requirePresent` needs a column reference"));
+                };
+                self.unify(&actual_args[2], &label[1]).map_err(at(e.span))?;
+                Ok(actual)
+            }
+            // The same position given something that is not one column: the
+            // label has no source, so the stage's own error is the honest one.
+            _ if matches!(
+                self.resolve(expected),
+                Ty::Con("columnLabel", ref a) if a.len() == 2
+            ) =>
+            {
+                Err(at(e.span)(
+                    "`requirePresent` needs a direct nullable column, such as \
+                     `requirePresent .email`",
+                ))
+            }
             ExprKind::Record(..) => self.check_record(env, e, expected),
             // A lambda's parameter type comes from the expected function type
             // when it has one.
@@ -2303,13 +2399,19 @@ impl<'w> Checker<'w> {
                 if stage == Some(RowStage::Where) && index == 0 {
                     self.filter_args.push(arg.span);
                 }
-                if is_key_parameter(&p) && !is_key_argument(arg) {
-                    return Err(TyErr {
-                        suggestions: Vec::new(),
-                        span: arg.span,
-                        kind: crate::workspace::DiagKind::Other,
-                        msg: key_argument_message(f),
-                    });
+                if let Some(form) = label_form(&p) {
+                    let ok = match form {
+                        LabelForm::Literal => is_key_argument(arg),
+                        LabelForm::Column => is_column_argument(arg),
+                    };
+                    if !ok {
+                        return Err(TyErr {
+                            suggestions: Vec::new(),
+                            span: arg.span,
+                            kind: crate::workspace::DiagKind::Other,
+                            msg: key_argument_message(f),
+                        });
+                    }
                 }
                 if let Some(kind) = stage {
                     // Row stages with a key parameter are recorded at that
@@ -3621,6 +3723,34 @@ impl<'w> Checker<'w> {
                     fun(query(input), query(result)),
                 )
             }
+            // `requirePresent .k` keeps the rows where `k` is present and
+            // refines `k` from `maybe a` to `a`. The rule is the definition's
+            // own, and it is stated *twice* in the signature for the same
+            // reason `omit`'s is: the label comes from `columnLabel ?k`, the
+            // input row from `?r`, and the output is the term `present ?k ?r` —
+            // so the obligation is this stage's, instantiated per use, rather
+            // than something a later pass recovers from a composed result.
+            //
+            // The value type is pinned to `maybe ?a` here rather than left open:
+            // a column that is not nullable has nothing to refine, and that is
+            // this stage's error to report.
+            Present => {
+                let (k, r, a) = (self.fresh(), self.fresh_row(), self.fresh());
+                let out = present_field(k.clone(), r.clone());
+                self.pending.push((
+                    Cons::Present {
+                        label: k.clone(),
+                        input: r.clone(),
+                        output: out.clone(),
+                    },
+                    sp,
+                ));
+                // The marker's payload is the *value* type the reference must
+                // have. The row is stated by `Cons::Present` instead, so a
+                // singleton reference row never gets unified with the query's.
+                let param = Ty::Con("columnLabel", vec![k, maybe(a)]);
+                fun(param, fun(query(r), query(out)))
+            }
             // `omit "k"` drops one column. The rule is the definition's own:
             // the label comes from the signature's `symbol ?k`, the input row
             // from its `r`, and the output row is `removeKey ?k ?r` — the same
@@ -3828,6 +3958,7 @@ impl<'w> Checker<'w> {
             Cons::Lit { .. } => self.step_lit(c, sp),
             Cons::Ascribe { .. } => self.step_ascribe(c, sp),
             Cons::Omit { .. } => self.step_omit(c, sp),
+            Cons::Present { .. } => self.step_present(c, sp),
             Cons::JoinOut { .. } => self.step_join_out(c, sp),
         }
     }
@@ -4473,6 +4604,31 @@ impl<'w> Checker<'w> {
                 }
                 Ok(true)
             }
+        }
+    }
+
+    /// `requirePresent .k` *is* this equation: `output` is `present ?k input`,
+    /// so it reduces exactly when the column is there and nullable. The rule
+    /// belongs to `requirePresent`'s definition and is instantiated per use, so
+    /// the label arrives as the signature's `k` bound to the field the reader
+    /// wrote — never recovered from a composed result row.
+    ///
+    /// The reducer is what tells "not yet" from "not refineable", which is the
+    /// difference between waiting for the row to close and reporting a column
+    /// that is missing or already non-null. Only this stage reports those,
+    /// because only this stage owns them.
+    fn step_present(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {
+        let Cons::Present { label, output, .. } = c else {
+            unreachable!("dispatched on Cons::Present")
+        };
+        // The label is a `columnLabel ?k` variable until the use site binds it.
+        if !matches!(self.resolve(label), Ty::Sym(_)) {
+            return Ok(false);
+        }
+        match reduce_row(self, output) {
+            RowOutcome::Failed { error, .. } => Err(error.message()),
+            RowOutcome::Open(..) => Ok(false),
+            RowOutcome::Closed(_) => Ok(true),
         }
     }
 

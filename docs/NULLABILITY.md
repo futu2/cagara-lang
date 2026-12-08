@@ -23,6 +23,18 @@ nullable column keeps its meaning. SQL already skips `NULL` in `SUM`/`AVG`/
 is a different query: over `[NULL, 5]`, `avg .amount` is `5` but
 `avg (coalesce 0 .amount)` is `2.5`.
 
+A pipeline can discard the rows with an absent value and narrow the column at
+the same time: `requirePresent .email` is `WHERE email IS NOT NULL` whose output
+row records `email` as `string`. Every other column keeps its type. This is the
+only operation that removes a `maybe`, and it is per column — the rows filtered
+out are the ones where *that* column is NULL.
+
+The stage takes a column **reference** (`columnLabel ?k`), not a string, so the
+column tested and the column narrowed cannot disagree; its row rule is the type
+term `present ?k ?r`. It is not a substitute for a nullable condition: `where`
+takes a non-null `bool` and keeps the row type, so `where (isNotNull .email)`
+filters the same rows but leaves `email` as `maybe string`.
+
 Use these helpers to handle nullable values:
 
 - `coalesce fallback value` and `value ?? fallback` return `value` when present, otherwise `fallback`. Only a non-null fallback guarantees a non-null result.

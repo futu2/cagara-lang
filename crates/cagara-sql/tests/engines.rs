@@ -434,6 +434,24 @@ const CASES: &[(&str, &[&str])] = &[
         "ljcount = users & leftJoin (orders & select { user_id = .user_id, amount = .amount }) (.<id == .>user_id) & agg { id = group .id, n = filtered (isNotNull .user_id) count } & order [asc .id]",
         &["1|2", "2|0", "3|1"],
     ),
+    // `requirePresent .v` drops the rows where `v` is NULL and narrows it, so
+    // the column is usable by an operation that refuses a `maybe`. `nums` is
+    // (1,7,2,10), (2,-7,2,NULL), (3,7,-2,30), (4,-8,3,20): row 2 goes, the rest
+    // read `v + 1` as a plain int.
+    (
+        "present = nums & requirePresent .v & select { .id, next = .v + 1 } & order [asc .id]",
+        &["1|11", "3|31", "4|21"],
+    ),
+    // The same narrowing through the lookup idiom: `lookupJoin` keeps every
+    // left row, and `requirePresent` is what asks for a match.
+    (
+        "lookup = users & lookupJoin (orders & agg { user_id = group .user_id, n = count }) (.<id == .>user_id) & select { .id, .n } & order [asc .id]",
+        &["1|2", "2|NULL", "3|1"],
+    ),
+    (
+        "lookup_present = users & lookupJoin (orders & agg { user_id = group .user_id, n = count }) (.<id == .>user_id) & requirePresent .n & select { .id, .n } & order [asc .id]",
+        &["1|2", "3|1"],
+    ),
     // A constant group key groups everything, and nothing from nothing.
     (
         "cg = nums & select { c = 2, x = .id } & agg { c = group .c, n = count }",

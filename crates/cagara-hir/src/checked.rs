@@ -67,6 +67,18 @@ impl CheckedExpr {
         &self.node
     }
 
+    /// The column this expression is, when it is a bare column reference.
+    ///
+    /// `requirePresent` takes one as its witness, and the SQL it emits reads
+    /// the same occurrence, so the reader asks the node rather than matching on
+    /// it in the normalizer.
+    pub(crate) fn column_name(&self) -> Option<&str> {
+        match self.node() {
+            CheckedExprNode::Column { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
     pub fn ty(&self) -> &ScalarType {
         &self.ty
     }

@@ -104,7 +104,11 @@ impl RowStage {
     fn recomputes(self) -> bool {
         matches!(
             self,
-            RowStage::Prefix | RowStage::Suffix | RowStage::Omit | RowStage::Rename
+            RowStage::Prefix
+                | RowStage::Suffix
+                | RowStage::Omit
+                | RowStage::Present
+                | RowStage::Rename
         )
     }
 }
@@ -393,6 +397,7 @@ fn row_stage_agrees(kind: RowStage, label: &Ty, input: &Ty, output: &Ty) -> bool
         RowStage::Prefix => reduce_mapkey(&KeyMap::Prefix(name.clone()).to_ty(), input),
         RowStage::Suffix => reduce_mapkey(&KeyMap::Suffix(name.clone()).to_ty(), input),
         RowStage::Omit => reduce_removekey(label, input),
+        RowStage::Present => reduce_present(label, input).ok().flatten(),
         _ => return true,
     };
     match expected {

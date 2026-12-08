@@ -36,6 +36,7 @@ dialect decision, and a regression. Every row is a promise.
 | `__select` | project a row | the output row is built from expressions, not from the input's keys |
 | `__update` | project and merge over the input row | same, plus the left-biased row merge |
 | `__omit` | drop one column named by a label | the column is known only at the call; this is a row former with a label |
+| `__requirePresent` | keep the rows where one nullable column is present, and make it non-null | the column and its nullability are known only at the call; this is a row refinement with a label |
 | `__prefix` | rename every column by a prefix | same row-level map, over key names |
 | `__suffix` | rename every column by a suffix | same |
 | `__agg` | group and aggregate | `group` is a binder; no scalar expression can open the phase |

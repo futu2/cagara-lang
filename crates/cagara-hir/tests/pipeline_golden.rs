@@ -234,6 +234,12 @@ fn snapshot_path() -> PathBuf {
 /// recorded and produced output is the check that this is what happened; a
 /// diff that survives that erasure is a real change and is not to be
 /// re-recorded without an explanation.
+///
+/// Adding a definition to the prelude does the same thing for the same reason:
+/// the text before every later definition grows, so every offset after the
+/// insertion moves. The re-record that added `requirePresent` and `lookupJoin`
+/// was checked exactly this way — erasing the `Span { .. }` payloads from both
+/// sides left them byte-identical.
 #[test]
 fn the_pipeline_output_matches_its_snapshot() {
     let rendered = render_sources();

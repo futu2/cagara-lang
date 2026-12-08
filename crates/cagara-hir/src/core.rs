@@ -206,6 +206,33 @@ impl RowType {
         )
     }
 
+    /// `requirePresent .k`: column `k` loses one layer of `maybe`, and every
+    /// other column keeps its position and type.
+    ///
+    /// `None` when the row has no `k`, or when `k` is already non-null: both are
+    /// the stage's own error, and the caller has the columns to name in the
+    /// message. This is the *former*, so — like [`RowType::omit`] — it does not
+    /// itself decide that a missing key is the program's mistake.
+    pub fn present(&self, key: &str) -> Option<RowType> {
+        let (_, ty) = self.get(key).map(|t| (key, t))?;
+        let ScalarType::Maybe(inner) = ty else {
+            return None;
+        };
+        let inner = (**inner).clone();
+        Some(RowType::new(
+            self.columns
+                .iter()
+                .map(|(n, t)| {
+                    if n == key {
+                        (n.clone(), inner.clone())
+                    } else {
+                        (n.clone(), t.clone())
+                    }
+                })
+                .collect(),
+        ))
+    }
+
     /// `prefix "s"` / `suffix "s"`: every name gains `affix` in front
     /// (`prefix`) or at the end. Reuses the validator's rule, so the checked
     /// layer and `schema.rs` cannot drift apart.

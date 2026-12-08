@@ -53,6 +53,8 @@ pub(crate) enum Row {
     MapKeys(Ty, Box<Row>),
     /// One label (a `Ty`: a `Sym`, or a variable waiting for one) removed.
     Remove(Ty, Box<Row>),
+    /// One `maybe` field changed to its underlying value type.
+    Present(Ty, Box<Row>),
     /// Two rows combined; right wins on a collision.
     Merge(Box<Row>, Box<Row>),
     /// The row a join produces: the left's columns in place, then the right's
@@ -83,17 +85,20 @@ impl Row {
                 Box::new(Row::of_ty(&args[0])),
                 Box::new(Row::of_ty(&args[1])),
             ),
+            Ty::Stuck(crate::check::ty::RowOp::JoinOverlay, args) if args.len() == 2 => {
+                Row::Overlay(
+                    Box::new(Row::of_ty(&args[0])),
+                    Box::new(Row::of_ty(&args[1])),
+                )
+            }
             Ty::Stuck(crate::check::ty::RowOp::MapValue, args) if args.len() == 2 => {
                 Row::MapValues(args[0].clone(), Box::new(Row::of_ty(&args[1])))
             }
             Ty::Stuck(crate::check::ty::RowOp::Remove, args) if args.len() == 2 => {
                 Row::Remove(args[0].clone(), Box::new(Row::of_ty(&args[1])))
             }
-            Ty::Stuck(crate::check::ty::RowOp::JoinOverlay, args) if args.len() == 2 => {
-                Row::Overlay(
-                    Box::new(Row::of_ty(&args[0])),
-                    Box::new(Row::of_ty(&args[1])),
-                )
+            Ty::Stuck(crate::check::ty::RowOp::Present, args) if args.len() == 2 => {
+                Row::Present(args[0].clone(), Box::new(Row::of_ty(&args[1])))
             }
             other => Row::Tail(other.clone()),
         }
@@ -109,11 +114,36 @@ impl Row {
             Row::Fields(fs, tail) => row(fs.clone(), tail.to_ty()),
             Row::MapKeys(km, row) => Ty::MapKey(Box::new(km.clone()), Box::new(row.to_ty())),
             Row::Remove(k, row) => remove_key(k.clone(), row.to_ty()),
+            Row::Present(k, row) => present_field(k.clone(), row.to_ty()),
             Row::Merge(left, right) => merge_rows(left.to_ty(), right.to_ty()),
             Row::Overlay(left, right) => join_overlay(left.to_ty(), right.to_ty()),
             Row::MapValues(label, row) => map_value(label.clone(), row.to_ty()),
         }
     }
+}
+
+/// Reduce a join overlay when both sides are closed rows. The same rule
+/// `ty::join_overlay` applies, kept here so the reducer has a function to call
+/// that reports "not yet" separately from "computed".
+fn reduce_join_overlay(left: &Ty, right: &Ty) -> Option<Ty> {
+    let (lf, lt) = match left {
+        Ty::Empty => (vec![], Ty::Empty),
+        Ty::Row(fs, t) => (fs.clone(), (**t).clone()),
+        _ => return None,
+    };
+    let (rf, rt) = match right {
+        Ty::Empty => (vec![], Ty::Empty),
+        Ty::Row(fs, t) => (fs.clone(), (**t).clone()),
+        _ => return None,
+    };
+    // Both tails have to be closed: which names collide is not final otherwise.
+    if !matches!(lt, Ty::Empty) || !matches!(rt, Ty::Empty) {
+        return None;
+    }
+    Some(Ty::Row(
+        crate::rules::join_columns(&lf, &rf),
+        Box::new(Ty::Empty),
+    ))
 }
 
 /// What the reducer needs from the checker.
@@ -193,6 +223,10 @@ pub(crate) enum RowError {
     },
     /// `mapValue ?w` where `w` names no wrapper the compiler knows.
     UnknownWrapper { name: String },
+    /// `present k` where the row has no column `k`, or has it and it is not
+    /// nullable. Both are decidable once the row is closed, which is what makes
+    /// them the stage's error rather than a wait.
+    NotPresentable(crate::check::reduce::PresentError),
 }
 
 impl RowError {
@@ -201,6 +235,19 @@ impl RowError {
         match self {
             RowError::MissingLabel { label, fields } => missing(label, fields),
             RowError::UnknownWrapper { name } => Fail::from(format!("unknown wrapper `{name}`")),
+            RowError::NotPresentable(error) => match error {
+                crate::check::reduce::PresentError::MissingLabel { label, fields } => {
+                    missing(label, fields)
+                }
+                crate::check::reduce::PresentError::NotNullable { label, found } => Fail::kinded(
+                    crate::workspace::DiagKind::TypeMismatch,
+                    format!(
+                        "`{label}` is not nullable — it is `{}`, so there is nothing \
+                         for `requirePresent` to refine; drop the stage",
+                        crate::check::print::Printer::default().ty(found, 0)
+                    ),
+                ),
+            },
         }
     }
 }
@@ -278,6 +325,25 @@ fn reduce(env: &impl RowEnv, t: Ty) -> RowOutcome {
                     }
                 }
             }
+            Row::Present(label, inner) => {
+                let label = env.zonk(&label);
+                let (inner_fields, inner_tail) = reduce(env, inner.to_ty()).parts();
+                let row = row_or_tail(inner_fields, inner_tail.clone());
+                match reduce_present(&label, &row) {
+                    Ok(Some(reduced)) => cur = env.resolve(&reduced),
+                    Ok(None) => return RowOutcome::Open(fields, present_field(label, row)),
+                    // A known label over a closed row cannot become applyable by
+                    // waiting: the column is either absent or already non-null,
+                    // and this operation owns that verdict.
+                    Err(error) => {
+                        return RowOutcome::Failed {
+                            fields,
+                            tail: present_field(label, row),
+                            error: RowError::NotPresentable(error),
+                        }
+                    }
+                }
+            }
             Row::Merge(left, right) => {
                 // Both operands are flattened before the merge is attempted: a
                 // join binds each side through its own constraint, so the merge
@@ -292,7 +358,24 @@ fn reduce(env: &impl RowEnv, t: Ty) -> RowOutcome {
                     None => return RowOutcome::Open(fields, merge_rows(left, right)),
                 }
             }
-            Row::Overlay(_, _) => return RowOutcome::Open(fields, cur),
+            Row::Overlay(left, right) => {
+                // Read exactly as `merge` is read: each side is reduced through
+                // its own constraint, and the overlay is attempted once both are
+                // known. Without this arm the term fell to `Row::Tail`, so a
+                // join whose output was still a neutral term read as a row the
+                // reducer could not look inside — and the stage after it waited
+                // forever. That is what an *annotated* join alias did: the
+                // signature's `joinOverlay ?r (mapValue … ?s)` is only reducible
+                // after the use site binds the two rows.
+                let (lf, lt) = reduce(env, env.resolve(&left.to_ty())).parts();
+                let (rf, rt) = reduce(env, env.resolve(&right.to_ty())).parts();
+                let left = row_or_tail(lf, lt);
+                let right = row_or_tail(rf, rt);
+                match reduce_join_overlay(&left, &right) {
+                    Some(reduced) => cur = env.resolve(&reduced),
+                    None => return RowOutcome::Open(fields, join_overlay(left, right)),
+                }
+            }
             Row::MapValues(label, inner) => {
                 // The label lives inside a constructor until the use site binds
                 // it, so it is zonked rather than merely resolved.
@@ -530,6 +613,49 @@ mod tests {
             reduce_row(&Unbound, &con("int")).parts(),
             (vec![], con("int"))
         );
+    }
+
+    #[test]
+    fn a_join_overlay_is_read_through_its_operands() {
+        // The term an annotated join alias leaves behind: `joinOverlay ?r
+        // (mapValue "nullable" ?s)`. It is a *neutral term*, and a reducer that
+        // read it as an opaque tail made the stage after the join wait forever
+        // (`query { id = ?a, n = ?b }`). Both sides are known here, so it
+        // reduces — and a shared name is renamed, not overwritten.
+        let left = row(vec![("id".to_string(), con("int"))], Ty::Empty);
+        let right = map_value(
+            Ty::Sym("nullable".to_string()),
+            row(
+                vec![
+                    ("id".to_string(), con("int")),
+                    ("n".to_string(), con("int")),
+                ],
+                Ty::Empty,
+            ),
+        );
+        let joined = join_overlay(left, right);
+        let RowOutcome::Closed(fields) = reduce_row(&Unbound, &joined) else {
+            panic!(
+                "expected a closed join overlay, got {:?}",
+                reduce_row(&Unbound, &joined)
+            );
+        };
+        let names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["id", "right_id", "n"]);
+        // The right side is nullable, as an outer join's is.
+        assert_eq!(fields[2].1, Ty::Con("maybe", vec![con("int")]));
+    }
+
+    #[test]
+    fn a_join_overlay_waits_for_both_rows() {
+        // One side open is a wait, not an empty row: the columns it contributes
+        // are not known yet.
+        let open = Ty::Var(0);
+        let closed = row(vec![("id".to_string(), con("int"))], Ty::Empty);
+        assert!(matches!(
+            reduce_row(&Unbound, &join_overlay(open, closed)),
+            RowOutcome::Open(..)
+        ));
     }
 
     #[test]

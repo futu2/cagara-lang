@@ -784,6 +784,7 @@ are expression constructors used *inside* stages, not query stages themselves.
 | `table "s" "t"` | `string -> string -> query ?r` | declared row | closed annotation mandatory |
 | `values rows` | `list (row (mapValue (expr ?g ?z) ?r)) -> query ?r` | the records' row | every field constant; every row names the same columns |
 | `where p` | `expr ?g ?r bool -> query ?r -> query ?r` | same as input | `p` row-phase, non-null `bool` |
+| `requirePresent .k` | `columnLabel ?k (maybe ?a) -> query ?r -> query (present ?k ?r)` | input, `k` non-null | `k` is a direct nullable column |
 | `select f` | `row (mapValue (expr win ?r) ?s) -> query ?r -> query ?s` | exactly `f`'s fields | fields row/win/const; no aggregates |
 | `update f` | `row (mapValue (expr win ?r) ?s) -> query ?r -> query (merge ?r ?s)` | input overlaid by `f` | right-wins; new names append |
 | `agg ?f` | `row (mapValue (expr agg ?r) ?s) -> query ?r -> query ?s` | exactly `f`'s fields | each field `group` or aggregate/const |
@@ -796,6 +797,7 @@ are expression constructors used *inside* stages, not query stages themselves.
 | `suffix "s"` | `symbol ?k -> query ?r -> query (keyMap ... r)` | every name suffixed | key is a literal |
 | `innerJoin q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (joinOverlay ?r ?s)` | left row, then the right's columns the left does not have | predicate uses `.<`/`.>`; a shared name keeps both, the right one renamed `right_<name>` |
 | `leftJoin q p` | same, result right side nullable | same | right columns `maybe` |
+| `lookupJoin q p` | `leftJoin` under a second name | same | same as `leftJoin` |
 | `rightJoin q p` | same, result left side nullable | same | left columns `maybe` |
 | `fullJoin q p` | same, both sides nullable | same | both sides `maybe` |
 | `crossJoin q` | `query ?s -> query ?r -> query (joinOverlay ?r ?s)` | left row, then the right's | every pair, one from each side |

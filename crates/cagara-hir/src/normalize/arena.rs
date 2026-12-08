@@ -78,6 +78,10 @@ pub(crate) enum QueryNodeKind {
     Prefix,
     Suffix,
     Omit,
+    /// `requirePresent .k`. It has no IR node of its own — it *is* a `WHERE k IS
+    /// NOT NULL` plus a refined row — so it lowers to the `Where` node
+    /// `keep_row` builds.
+    Present,
     /// `rename "to" "from"`. It has no IR node of its own: it desugars to an
     /// `Update` of one field and an `Omit` of the old name, which is exactly what
     /// the two stages mean and what the SQL already knows how to emit.
@@ -361,6 +365,43 @@ impl Builder {
                 }
                 crate::checked::refs_columns(&pred, &row, "where", origin)?;
                 (QueryNodeKind::Where, Payload::Predicate(pred), row.clone())
+            }
+            Kept::Present(column) => {
+                let ScalarType::Maybe(_) = column.ty().clone() else {
+                    return Err(Error::kinded(
+                        crate::workspace::DiagKind::TypeMismatch,
+                        format!(
+                            "`requirePresent` needs a nullable column, and this one is {}",
+                            column.ty()
+                        ),
+                    )
+                    .at(origin));
+                };
+                // The row rule is `RowType::present`, which is the same former
+                // the checker's reducer computes — so a column the checker
+                // refined is a column the SQL keeps, under the same name.
+                let Some(refined) = row.present(column.column_name().ok_or_else(|| {
+                    Error::new("`requirePresent` needs a direct column").at(origin)
+                })?) else {
+                    return Err(Error::kinded(
+                        crate::workspace::DiagKind::UnknownColumn,
+                        format!(
+                            "no nullable column `{}`; available: {}",
+                            column.column_name().unwrap_or(""),
+                            row.names().join(", ")
+                        ),
+                    )
+                    .at(origin));
+                };
+                // `k IS NOT NULL` over the same occurrence: no second name to
+                // drift from the one the checker bound, and no new SQL spelling.
+                let pred = CheckedExpr::template(
+                    "$1 IS NOT NULL",
+                    vec![column],
+                    ScalarType::Bool,
+                    origin,
+                )?;
+                (QueryNodeKind::Where, Payload::Predicate(pred), refined)
             }
             Kept::Order(keys) => {
                 for (key, _) in &keys {
@@ -693,6 +734,12 @@ pub(crate) enum Kept {
     Unnest(CheckedExpr),
     Filter(CheckedExpr),
     Order(Vec<(CheckedExpr, bool)>),
+    /// `requirePresent .k`: the column to keep present. It carries the
+    /// expression because the stage's witness *is* the field reference — that is
+    /// what `columnLabel` reads the label from — and the predicate is built from
+    /// the same occurrence, so the column tested and the column refined cannot
+    /// disagree.
+    Present(CheckedExpr),
     Limit(i64),
     Offset(i64),
     Distinct,

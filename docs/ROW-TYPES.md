@@ -67,6 +67,7 @@ shows `{ age = ?b | ?c }` so a caller can see what the helper reads.
 |---|---|
 | `keyMap m r` | Apply a key mapper to every field name in `r` |
 | `removeKey ?k ?r` | Drop the field named `k` from `r`; `k` is a label type (`symbol ?k`) |
+| `present ?k ?r` | Change the `maybe a` field `k` of `r` to `a`; `k` is a label type |
 | `mapValue w r` | Apply a value wrapper to every field type in `r` |
 | `merge ?r ?s` | Overlay `s` on `r`; right-hand fields replace same-name fields |
 | `joinOverlay ?r ?s` | The row a join produces: `r`'s columns, then `s`'s that `r` does not have; a colliding `s` name becomes `right_<name>` |
@@ -76,6 +77,17 @@ which the call site binds to the literal: `omit "name"` binds `k` to `"name"`,
 so `omit : symbol ?k -> query ?r -> query (removeKey ?k ?r)` gives the output row
 with that column removed. A missing column is still reported by the `omit`
 stage's constraint (`Cons::Omit`), not by the reducer.
+
+`present` is the refinement of one field, and it is where a `maybe` stops being
+one. `requirePresent : columnLabel ?k (maybe ?a) -> query ?r -> query (present ?k
+?r)` names its column with a **`columnLabel`**, not a `symbol`: the label is read
+from the field reference at the use site (`requirePresent .email`), so `k` binds
+to `"email"` and the reference is required to be `maybe ?a`. The string spelling
+would let a name and the field the reader sees disagree, and a `symbol ?k`
+parameter would put the label in a second argument the reader has to keep in
+step by hand. The stage's constraint (`Cons::Present`) reports both ways the
+operation cannot apply — no such column, or a column that is already non-null —
+and the reducer answers "not yet" for anything still open.
 
 `prefix` and `suffix` use the same label parameter, and their result names the
 label-driven mapper built from it:
@@ -182,8 +194,9 @@ to expect from these stages is `omit`'s missing column. Open rows defer the
 operation until their tail is known; no guessed columns are introduced.
 
 The user-facing row operations are documented in [`LEARN.md`](LEARN.md) —
-`prefix`, `suffix`, `rename` and `update` cover what `keyMap` and `merge` do; the
-`mapValue` former appears only inside a stage signature. The type
+`prefix`, `suffix`, `rename` and `update` cover what `keyMap` and `merge` do;
+the `mapValue` former appears only inside a stage signature, and `omit` and
+`requirePresent` spell the two per-field rows, `removeKey` and `present`. The type
 implementation lives in `crates/cagara-hir/src/check/`: `row.rs` owns the row
 algebra and its single reducer, `stage.rs` the typed stage nodes, `infer.rs` the
 operations, `reduce.rs` the kind rules and the first-order reducers, and `ty.rs`

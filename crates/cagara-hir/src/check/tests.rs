@@ -2127,6 +2127,68 @@ fn deep_forward_reference_chains_are_reported_not_a_crash() {
 
 const NULLABLE: &str = "people : query { id = int, email = maybe string, score = maybe int } = table \"p\" \"people\"\n";
 
+/// `requirePresent .k` refines one column and leaves the rest alone — the
+/// counterpart of `where (isNotNull .k)`, which keeps the row but cannot change
+/// it. The refinement is what makes `upper .email` legal afterwards.
+#[test]
+fn require_present_refines_one_column_and_keeps_the_rest() {
+    let q = |body: &str| format!("{NULLABLE}q = people & {body}\n");
+    assert_eq!(
+        ty(&q("requirePresent .email"), "q"),
+        "query { id = int, email = string, score = maybe int }"
+    );
+    // The point of the refinement: a nullable-reading operation now accepts the
+    // column, and a column that was not named keeps its nullability.
+    assert_eq!(
+        ty(
+            &q("requirePresent .email & select { e = upper .email, s = .score }"),
+            "q"
+        ),
+        "query { e = string, s = maybe int }"
+    );
+    // A stage after it reads the whole row: the refinement is not a term that
+    // only the printing pass understands.
+    assert_eq!(
+        ty(
+            &q("requirePresent .email & where (.id > 0) & select { .id }"),
+            "q"
+        ),
+        "query { id = int }"
+    );
+    // Named once and reused, which is what a helper's own parameter row is.
+    assert_eq!(
+        ty(
+            &format!(
+                "{NULLABLE}keep = requirePresent .email\nq = people & keep & select {{ .email }}\n"
+            ),
+            "q"
+        ),
+        "query { email = string }"
+    );
+    // Applying it twice is *refused*, not ignored: the second has nothing left
+    // to refine, and saying so is the same answer `requirePresent .id` gets.
+    let e = err(&q("requirePresent .email & requirePresent .email"), "q");
+    assert!(e.contains("not nullable"), "{e}");
+}
+
+#[test]
+fn require_present_rejects_a_column_it_cannot_refine() {
+    let q = |body: &str| format!("{NULLABLE}q = people & {body}\n");
+    // Not nullable: there is nothing to refine, and the message says so instead
+    // of leaving the term stuck.
+    let e = err(&q("requirePresent .id"), "q");
+    assert!(e.contains("not nullable") && e.contains("int"), "{e}");
+    // Not there at all.
+    let e = err(&q("requirePresent .nope"), "q");
+    assert!(e.contains("no column `nope`"), "{e}");
+    // Not a column reference: the label has no source, so it is refused at the
+    // argument rather than deferred.
+    let e = err(&q("requirePresent (upper \"email\")"), "q");
+    assert!(e.contains("direct nullable column"), "{e}");
+    let e = err(&q("requirePresent nothing"), "q");
+    assert!(e.contains("direct nullable column"), "{e}");
+}
+
 #[test]
 fn only_physical_table_fields_must_be_concrete_sql_types() {
     for bad in ["?a", "maybe (list ?a)", "(int -> int)", "query { n = int }"] {

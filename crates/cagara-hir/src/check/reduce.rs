@@ -357,6 +357,16 @@ pub(crate) const CONS: &[(&str, usize)] = &[
     // `removeKey ?k ?r` — the row former for dropping one column. `k` is a
     // label type (`Sym` or a `symbol` variable); see `reduce_removekey`.
     ("removeKey", 2),
+    // `present ?k ?r` — the row former for making one nullable column non-null.
+    // `k` is a label type, as `removeKey's is; see `reduce_present`.
+    ("present", 2),
+    // `columnLabel ?k ?e` — a column parameter: the label is read from the field
+    // reference at the use site, and `?e` is the `expr` the reference must have
+    // (`expr col ?r (maybe ?a)`). The row travels inside `?e` and is unified
+    // there, so the reference is checked against the *whole* expression type —
+    // not just its value, which is what a bare `maybe ?a` slot would do and
+    // which a column reference can never equal. See `requirePresent`.
+    ("columnLabel", 2),
     // `prependSym k` / `appendSym k` — label-driven prefix and suffix mappers.
     ("prependSym", 1),
     ("appendSym", 1),
@@ -374,6 +384,8 @@ pub(crate) fn expected_arg_kinds(con: &str) -> &'static [Kind] {
         "sortkey" => &[Kind::Row],
         "expr" => &[Kind::Phase, Kind::Row, Kind::Type],
         "maybe" | "list" => &[Kind::Type],
+        "present" => &[Kind::Type, Kind::Row],
+        "columnLabel" => &[Kind::Type, Kind::Type],
         _ => &[],
     }
 }
@@ -491,6 +503,73 @@ pub(crate) fn reduce_removekey(label: &Ty, row: &Ty) -> Option<Ty> {
         }
         _ => None,
     }
+}
+
+/// Why `present k r` could not reduce, when it is the program's fault rather
+/// than an operand that is still open.
+///
+/// The two cases are distinguished because they need different advice, and
+/// because both are decidable the moment the row closes: the field is there and
+/// is not nullable (`requirePresent .id`), or the field is not there at all
+/// (`requirePresent .missing`). Anything else — an unbound label, a row with an
+/// open tail — is a wait, and [`reduce_present`] answers `Ok(None)` for it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PresentError {
+    /// The column exists and its type is not `maybe`.
+    NotNullable { label: String, found: Ty },
+    /// The row is closed and has no such column.
+    MissingLabel {
+        label: String,
+        fields: Vec<(String, Ty)>,
+    },
+}
+
+/// Reduce `present key row`: the field `k` goes from `maybe a` to `a`.
+///
+/// `Err` when the row is closed and the operation cannot apply, `Ok(None)` while
+/// an operand is still open. Only the caller that owns the operation reports the
+/// error; a comparison met through the term treats both as "not yet", which is
+/// why the two are not one `Option`.
+pub(crate) fn reduce_present(label: &Ty, row: &Ty) -> Result<Option<Ty>, PresentError> {
+    let Ty::Sym(key) = label else {
+        return Ok(None);
+    };
+    let Ty::Row(fields, tail) = row else {
+        return Ok(None);
+    };
+    // An open tail may still turn out to carry the column.
+    if !matches!(tail.as_ref(), Ty::Empty) {
+        return Ok(None);
+    }
+    let Some((_, value)) = fields.iter().find(|(name, _)| name == key) else {
+        return Err(PresentError::MissingLabel {
+            label: key.clone(),
+            fields: fields.clone(),
+        });
+    };
+    let Ty::Con("maybe", inner) = value else {
+        // The column's *type* may still be a variable — the row closed before
+        // the column did, which is the ordinary order for a pipeline. That is a
+        // wait; only a resolved non-nullable type is the stage's error.
+        if matches!(value, Ty::Var(_) | Ty::Rigid(..)) {
+            return Ok(None);
+        }
+        return Err(PresentError::NotNullable {
+            label: key.clone(),
+            found: value.clone(),
+        });
+    };
+    let refined = fields
+        .iter()
+        .map(|(name, ty)| {
+            if name == key {
+                (name.clone(), inner[0].clone())
+            } else {
+                (name.clone(), ty.clone())
+            }
+        })
+        .collect();
+    Ok(Some(Ty::Row(refined, tail.clone())))
 }
 
 #[cfg(test)]

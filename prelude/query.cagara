@@ -62,6 +62,31 @@ values : list (row (mapValue (expr ?g ?z) ?r)) -> query ?r = primitive "__values
 --- `where` was the one place a nullable slipped through.
 where : expr col ?r bool -> query ?r -> query ?r = primitive "__where"
 
+--- Keep the rows where one nullable column is present, and make it non-null:
+--- `requirePresent .email` is `WHERE email IS NOT NULL` and narrows `email` from
+--- `maybe string` to `string` in the output row. Every other column keeps its
+--- type and position.
+---
+--- This is the counterpart of `where` for a nullable column: `where` cannot read
+--- `maybe bool` without the program saying what NULL means there, and the same
+--- choice — "drop the row" — is what makes the column non-null afterwards. So the
+--- two are one stage rather than a `where (isNotNull .x)` the checker would have
+--- to look inside: `where (isNotNull .email) & upper .email` is refused, because
+--- `where` promises only to keep the row, not to change it.
+---
+--- The column is named by a **field reference**, not a string, and that is what
+--- makes the label part of the type. `columnLabel ?k` binds `k` from the direct
+--- `.<name>` written at the use site, and the result is the row former
+--- `present ?k ?r` — so the column tested and the column refined are the same
+--- occurrence, and a second spelling of the name cannot disagree with it.
+---
+--- ```cagara
+--- contacts : query { email = maybe string, phone = maybe string } = table "app" "contacts"
+--- main = contacts & requirePresent .email & select { .phone, normalized = upper .email }
+--- ```
+requirePresent : columnLabel ?k (maybe ?a) -> query ?r -> query (present ?k ?r) =
+  primitive "__requirePresent"
+
 --- Project a result row: `select { id = .id, label = upper .name }`, or
 --- `select {.a, .b}` for the plain projection. Columns not listed are dropped;
 --- `update` keeps them.

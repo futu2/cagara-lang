@@ -24,6 +24,8 @@ pub enum Prim {
     Select,
     Update,
     Omit,
+    /// `requirePresent .k`: keep the rows where `k` is present and refine it.
+    RequirePresent,
     Prefix,
     Suffix,
     AggStage,
@@ -120,6 +122,7 @@ pub const PRIMS: &[(&str, Prim)] = &[
     ("__select", Prim::Select),
     ("__update", Prim::Update),
     ("__omit", Prim::Omit),
+    ("__requirePresent", Prim::RequirePresent),
     ("__prefix", Prim::Prefix),
     ("__suffix", Prim::Suffix),
     ("__agg", Prim::AggStage),
@@ -289,6 +292,8 @@ pub enum RowStage {
     Select,
     Update,
     Omit,
+    /// `requirePresent .k`: filters rows where `k` is NULL and refines it.
+    Present,
     Prefix,
     Suffix,
     /// `rename "to" "from"`: one column renamed, the rest untouched.
@@ -320,6 +325,8 @@ pub enum Contract {
     Agg,
     /// `omit "k"`: the input minus one label.
     Omit,
+    /// `requirePresent .k`: the input with one `maybe` column made non-null.
+    Present,
     /// `prefix "x"` / `suffix "x"`: every label rewritten.
     Prefix,
     Suffix,
@@ -357,6 +364,7 @@ impl Prim {
             Update => Contract::Update,
             AggStage => Contract::Agg,
             Omit => Contract::Omit,
+            RequirePresent => Contract::Present,
             Prefix => Contract::Prefix,
             Suffix => Contract::Suffix,
             Join => Contract::Join,
@@ -388,6 +396,7 @@ impl Prim {
             Select => RowStage::Select,
             Update => RowStage::Update,
             Omit => RowStage::Omit,
+            RequirePresent => RowStage::Present,
             Prefix => RowStage::Prefix,
             Rename => RowStage::Rename,
             Suffix => RowStage::Suffix,
@@ -407,8 +416,8 @@ impl Prim {
         use Prim::*;
         match self {
             Group | NullsFirst | Values | Param => 1,
-            Where | Unnest | Select | Update | Omit | AggStage | Order | Limit | Offset | Table
-            | Prefix | Suffix | Lift | Grouping | SortKey => 2,
+            Where | Unnest | Select | Update | Omit | RequirePresent | AggStage | Order | Limit
+            | Offset | Table | Prefix | Suffix | Lift | Grouping | SortKey => 2,
             Distinct => 1,
             In => 2,
             Join | MarkExists | Rename => 3,

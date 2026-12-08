@@ -59,6 +59,27 @@ leftJoin : query ?s
     -> query ?r
     -> query (joinOverlay ?r (mapValue (AsNullable) ?s)) = primitive "__join:left"
 
+--- `lookupJoin`: `leftJoin`, named for the pipeline it usually belongs to — look
+--- each left row up in a right-hand summary and keep the rows that had no match.
+---
+--- It is `leftJoin` and nothing else: exactly the same multiplicity, so a right
+--- side with more than one row per key produces more than one output row. That
+--- is why the right side is usually an `agg` — an aggregate over the key makes it
+--- unique, which is the "one summary row per left row" a lookup wants.
+---
+--- ```cagara
+--- summary = orders & agg { customer = group .customer_id, n = count }
+--- main = customers & lookupJoin summary (.<id == .>customer) & select { .id, .n }
+--- ```
+---
+--- The right side's columns are `maybe` for the unmatched rows. Narrow one back
+--- with `requirePresent` when the pipeline needs it present:
+--- `& requirePresent .n` keeps only the customers that had an order.
+lookupJoin : query ?s
+    -> expr col (join ?r ?s) bool
+    -> query ?r
+    -> query (joinOverlay ?r (mapValue (AsNullable) ?s)) = leftJoin
+
 --- Right outer join: the mirror of `leftJoin`, with the left side's columns
 --- nullable instead.
 rightJoin : query ?s

@@ -111,6 +111,15 @@ pub(crate) enum RowOp {
     MapValue,
     /// `removeKey k r` — drop the field `k` from `r`.
     Remove,
+    /// `present k r` — change the `maybe a` field `k` in `r` to `a`.
+    ///
+    /// The row former the `requirePresent` stage states: the column keeps its
+    /// position and the rest of the row is untouched, so this is a *refinement*
+    /// of `r` rather than a new row. It is a `RowOp` and not a `KeyMap` for the
+    /// reason `rename` is a `KeyMap` and not this: a mapper sees one name at a
+    /// time and cannot change a type, and a refinement sees one type and does
+    /// not change names.
+    Present,
 }
 
 /// A type-level row operation that could not be reduced because an operand is
@@ -143,6 +152,7 @@ pub(crate) fn apply_row_op(op: RowOp, args: Vec<Ty>) -> Ty {
         RowOp::JoinOverlay => join_overlay(two.0, two.1),
         RowOp::MapValue => map_value(two.0, two.1),
         RowOp::Remove => remove_key(two.0, two.1),
+        RowOp::Present => present_field(two.0, two.1),
     }
 }
 
@@ -465,6 +475,20 @@ pub(crate) fn remove_key(k: Ty, r: Ty) -> Ty {
     }
 }
 
+/// `present k r` — `r` with its nullable field `k` made non-null.
+///
+/// Stuck when the operands do not allow the rewrite yet *or* when the operation
+/// cannot apply at all: a missing column and a column that is already non-null
+/// are both the `requirePresent` stage's own error, reported by `Cons::Present`.
+/// A smart constructor reached from `apply_row_op`/`to_ty` has no way to report
+/// either, so it must not turn them into a silently different row.
+pub(crate) fn present_field(k: Ty, r: Ty) -> Ty {
+    match crate::check::reduce::reduce_present(&k, &r) {
+        Ok(Some(reduced)) => reduced,
+        _ => stuck(RowOp::Present, vec![k, r]),
+    }
+}
+
 /// Turn a row schema into the type of its records.
 pub(crate) fn record(schema: Ty) -> Ty {
     Ty::Con("row", vec![schema])
@@ -651,15 +675,21 @@ pub(crate) enum Cons {
     /// A literal of scalar type `lit` used where `target` is expected, once
     /// `target` is known (int widens to float, string to date / timestamp).
     Lit { lit: &'static str, target: Ty },
-    /// `omit "k"`: the row equation `input ~ { k : t | output }`. The unifier
-    /// solves this with its own leftover rule — there is no bespoke column
-    /// computation here.
     /// `omit "k"`: the stage's own rule, `input ~ { k : t | output }`. The
     /// label is a type (`symbol ?k`, bound to the literal's `Sym` at the use),
     /// so the equation travels in the definition's scheme and every use
     /// instantiates it with fresh variables. The missing-column error is
     /// reported by this constraint, which is the operation that owns it.
     Omit { label: Ty, input: Ty, output: Ty },
+    /// `requirePresent .k`: the stage's own rule, `output ~ present ?k input`.
+    ///
+    /// Same shape as [`Cons::Omit`]: the label arrives as the signature's
+    /// `columnLabel ?k` bound to the field the use site named, so the equation
+    /// travels in the definition's scheme and every use instantiates it with
+    /// fresh variables. A column that is absent — or present and already
+    /// non-null — is reported by this constraint, which is the operation that
+    /// owns it.
+    Present { label: Ty, input: Ty, output: Ty },
     /// Use of an overload set at type `target`.
     Overload {
         name: String,
@@ -791,6 +821,22 @@ pub(crate) fn ty_fields(t: &Ty) -> Vec<(String, ScalarType)> {
                     .collect(),
                 _ => ty_fields(&args[1]),
             },
+            // `present k r` keeps every column and name; only `k`'s type changes,
+            // from `maybe a` to `a`. A label that is not bound yet leaves the
+            // columns as they are, exactly as the reducer waits for it.
+            RowOp::Present => {
+                let mut fields = ty_fields(&args[1]);
+                if let Ty::Sym(k) = &args[0] {
+                    for (name, value) in &mut fields {
+                        if name == k {
+                            if let ScalarType::Maybe(inner) = value.clone() {
+                                *value = *inner;
+                            }
+                        }
+                    }
+                }
+                fields
+            }
         },
         _ => vec![],
     }
@@ -1019,6 +1065,15 @@ impl Cons {
                 input,
                 output,
             } => Cons::Omit {
+                label: f(label),
+                input: f(input),
+                output: f(output),
+            },
+            Cons::Present {
+                label,
+                input,
+                output,
+            } => Cons::Present {
                 label: f(label),
                 input: f(input),
                 output: f(output),

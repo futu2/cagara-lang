@@ -1221,6 +1221,18 @@ impl<'a> Normalizer<'a, 'a> {
                 };
                 self.builder.rewrite(site, origin, input, rewrite)
             }
+            QueryNodeKind::Present => {
+                // The witness is the field reference itself, so it arrives as a
+                // checked column expression rather than a label. `keep_row`
+                // builds `k IS NOT NULL` from that same occurrence and takes the
+                // refined row from `RowType::present`, the checker's own former.
+                let Some(column) = arguments.first() else {
+                    return self.wrong_argument(origin, "a nullable column");
+                };
+                let column = self.arg_expr(column, origin)?;
+                self.builder
+                    .keep_row(site, origin, input, Kept::Present(column))
+            }
             QueryNodeKind::Unnest => {
                 let Some(list) = arguments.first() else {
                     return self.wrong_argument(origin, "a list");
@@ -2083,6 +2095,7 @@ pub(crate) fn kind_of_stage(stage: crate::check::RowStage) -> QueryNodeKind {
         RowStage::Select => QueryNodeKind::Select,
         RowStage::Update => QueryNodeKind::Update,
         RowStage::Omit => QueryNodeKind::Omit,
+        RowStage::Present => QueryNodeKind::Present,
         RowStage::Prefix => QueryNodeKind::Prefix,
         RowStage::Suffix => QueryNodeKind::Suffix,
         RowStage::Rename => QueryNodeKind::Rename,

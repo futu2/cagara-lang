@@ -295,6 +295,7 @@ impl<'w> Checker<'w> {
                     crate::check::ty::RowOp::JoinOverlay => "stuck(joinOverlay",
                     crate::check::ty::RowOp::MapValue => "stuck(mapValue",
                     crate::check::ty::RowOp::Remove => "stuck(removeKey",
+                    crate::check::ty::RowOp::Present => "stuck(present",
                 });
                 for a in args {
                     out.push(' ');

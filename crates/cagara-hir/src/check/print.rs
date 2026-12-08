@@ -149,7 +149,7 @@ fn contains_open_type(t: &Ty) -> bool {
 }
 
 #[derive(Default)]
-struct Printer {
+pub(crate) struct Printer {
     names: HashMap<u32, String>,
     /// Signature names of a scheme's `Gen` variables; others get fresh names.
     gens: Vec<Option<String>>,
@@ -270,6 +270,7 @@ impl Printer {
                     crate::check::ty::RowOp::JoinOverlay => "joinOverlay".to_string(),
                     crate::check::ty::RowOp::MapValue => "mapValue".to_string(),
                     crate::check::ty::RowOp::Remove => "removeKey".to_string(),
+                    crate::check::ty::RowOp::Present => "present".to_string(),
                 };
                 for a in args {
                     s.push(' ');

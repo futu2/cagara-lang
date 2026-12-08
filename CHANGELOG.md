@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **A nullable column can be narrowed: `requirePresent .email`.** It is `WHERE
+  email IS NOT NULL` whose output row records `email` as `string`, so an
+  operation that refuses a `maybe` accepts it afterwards:
+  `contacts & requirePresent .email & select { normalized = upper .email }`.
+  Every other column keeps its type and position, and the stage takes the
+  column *reference* rather than a string, so the column tested and the column
+  narrowed cannot disagree. This is the one operation that removes a `maybe`;
+  `where (isNotNull .email)` filters the same rows but leaves the type nullable,
+  which is why the two are separate stages. The row former is `present ?k ?r`,
+  stated as its own obligation (`Cons::Present`) so a missing column and a
+  column that is already non-null are reported by the stage that owns them.
+  `lookupJoin` joins `leftJoin` on the way: the same operation under the name
+  its usual pipeline gives it, so a nullable right-hand summary is narrowed
+  with `requirePresent .n` where the pipeline needs a match. The engine suite,
+  the CLI round trip and the checker's row tests cover both.
+
 - **An unknown column in a wide row names the nearest columns, not all of
   them.** A warehouse table can have two hundred columns, and the diagnostic
   used to answer one wrong name with the entire row: 234 names in a single

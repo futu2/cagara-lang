@@ -1722,3 +1722,96 @@ fn a_literal_name_cannot_be_shadowed_by_a_definition() {
     // The projection is SQL NULL, not the definition's `1`.
     assert!(stdout(&out).contains("NULL AS n"), "{}", stdout(&out));
 }
+
+#[test]
+fn require_present_narrows_a_nullable_column_and_filters_null_rows() {
+    let dir = TempDir::new("present");
+    let schema = "people : query { email = maybe string, phone = maybe string, id = int } = \
+                  table \"app\" \"people\"\n";
+    let compile =
+        |body: &str| run(&dir.write("main.cagara", &format!("{schema}main = people & {body}\n")));
+
+    let good = compile("requirePresent .email & select { email = upper .email, .phone }");
+    assert!(good.status.success(), "{}", stderr(&good));
+    let sql = stdout(&good);
+    // The column is filtered *and* kept: the predicate is a `WHERE`, not a
+    // projection, so the row still has every column it had.
+    assert!(sql.contains("email IS NOT NULL"), "{sql}");
+    assert!(sql.contains("UPPER(email)"), "{sql}");
+    assert!(sql.contains("phone"), "{sql}");
+
+    // Named once and reused — the stage is an ordinary value.
+    let reused = run(&dir.write(
+        "main.cagara",
+        &format!("{schema}keep = requirePresent .email\nmain = people & keep & select {{ .id }}\n"),
+    ));
+    assert!(reused.status.success(), "{}", stderr(&reused));
+
+    for body in [
+        // Not nullable: nothing to refine.
+        "requirePresent .id",
+        // Not there.
+        "requirePresent .missing",
+        // Not a direct column reference: the label has no source.
+        "requirePresent (upper \"email\")",
+        "requirePresent nothing",
+        // The refinement is what makes this legal, so without it the same
+        // projection is still refused.
+        "select { email = upper .email }",
+    ] {
+        let bad = compile(&format!("{body} & select {{ .id }}"));
+        assert_eq!(bad.status.code(), Some(1), "{body}: {}", stderr(&bad));
+    }
+}
+
+#[test]
+fn lookup_join_is_a_left_join_alias_and_composes_with_require_present() {
+    let dir = TempDir::new("lookup");
+    let src = "customers : query { id = int } = table \"main\" \"customers\"\n\
+               orders : query { customer_id = int } = table \"main\" \"orders\"\n\
+               summary = orders & agg { customer = group .customer_id, n = count }\n\
+               kept = customers & lookupJoin summary (.<id == .>customer)\n\
+               matched = kept & requirePresent .n & select { .id, .n }\n\
+               all = kept & select { .id, .n }\n";
+    let path = dir.write("main.cagara", src);
+    // `--only` picks one definition and prints just its SQL: the two queries
+    // differ by the null filter, so comparing them means reading them apart.
+    let only = |name: &str| {
+        let out = cagara([path.as_os_str(), "--only".as_ref(), name.as_ref()]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        stdout(&out)
+    };
+    let matched = only("matched");
+    assert!(matched.contains("LEFT JOIN"), "{matched}");
+    // `lookupJoin` keeps unmatched rows, so the right side is nullable — and
+    // `requirePresent` is what drops those rows where the pipeline wants a match.
+    assert!(matched.contains("IS NOT NULL"), "{matched}");
+    let all = only("all");
+    assert!(all.contains("LEFT JOIN"), "{all}");
+    assert!(!all.contains("IS NOT NULL"), "{all}");
+}
+
+/// An **annotated** alias of a join has to behave like the join it names.
+///
+/// This is the shape `lookupJoin` is written in — a `joinOverlay ?r (mapValue …)`
+/// result type over `leftJoin` — and the annotation used to leave the output row
+/// a neutral term, so the stage after it read `query { id = ?a, n = ?b }` and the
+/// generated SQL lost its columns.
+#[test]
+fn an_annotated_join_alias_keeps_its_output_row_usable() {
+    let dir = TempDir::new("join-alias");
+    let src = "a : query { id = int } = table \"main\" \"a\"\n\
+               b : query { k = int, n = int } = table \"main\" \"b\"\n\
+               lj : query ?s -> expr col (join ?r ?s) bool -> query ?r \
+                    -> query (joinOverlay ?r (mapValue (AsNullable) ?s)) = leftJoin\n\
+               q = a & lj b (.<id == .>k) & select { .id, .n }\n";
+    let path = dir.write("main.cagara", src);
+    let out = cagara([path.as_os_str(), "--only".as_ref(), "q".as_ref()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let sql = stdout(&out);
+    assert!(sql.contains("LEFT JOIN"), "{sql}");
+    // `select` must have produced real columns from the join's row: an
+    // unreduced row would have printed `?a`/`?b` here instead.
+    assert!(sql.contains("t1.id"), "{sql}");
+    assert!(sql.contains("t2.n"), "{sql}");
+}

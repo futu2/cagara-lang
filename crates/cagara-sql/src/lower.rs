@@ -1172,7 +1172,6 @@ impl Lowerer {
             // `GROUP BY 2` as a position (and rejects `GROUP BY 'x'`).
             // Dropping every key would turn "no rows in, no rows out"
             // into one row, which HAVING keeps.
-            let all = keys.len();
             let mut group_by: Vec<Expr> = plain.into_iter().filter(|k| !is_literal(k)).collect();
             for (shape, keys) in marked {
                 group_by.push(match shape {
@@ -1181,10 +1180,22 @@ impl Lowerer {
                 });
             }
             st.group_by = group_by;
-            if st.group_by.is_empty() && all > 0 {
-                st.having = Some(crate::stage::template("COUNT(*) > 0", vec![])?);
+            if st.group_by.is_empty() && !has_aggfn {
+                // Only constant keys: any one input row represents the constant
+                // group, and an empty input has no group, so `LIMIT 1` says both
+                // without a `HAVING`. `HAVING COUNT(*) > 0` would say the same
+                // rows but is rejected outright — "HAVING clause on a
+                // non-aggregate query" — when the projection has no aggregate
+                // function, which is exactly this case.
+                st.limit = Some(1);
+            } else {
+                if st.group_by.is_empty() && !keys.is_empty() {
+                    // Dropping the last key makes this a global aggregate.
+                    // Suppress its result on empty input.
+                    st.having = Some(crate::stage::template("COUNT(*) > 0", vec![])?);
+                }
+                st.has_agg = true;
             }
-            st.has_agg = true;
         }
         let items = fs
             .iter()

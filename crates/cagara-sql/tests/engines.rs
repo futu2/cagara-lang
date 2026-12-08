@@ -461,6 +461,11 @@ const CASES: &[(&str, &[&str])] = &[
         "cg0 = empty & select { c = 2, x = .id } & agg { c = group .c, n = count }",
         &[],
     ),
+    // A projection with *only* a constant group key and no aggregate is not an
+    // aggregate query at all: SQL engines reject `HAVING` on one, so the stage
+    // must be `LIMIT 1` over the input instead.
+    ("cg_key = nums & agg { x = group 1 }", &["1"]),
+    ("cg_key_empty = empty & agg { x = group 1 }", &[]),
     // A filter over an aggregate wraps the grouped `SELECT`, still over the
     // same group; both engines must return the filtered groups.
     (

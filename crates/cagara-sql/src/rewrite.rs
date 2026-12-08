@@ -80,7 +80,10 @@ fn step(r: &Rel) -> Option<Rel> {
         },
         Rel::Offset(outer, b) => match outer.bare() {
             // Two offsets add: skipping `a` and then `b` skips `a + b`.
-            Rel::Offset(src, a) => Some(Rel::Offset(src.clone(), *a + *b)),
+            // `a + b` can overflow `i64`; an overflowed offset would wrap to a
+            // small one and silently return the wrong rows, so leave the pair
+            // unfolded rather than folding it wrongly.
+            Rel::Offset(src, a) => a.checked_add(*b).map(|sum| Rel::Offset(src.clone(), sum)),
             // A limit and then an offset keeps rows `m+1 ..= n`, which is one
             // stage: skip `m`, then keep `n - m`. Folding the pair into a single
             // `LIMIT n OFFSET m` — which is what the lowerer does with a `limit`
@@ -158,6 +161,10 @@ mod tests {
     fn two_offsets_add() {
         let r = Rel::Offset(Box::new(Rel::Offset(Box::new(table()), 1)), 2);
         assert_eq!(shape(&rewrite(&r)), "offset 3 (t)");
+        // An offset sum that would overflow is left as two stages rather than
+        // wrapping to a small offset and returning the wrong rows.
+        let r = Rel::Offset(Box::new(Rel::Offset(Box::new(table()), i64::MAX)), 1);
+        assert_eq!(rewrite(&r), r);
     }
 
     #[test]

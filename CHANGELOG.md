@@ -18,6 +18,19 @@
   with `requirePresent .n` where the pipeline needs a match. The engine suite,
   the CLI round trip and the checker's row tests cover both.
 
+- **A projection with only constant group keys emitted SQL that engines
+  reject.** `agg { x = group 1 }` dropped the literal key and kept
+  `HAVING COUNT(*) > 0` to say "nothing from nothing", but a projection with no
+  aggregate is not an aggregate query, and SQLite answers "HAVING clause on a
+  non-aggregate query". The stage now emits `LIMIT 1` over the input instead —
+  the same rows for a non-empty input, none for an empty one — and keeps
+  `HAVING` only when a real aggregate is present and the last key was dropped.
+
+- **Two `offset`s whose sum overflows `i64` are no longer folded.** The rewrite
+  added them unchecked, so an overflowing pair wrapped to a small offset and
+  returned the wrong rows; it now leaves the pair as two stages, which is
+  slower and correct.
+
 - **An unknown column in a wide row names the nearest columns, not all of
   them.** A warehouse table can have two hundred columns, and the diagnostic
   used to answer one wrong name with the entire row: 234 names in a single

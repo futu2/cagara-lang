@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **An unknown column in a wide row names the nearest columns, not all of
+  them.** A warehouse table can have two hundred columns, and the diagnostic
+  used to answer one wrong name with the entire row: 234 names in a single
+  line, which a reader skims and a code-generating model spends on every
+  repair turn. Rows of 24 columns or fewer still list every column — a
+  hand-written record is short enough to read and the full set is often what
+  the author needs. Above that the message reports the row's width and the
+  eight nearest names, e.g. ``no column `loan_balance`; this row has 234
+  columns; closest: owe_balance, lm_balance, …, balance; did you mean
+  `owe_balance`?``, which is what the correction is actually made from. The
+  suggestion itself is unchanged, so the language server's rename quick fix
+  still finds it.
+
 - **Every stable dependency is at its latest release, and `url` 2.5.9 clears
   RUSTSEC-2026-0592.** The direct upgrades are `salsa` 0.28.7, `serde_json`
   1.0.157, `logos` 0.16.2 and `similar` 3.2.1. `similar` is the one major

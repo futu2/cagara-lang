@@ -1304,12 +1304,26 @@ pub(crate) struct Checker<'w> {
 }
 
 pub(crate) fn missing(l: &str, have: &[(String, Ty)]) -> Fail {
+    /// Above this many columns, the row is a warehouse table rather than a
+    /// hand-written record, and listing all of it buries the useful part.
+    const LIST_ALL_UP_TO: usize = 24;
     let avail: Vec<&str> = have.iter().map(|(k, _)| k.as_str()).collect();
     let hint = crate::suggest::did_you_mean(l, avail.iter().copied());
     let message = if avail.is_empty() {
         format!("no column `{l}`{hint}")
-    } else {
+    } else if avail.len() <= LIST_ALL_UP_TO {
         format!("no column `{l}`; available: {}{hint}", avail.join(", "))
+    } else {
+        // A misnamed column in a two-hundred-column table used to answer with
+        // the whole schema: two hundred names in one diagnostic, which a human
+        // skims and a code-generating model pays for on every repair. The width
+        // and the nearest names are what the correction is actually made from.
+        let close = crate::suggest::nearest_many(l, avail.iter().copied(), 8);
+        format!(
+            "no column `{l}`; this row has {} columns; closest: {}{hint}",
+            avail.len(),
+            close.join(", ")
+        )
     };
     Fail::kinded(crate::workspace::DiagKind::UnknownColumn, message)
 }

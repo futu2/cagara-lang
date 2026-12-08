@@ -26,6 +26,26 @@ pub(crate) fn nearest<'a>(
         .map(|(c, _)| c)
 }
 
+/// The closest `max` candidates, best first, without the typo bound.
+///
+/// A warehouse table can have two hundred columns, and a reader (or a
+/// code-generating model) that guessed a name needs a shortlist, not the whole
+/// row. The bound `nearest` applies would answer nothing for `loan_balance`;
+/// the nearest names still say the row has `balance` and `owe_balance`.
+pub(crate) fn nearest_many<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+    max: usize,
+) -> Vec<&'a str> {
+    let mut scored: Vec<(&'a str, usize)> = candidates
+        .into_iter()
+        .filter(|c| *c != name)
+        .map(|c| (c, edit_distance(name, c)))
+        .collect();
+    scored.sort_by_key(|(c, d)| (*d, std::cmp::Reverse(c.len()), *c));
+    scored.into_iter().take(max).map(|(c, _)| c).collect()
+}
+
 /// The "; did you mean `X`?" suffix, or nothing when no candidate is close.
 pub(crate) fn did_you_mean<'a>(
     name: &str,

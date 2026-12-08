@@ -5330,3 +5330,37 @@ nullable = values [{ n = nothing }, { n = just 1 }]
     )
     .contains("no column `label`"));
 }
+
+/// A misnamed column in a wide warehouse row names the nearest columns, not all
+/// of them.
+///
+/// The directory this language is used against has tables of two hundred
+/// columns, and the old diagnostic answered a typo with every column in the row.
+/// That is two hundred names in the compiler's answer and in every repair turn
+/// of a code-generating loop, while the correction is almost always one of the
+/// nearest few. The row is still reported as wide, so the reader knows the list
+/// was truncated rather than that the row is small.
+#[test]
+fn a_wide_row_lists_the_nearest_columns_not_all_of_them() {
+    let fields: Vec<String> = (0..40).map(|i| format!("col_{i:02} = int")).collect();
+    let src = format!(
+        "wide : query {{ {} }} = table \"s\" \"wide\"\nq = wide & select {{ z = .col_00x }}\n",
+        fields.join(", ")
+    );
+    let msg = err(&src, "q");
+    assert!(msg.contains("this row has 40 columns"), "{msg}");
+    assert!(msg.contains("closest: "), "{msg}");
+    assert!(msg.contains("col_00"), "{msg}");
+    assert!(
+        !msg.contains("available: "),
+        "a wide row must not list every column: {msg}"
+    );
+
+    // A hand-written record stays fully listed: it is short enough to read and
+    // the whole set is often what the author needs to see.
+    let msg = err(
+        "q : query { id = int, name = string, age = int, active = bool, oops = int } = users\n",
+        "q",
+    );
+    assert!(msg.contains("available: id, name, age, active"), "{msg}");
+}

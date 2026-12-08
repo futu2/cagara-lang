@@ -12,8 +12,8 @@ use cagara_syntax::ast::{Expr, ExprKind, Lit};
 use super::arena::{Kept, Projection, QueryNodeKind, Rewrite};
 use super::scalar;
 use super::{
-    moved, BodyRef, Closure, CombineFn, Control, Env, Label, Normalizer, Site, StageFn, StageSpec,
-    Value,
+    moved, BodyRef, Closure, CombineFn, Control, Env, Label, Normalizer, OrderedAggFn, Site,
+    StageFn, StageSpec, TableFn, Value,
 };
 use crate::check::NodeRef;
 use crate::check::{Resolved, TypedExpr};
@@ -81,11 +81,14 @@ impl<'a> Normalizer<'a, 'a> {
             ExprKind::Lit(Lit::Int(value)) if Self::is_symbol_position(self, module, expr) => {
                 Ok(Value::Label(Label::int(*value)))
             }
-            ExprKind::Lit(Lit::Int(value)) => Ok(Value::Scalar(CheckedExpr::lit(
+            ExprKind::Lit(Lit::Int(value)) => Ok(Value::Scalar(Box::new(CheckedExpr::lit(
                 crate::ir::Lit::Int(*value),
                 origin,
-            ))),
-            ExprKind::Lit(lit) => Ok(Value::Scalar(CheckedExpr::lit(lit_of(lit), origin))),
+            )))),
+            ExprKind::Lit(lit) => Ok(Value::Scalar(Box::new(CheckedExpr::lit(
+                lit_of(lit),
+                origin,
+            )))),
             ExprKind::Name(_) | ExprKind::Proj(_, _) => self.name(module, expr, env),
             // A lambda is a function value, never applied: the application it
             // is part of supplies its arguments, and that application is the
@@ -186,12 +189,12 @@ impl<'a> Normalizer<'a, 'a> {
                 "a column reference without a checked type",
             ));
         };
-        Ok(Value::Scalar(CheckedExpr::column(
+        Ok(Value::Scalar(Box::new(CheckedExpr::column(
             side,
             column.to_string(),
             ty,
             origin,
-        )))
+        ))))
     }
 
     /// A lambda: a closure over the current environment.
@@ -209,7 +212,7 @@ impl<'a> Normalizer<'a, 'a> {
             params.push(parameter.name.clone());
             body = next;
         }
-        Ok(Value::Closure(Closure {
+        Ok(Value::Closure(Box::new(Closure {
             params: std::sync::Arc::new(params),
             bound: 0,
             body: BodyRef {
@@ -223,7 +226,7 @@ impl<'a> Normalizer<'a, 'a> {
             // away, and that node still belongs to this use site in the
             // checker's stage index.
             site: self.definition_site.or_else(|| self.call_site().copied()),
-        }))
+        })))
     }
 
     /// A name: a local binding, or the definition the checker resolved it to.
@@ -377,7 +380,7 @@ impl<'a> Normalizer<'a, 'a> {
         let origin = self.origin();
         self.budget.spend(origin)?;
         match value {
-            Value::Closure(closure) => self.apply_closure(closure, arg),
+            Value::Closure(closure) => self.apply_closure(*closure, arg),
             Value::Lift { mut args, origin } => {
                 args.push(arg);
                 if args.len() < 2 {
@@ -396,12 +399,12 @@ impl<'a> Normalizer<'a, 'a> {
                 }
                 self.saturated_list_op(kind, args, origin)
             }
-            Value::Stage(stage) => self.apply_stage(stage, arg),
-            Value::Combine(combine) => self.apply_combine(combine, arg),
-            Value::Template(template) => scalar::apply_template(self, template, arg),
-            Value::AggModifier(m) => scalar::apply_agg_modifier(self, m, arg),
+            Value::Stage(stage) => self.apply_stage(*stage, arg),
+            Value::Combine(combine) => self.apply_combine(*combine, arg),
+            Value::Template(template) => scalar::apply_template(self, *template, arg),
+            Value::AggModifier(m) => scalar::apply_agg_modifier(self, *m, arg),
             Value::Param { origin } => self.apply_param(arg, origin),
-            Value::Table { args, origin, .. } => self.apply_table(&args, arg, origin),
+            Value::Table(table) => self.apply_table(&table.args, arg, table.origin),
             Value::Values { row, origin } => self.apply_values(arg, row, origin),
             // `sortKey "asc"`: the direction word is the first argument, and
             // the key is the second. A word that is not `asc`/`desc` is a
@@ -421,17 +424,15 @@ impl<'a> Normalizer<'a, 'a> {
             } => {
                 let key = self.as_expr(arg, self.call_module(), self.call_expr()?)?;
                 let _ = args;
-                Ok(Value::SortKey(key, ascending, nulls_first))
+                Ok(Value::SortKey(Box::new(key), ascending, nulls_first))
             }
             // `nullsFirst key`: a sort key with its NULL placement moved. The
             // inner value must already be a `sortkey` — the checker enforces
             // that, which is what makes the direction mandatory.
             // `arrayAggBy [asc .ts] .id`: the key list first, then the value.
-            Value::OrderedAgg {
-                keys: None,
-                args,
-                origin,
-            } => {
+            Value::OrderedAgg(agg) if agg.keys.is_none() => {
+                let args = agg.args;
+                let origin = agg.origin;
                 let Some(Value::Tuple { items, .. }) = Some(arg.clone()) else {
                     return Err(Control::unsupported(
                         origin,
@@ -441,7 +442,7 @@ impl<'a> Normalizer<'a, 'a> {
                 let mut keys = Vec::with_capacity(items.len());
                 for item in &items {
                     match item {
-                        Value::SortKey(k, asc, _) => keys.push((k.clone(), *asc)),
+                        Value::SortKey(k, asc, _) => keys.push(((**k).clone(), *asc)),
                         other => {
                             return Err(Control::unsupported(
                                 origin,
@@ -450,17 +451,16 @@ impl<'a> Normalizer<'a, 'a> {
                         }
                     }
                 }
-                Ok(Value::OrderedAgg {
+                Ok(Value::OrderedAgg(Box::new(OrderedAggFn {
                     keys: Some(keys),
                     args,
                     origin,
-                })
+                })))
             }
-            Value::OrderedAgg {
-                keys: Some(keys),
-                args,
-                origin,
-            } => {
+            Value::OrderedAgg(agg) if agg.keys.is_some() => {
+                let keys = agg.keys.expect("guarded by is_some");
+                let args = agg.args;
+                let origin = agg.origin;
                 let value = self.as_expr(arg, self.call_module(), self.call_expr()?)?;
                 let _ = args;
                 crate::checked::CheckedExpr::agg_template_ordered(
@@ -471,7 +471,7 @@ impl<'a> Normalizer<'a, 'a> {
                         .unwrap_or(crate::core::ScalarType::Unknown),
                     origin,
                 )
-                .map(Value::Scalar)
+                .map(|e| Value::Scalar(Box::new(e)))
                 .map_err(Control::Program)
             }
             Value::NullsFirst { args: _, origin } => match arg {
@@ -487,7 +487,7 @@ impl<'a> Normalizer<'a, 'a> {
             Value::Group { arg: None, origin } => {
                 let key = self.as_expr(arg, self.call_module(), self.call_expr()?)?;
                 CheckedExpr::group(key, origin)
-                    .map(Value::Scalar)
+                    .map(|e| Value::Scalar(Box::new(e)))
                     .map_err(Control::Program)
             }
             // `grouping "rollup"`: the shape word is the first argument and the
@@ -504,7 +504,7 @@ impl<'a> Normalizer<'a, 'a> {
             } => {
                 let key = self.as_expr(arg, self.call_module(), self.call_expr()?)?;
                 CheckedExpr::grouping(shape, key, origin)
-                    .map(Value::Scalar)
+                    .map(|e| Value::Scalar(Box::new(e)))
                     .map_err(Control::Program)
             }
             Value::Membership {
@@ -534,7 +534,7 @@ impl<'a> Normalizer<'a, 'a> {
             } => {
                 let value = self.as_expr(arg, self.call_module(), self.call_expr()?)?;
                 CheckedExpr::in_(value, list, false, origin)
-                    .map(Value::Scalar)
+                    .map(|e| Value::Scalar(Box::new(e)))
                     .map_err(Control::Program)
             }
             // A name that reached application unbound: the lambda that applied
@@ -588,7 +588,7 @@ impl<'a> Normalizer<'a, 'a> {
                 ),
             ));
         };
-        let applied = self.apply(func, Value::Scalar(x.view_as((**inner).clone())))?;
+        let applied = self.apply(func, Value::Scalar(Box::new(x.view_as((**inner).clone()))))?;
         let Value::Scalar(y) = applied else {
             return Err(Control::unsupported(
                 origin,
@@ -602,12 +602,12 @@ impl<'a> Normalizer<'a, 'a> {
         let ty = crate::core::ScalarType::Maybe(Box::new(y.ty().clone()));
         let out = crate::checked::CheckedExpr::template(
             "CASE WHEN $1 IS NULL THEN NULL ELSE $2 END",
-            vec![x, y],
+            vec![*x, *y],
             ty,
             origin,
         )
         .map_err(Control::Program)?;
-        Ok(Value::Scalar(out))
+        Ok(Value::Scalar(Box::new(out)))
     }
 
     /// `listMap f xs` / `listFilter p xs`: apply the compile-time function to a
@@ -687,7 +687,7 @@ impl<'a> Normalizer<'a, 'a> {
             // inside the FROM that binds it.
             let index = format!("cagara_idx_{}", self.lambda_seq);
             let element = CheckedExpr::lambda_var(&name, elem.clone(), phase, origin);
-            let applied = self.apply(func.clone(), Value::Scalar(element))?;
+            let applied = self.apply(func.clone(), Value::Scalar(Box::new(element)))?;
             // A mapped element is one expression; a flattened one is a list,
             // which the normalizer spells as a tuple until it is read as an
             // expression here.
@@ -696,7 +696,7 @@ impl<'a> Normalizer<'a, 'a> {
                     self.as_expr(applied, self.call_module(), self.call_expr()?)?
                 }
                 _ => match applied {
-                    Value::Scalar(body) => body,
+                    Value::Scalar(body) => *body,
                     other => {
                         return Err(Control::unsupported(
                             origin,
@@ -770,7 +770,7 @@ impl<'a> Normalizer<'a, 'a> {
         let param = CheckedExpr::lit(crate::ir::Lit::Str(name), origin);
         let index = CheckedExpr::lit(crate::ir::Lit::Str(index), origin);
         let out = CheckedExpr::template(sql, vec![list, body, param, index], ty, origin)?;
-        Ok(Value::Scalar(out))
+        Ok(Value::Scalar(Box::new(out)))
     }
 
     fn apply_closure(
@@ -788,13 +788,13 @@ impl<'a> Normalizer<'a, 'a> {
         let env = closure.env.bind(parameter, arg);
         let bound = closure.bound + 1;
         if bound < closure.params.len() {
-            return Ok(Value::Closure(Closure {
+            return Ok(Value::Closure(Box::new(Closure {
                 params: closure.params,
                 bound,
                 body: closure.body,
                 env: std::sync::Arc::new(env),
                 site: closure.site,
-            }));
+            })));
         }
         let module = closure.body.module;
         let previous = std::mem::replace(&mut self.defining, closure.body.def);
@@ -977,12 +977,12 @@ impl<'a> Normalizer<'a, 'a> {
         // the value is inlined, because the run supplies one value for it.
         let index = self.param_slot(&name, &ty, call_origin)?;
         if self.input.bind() {
-            return Ok(Value::Scalar(CheckedExpr::param(
+            return Ok(Value::Scalar(Box::new(CheckedExpr::param(
                 name,
                 index,
                 ty,
                 call_origin,
-            )));
+            ))));
         }
         let Some(raw) = self.input.value(&name) else {
             return Err(Control::Program(
@@ -993,7 +993,11 @@ impl<'a> Normalizer<'a, 'a> {
             ));
         };
         let lit = param_literal(&name, raw, &ty, call_origin)?;
-        Ok(Value::Scalar(CheckedExpr::lit_as(lit, ty, call_origin)))
+        Ok(Value::Scalar(Box::new(CheckedExpr::lit_as(
+            lit,
+            ty,
+            call_origin,
+        ))))
     }
 
     /// The index of a bind parameter, assigning the next one when the name is
@@ -1047,11 +1051,11 @@ impl<'a> Normalizer<'a, 'a> {
         let mut args = partial.to_vec();
         args.push(Value::Label(label));
         if args.len() < 2 {
-            return Ok(Value::Table {
+            return Ok(Value::Table(Box::new(TableFn {
                 args,
                 row: call_row.clone(),
                 origin,
-            });
+            })));
         }
         let (Some(Value::Label(schema)), Some(Value::Label(name))) = (args.first(), args.get(1))
         else {
@@ -1078,7 +1082,7 @@ impl<'a> Normalizer<'a, 'a> {
     fn apply_stage(&mut self, mut stage: StageFn, arg: Value<'a>) -> Result<Value<'a>, Control> {
         stage.args.push(own(&arg));
         if stage.args.len() < stage.spec.arity {
-            return Ok(Value::Stage(stage));
+            return Ok(Value::Stage(Box::new(stage)));
         }
         let args = std::mem::take(&mut stage.args);
         self.build_stage(stage.spec, stage.site, args)
@@ -1100,7 +1104,7 @@ impl<'a> Normalizer<'a, 'a> {
             }
         };
         if args.len() < combine.arity() {
-            return Ok(Value::Combine(combine));
+            return Ok(Value::Combine(Box::new(combine)));
         }
         self.build_combine(combine, args)
     }
@@ -1249,16 +1253,16 @@ impl<'a> Normalizer<'a, 'a> {
                             if *nulls_first {
                                 let is_null = crate::checked::CheckedExpr::template(
                                     "$1 IS NULL",
-                                    vec![expr.clone()],
+                                    vec![(**expr).clone()],
                                     crate::core::ScalarType::Bool,
                                     expr.origin(),
                                 )
                                 .map_err(Control::Program)?;
                                 keys.push((is_null, false));
                             }
-                            keys.push((expr.clone(), *ascending));
+                            keys.push(((**expr).clone(), *ascending));
                         }
-                        Value::Scalar(expr) => keys.push((expr.clone(), true)),
+                        Value::Scalar(expr) => keys.push(((**expr).clone(), true)),
                         other => {
                             return Err(Control::unsupported(
                                 origin,
@@ -1372,7 +1376,7 @@ impl<'a> Normalizer<'a, 'a> {
             return self.list_expr(items, origin);
         }
         match value {
-            Value::Scalar(expr) => Ok(expr.clone()),
+            Value::Scalar(expr) => Ok((**expr).clone()),
             Value::Label(label) => {
                 let expr = scalar_of(&Value::Label(label.clone()), ScalarType::Unknown, origin)
                     .ok_or_else(|| {
@@ -1482,7 +1486,7 @@ impl<'a> Normalizer<'a, 'a> {
                 };
                 let (joined, on, input) = (*joined, on.clone(), *input);
                 self.builder
-                    .mark_exists(site, origin, input, joined, on)
+                    .mark_exists(site, origin, input, joined, (*on).clone())
                     .map(Value::Query)
                     .map_err(Control::Program)
             }
@@ -1504,7 +1508,7 @@ impl<'a> Normalizer<'a, 'a> {
                 };
                 let (joined, on, input) = (*joined, on.clone(), *input);
                 self.builder
-                    .join(site, origin, kind, input, joined, on)
+                    .join(site, origin, kind, input, joined, (*on).clone())
                     .map(Value::Query)
                     .map_err(Control::Program)
             }
@@ -1681,7 +1685,7 @@ impl<'a> Normalizer<'a, 'a> {
             return self.list_expr(items, origin);
         }
         match value {
-            Value::Scalar(checked) => Ok(checked),
+            Value::Scalar(checked) => Ok(*checked),
             Value::Label(label) => {
                 let ty = self.ty(module, expr).unwrap_or(ScalarType::Unknown);
                 let built = scalar_of(&Value::Label(label), ty, origin).ok_or_else(|| {
@@ -1963,11 +1967,11 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
         Value::Combine(combine) => Value::Combine(combine.clone()),
         Value::Template(template) => Value::Template(template.clone()),
         Value::AggModifier(m) => Value::AggModifier(m.clone()),
-        Value::Table { args, row, origin } => Value::Table {
-            args: args.iter().map(own).collect(),
-            row: row.clone(),
-            origin: *origin,
-        },
+        Value::Table(t) => Value::Table(Box::new(TableFn {
+            args: t.args.iter().map(own).collect(),
+            row: t.row.clone(),
+            origin: t.origin,
+        })),
         Value::Values { row, origin } => Value::Values {
             row: row.clone(),
             origin: *origin,
@@ -1988,11 +1992,11 @@ pub(crate) fn own(value: &Value<'_>) -> Value<'static> {
             args: args.iter().map(own).collect(),
             origin: *origin,
         },
-        Value::OrderedAgg { keys, args, origin } => Value::OrderedAgg {
-            keys: keys.clone(),
-            args: args.iter().map(own).collect(),
-            origin: *origin,
-        },
+        Value::OrderedAgg(agg) => Value::OrderedAgg(Box::new(OrderedAggFn {
+            keys: agg.keys.clone(),
+            args: agg.args.iter().map(own).collect(),
+            origin: agg.origin,
+        })),
         Value::Group { arg, origin } => Value::Group {
             arg: arg.clone(),
             origin: *origin,

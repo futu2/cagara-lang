@@ -164,28 +164,23 @@ pub(crate) enum Value<'a> {
     Name(String),
 
     /// A lambda and the environment it closed over.
-    Closure(Closure<'a>),
+    Closure(Box<Closure<'a>>),
     /// A built relational node in the query being constructed.
     Query(arena::NodeId),
     /// A checked scalar expression.
-    Scalar(crate::checked::CheckedExpr),
+    Scalar(Box<crate::checked::CheckedExpr>),
     /// A query operation awaiting its input. What a partially applied stage
     /// denotes.
-    Stage(StageFn),
+    Stage(Box<StageFn>),
     /// A join or set operation awaiting its remaining operand.
-    Combine(CombineFn),
+    Combine(Box<CombineFn>),
     /// A `sql` template awaiting its arguments.
-    Template(TemplateFn),
+    Template(Box<TemplateFn>),
     /// `filtered`, `distinctAgg` or `over`, awaiting the aggregate (and, for
     /// `over`, the window spec) it modifies.
-    AggModifier(AggModifierFn),
+    AggModifier(Box<AggModifierFn>),
     /// `table "s" "t"`, awaiting its two name arguments.
-    Table {
-        args: Vec<Value<'static>>,
-        /// The row the checker closed for the call.
-        row: Option<Vec<(String, crate::core::ScalarType)>>,
-        origin: Origin,
-    },
+    Table(Box<TableFn>),
     /// `values [{…}]`, awaiting the list of rows. The output row is the
     /// checker's, so an empty list or a NULL-only column still has a type.
     Values {
@@ -213,11 +208,7 @@ pub(crate) enum Value<'a> {
     },
     /// `arrayAggBy keys value`: the ordered list aggregate, awaiting its keys and
     /// then its value.
-    OrderedAgg {
-        keys: Option<Vec<(crate::checked::CheckedExpr, bool)>>,
-        args: Vec<Value<'static>>,
-        origin: Origin,
-    },
+    OrderedAgg(Box<OrderedAggFn>),
     /// `nullsFirst`, awaiting a sort key.
     NullsFirst {
         args: Vec<Value<'static>>,
@@ -226,10 +217,10 @@ pub(crate) enum Value<'a> {
     /// A sort key: the expression, its direction, and whether `nullsFirst`
     /// wrapped it. Not-null-first is the language's default, which is last in
     /// both directions.
-    SortKey(crate::checked::CheckedExpr, bool, bool),
+    SortKey(Box<crate::checked::CheckedExpr>, bool, bool),
     /// `group expr`, awaiting the key.
     Group {
-        arg: Option<crate::checked::CheckedExpr>,
+        arg: Option<Box<crate::checked::CheckedExpr>>,
         origin: Origin,
     },
     /// `grouping "rollup" expr` / `grouping "cube" expr`, awaiting the shape
@@ -237,13 +228,13 @@ pub(crate) enum Value<'a> {
     /// so one primitive covers both grouping sets.
     Grouping {
         shape: Option<crate::ir::GroupingShape>,
-        arg: Option<crate::checked::CheckedExpr>,
+        arg: Option<Box<crate::checked::CheckedExpr>>,
         origin: Origin,
     },
     /// `in [..] v`, collecting the list, then the value.
     Membership {
         list: Option<Vec<crate::checked::CheckedExpr>>,
-        value: Option<crate::checked::CheckedExpr>,
+        value: Option<Box<crate::checked::CheckedExpr>>,
         origin: Origin,
     },
     /// A complete window specification, consumed by a window template.
@@ -267,6 +258,24 @@ pub(crate) enum Value<'a> {
         items: Vec<Value<'a>>,
         names: Option<Vec<String>>,
     },
+}
+
+/// `table "s" "t"`, awaiting its two name arguments.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TableFn {
+    pub(crate) args: Vec<Value<'static>>,
+    /// The row the checker closed for the call.
+    pub(crate) row: Option<Vec<(String, crate::core::ScalarType)>>,
+    pub(crate) origin: Origin,
+}
+
+/// `arrayAggBy keys value`: the ordered list aggregate, awaiting its keys and
+/// then its value.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OrderedAggFn {
+    pub(crate) keys: Option<Vec<(crate::checked::CheckedExpr, bool)>>,
+    pub(crate) args: Vec<Value<'static>>,
+    pub(crate) origin: Origin,
 }
 
 impl Value<'_> {

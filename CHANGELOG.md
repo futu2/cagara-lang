@@ -17,6 +17,15 @@
   `=1.0.154` beside the workspace's pin, so the two could not be updated
   independently and `cargo update` failed once the workspace moved to 1.0.157;
   it now takes the workspace dependency like every other crate.
+- **The normalizer's value is boxed, and a deep pipeline no longer spends
+  megabytes of stack.** `Value` was 216 bytes and a `sql` template's payload
+  alone was 200; every nested definition's frame copied several of them, so the
+  400-link recursion test needed more than the test thread's 8 MiB once the
+  `param` variant was added. The large payloads — a template, a checked
+  expression, a closure, a stage, a join, an ordered aggregate and a `table`
+  call — now live behind a `Box`, which makes `Value` 56 bytes. The same chain
+  normalizes within about the stack it needed before parameters existed, and
+  the test is back on the ambient stack.
 - **Parameters are typed at the use: `(param "name" : t)`, with `--bind` for the
   host.** The old `--param` — a definition appended to the file and rewritten
   textually — and `cagara.toml [params]` are gone. A parameter is now declared

@@ -2111,23 +2111,10 @@ fn a_long_chain_of_definitions_does_not_overflow_the_stack() {
     }
     src.push_str(&format!("main = d{LINKS} base\n"));
 
-    // The walk is recursive, and a debug build's frames are large: the normalizer
-    // copies a 216-byte `Value` through several calls per link. The ambient test
-    // thread's 8 MiB is not a budget the compiler promises, and it is close to
-    // this chain's cost, so the depth is exercised on a stack this test names.
-    // A regression that makes the walk unbounded still overflows it; a change to
-    // an enum's layout no longer decides whether the test passes.
-    std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .spawn(move || {
-            let ws = Workspace::from_source(&src);
-            let tc = crate::check::check(&ws);
-            // Checking must survive on its own, whatever lowering then decides.
-            let _ = crate::compile_checked(&ws, &tc);
-        })
-        .expect("spawn the chain's thread")
-        .join()
-        .expect("a 400-link chain normalizes within a 16 MiB stack");
+    let ws = Workspace::from_source(&src);
+    let tc = crate::check::check(&ws);
+    // Checking must survive on its own, whatever lowering then decides.
+    let _ = crate::compile_checked(&ws, &tc);
 }
 
 /// A modifier applied to something that is not an aggregate is a **program**

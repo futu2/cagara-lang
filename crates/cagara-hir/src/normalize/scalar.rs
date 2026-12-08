@@ -16,7 +16,8 @@ use cagara_syntax::ast::{Expr, ExprKind, Lit};
 
 use super::value::{own, stage_spec, value_class};
 use super::{
-    AggModifierFn, CombineFn, Control, Env, ModifierKind, Normalizer, StageFn, TemplateFn, Value,
+    AggModifierFn, CombineFn, Control, Env, ModifierKind, Normalizer, OrderedAggFn, StageFn,
+    TableFn, TemplateFn, Value,
 };
 use crate::check::TemplateKind;
 use crate::checked::CheckedExpr;
@@ -37,35 +38,35 @@ pub(crate) fn primitive<'a>(
         ));
     };
     if let Some(spec) = stage_spec(prim) {
-        return Ok(Value::Stage(StageFn {
+        return Ok(Value::Stage(Box::new(StageFn {
             spec,
             args: Vec::new(),
             site: ev.definition_site.or_else(|| ev.call_site().copied()),
-        }));
+        })));
     }
     match prim {
-        crate::primitive::Prim::Filtered => Ok(Value::AggModifier(AggModifierFn {
+        crate::primitive::Prim::Filtered => Ok(Value::AggModifier(Box::new(AggModifierFn {
             kind: ModifierKind::Filtered,
             args: Vec::new(),
             spec: None,
             origin,
-        })),
-        crate::primitive::Prim::DistinctAgg => Ok(Value::AggModifier(AggModifierFn {
+        }))),
+        crate::primitive::Prim::DistinctAgg => Ok(Value::AggModifier(Box::new(AggModifierFn {
             kind: ModifierKind::Distinct,
             args: Vec::new(),
             spec: None,
             origin,
-        })),
-        crate::primitive::Prim::Over => Ok(Value::AggModifier(AggModifierFn {
+        }))),
+        crate::primitive::Prim::Over => Ok(Value::AggModifier(Box::new(AggModifierFn {
             kind: ModifierKind::Over,
             args: Vec::new(),
             spec: None,
             origin,
-        })),
-        crate::primitive::Prim::MarkExists => Ok(Value::Combine(CombineFn::Exists {
+        }))),
+        crate::primitive::Prim::MarkExists => Ok(Value::Combine(Box::new(CombineFn::Exists {
             args: Vec::new(),
             site: None,
-        })),
+        }))),
         crate::primitive::Prim::Join => {
             let Some(kind) = tag.and_then(crate::primitive::join_kind) else {
                 // The checker rejects a `__join` body without a known tag, so
@@ -75,11 +76,11 @@ pub(crate) fn primitive<'a>(
                     "`__join` has no kind; write `primitive \"__join:inner\"` and its siblings",
                 ));
             };
-            Ok(Value::Combine(CombineFn::Join {
+            Ok(Value::Combine(Box::new(CombineFn::Join {
                 kind,
                 args: Vec::new(),
                 site: ev.definition_site.or_else(|| ev.call_site().copied()),
-            }))
+            })))
         }
         crate::primitive::Prim::Set => {
             let Some(kind) = tag.and_then(crate::primitive::set_kind) else {
@@ -90,22 +91,22 @@ pub(crate) fn primitive<'a>(
                     "`__set` has no kind; write `primitive \"__set:union\"` and its siblings",
                 ));
             };
-            Ok(Value::Combine(CombineFn::Set {
+            Ok(Value::Combine(Box::new(CombineFn::Set {
                 kind,
                 args: Vec::new(),
                 site: ev.definition_site.or_else(|| ev.call_site().copied()),
-            }))
+            })))
         }
         // `table "s" "t"`: the only leaf. Its two arguments are labels; the
         // columns are the row the checker closed for the call.
         // `(param "name" : t)`: a value the run supplies. The type is the
         // ascription at the use site, so the primitive itself carries none.
         crate::primitive::Prim::Param => Ok(Value::Param { origin }),
-        crate::primitive::Prim::Table => Ok(Value::Table {
+        crate::primitive::Prim::Table => Ok(Value::Table(Box::new(TableFn {
             args: Vec::new(),
             row: ev.row(module, expr),
             origin,
-        }),
+        }))),
         // `values rows`: the subject is literal data, but the row it exposes is
         // still the checker's — the call site's annotation or the records' own
         // fields, whichever said it first.
@@ -121,11 +122,11 @@ pub(crate) fn primitive<'a>(
             args: Vec::new(),
             origin,
         }),
-        crate::primitive::Prim::ArrayAggBy => Ok(Value::OrderedAgg {
+        crate::primitive::Prim::ArrayAggBy => Ok(Value::OrderedAgg(Box::new(OrderedAggFn {
             keys: None,
             args: Vec::new(),
             origin,
-        }),
+        }))),
         // `nullsFirst` is the only NULL-placement primitive: `nullsLast` is the
         // default, stated, so it is the prelude's `id` on a sort key.
         crate::primitive::Prim::NullsFirst => Ok(Value::NullsFirst {
@@ -197,7 +198,7 @@ pub(crate) fn template_value<'a>(
         // a step, so the value *is* the checked expression.
         return build(&resolved, kind, None, Vec::new(), origin, ty);
     }
-    Ok(Value::Template(TemplateFn {
+    Ok(Value::Template(Box::new(TemplateFn {
         sql: resolved,
         kind,
         arity,
@@ -207,7 +208,7 @@ pub(crate) fn template_value<'a>(
         ty,
         site: Some((module, def)),
         instance: instance.clone(),
-    }))
+    })))
 }
 
 /// The value of a `sql "…"` written as an expression rather than as a body.
@@ -221,7 +222,7 @@ pub(crate) fn template<'a>(
     expr: &'a Expr,
     sql: &str,
 ) -> Result<Value<'a>, Control> {
-    Ok(Value::Template(TemplateFn {
+    Ok(Value::Template(Box::new(TemplateFn {
         sql: sql.to_string(),
         kind: TemplateKind::Scalar,
         arity: usize::MAX,
@@ -231,7 +232,7 @@ pub(crate) fn template<'a>(
         ty: ScalarType::Unknown,
         site: None,
         instance: crate::check::Instance::default(),
-    }))
+    })))
 }
 
 /// A template that has received one more argument.
@@ -251,7 +252,7 @@ pub(crate) fn apply_template<'a>(
         return if template.args.len() >= template.arity {
             saturated(ev, template)
         } else {
-            Ok(Value::Template(template))
+            Ok(Value::Template(Box::new(template)))
         };
     }
     let expr = ev.as_expr(arg, ev.call_module(), ev.call_expr()?)?;
@@ -259,7 +260,7 @@ pub(crate) fn apply_template<'a>(
     if template.args.len() >= template.arity {
         return saturated(ev, template);
     }
-    Ok(Value::Template(template))
+    Ok(Value::Template(Box::new(template)))
 }
 
 /// Apply one argument to `filtered` / `distinctAgg` / `over`.
@@ -289,14 +290,14 @@ pub(crate) fn apply_agg_modifier<'a>(
         return if m.args.len() >= m.arity() {
             saturated_modifier(ev, m)
         } else {
-            Ok(Value::AggModifier(m))
+            Ok(Value::AggModifier(Box::new(m)))
         };
     }
     m.args.push(own(&arg));
     if m.args.len() >= m.arity() {
         return saturated_modifier(ev, m);
     }
-    Ok(Value::AggModifier(m))
+    Ok(Value::AggModifier(Box::new(m)))
 }
 
 /// The expression a saturated modifier denotes.
@@ -333,7 +334,7 @@ fn saturated_modifier<'a>(
             // The predicate stays beside the aggregate: whether it becomes
             // `FILTER (WHERE p)` or the portable `CASE` spelling is a property
             // of the target, and the target is not known here.
-            CheckedExpr::agg_template_filtered(sql, args, Some(p), ty, origin)
+            CheckedExpr::agg_template_filtered(sql, args, Some(*p), ty, origin)
         }
         ModifierKind::Distinct => {
             CheckedExpr::agg_template_filtered(distinct_template(&sql), args, filter, ty, origin)
@@ -353,7 +354,9 @@ fn saturated_modifier<'a>(
             CheckedExpr::win_template(sql, args, *spec, ty, origin)
         }
     };
-    rewrote.map(Value::Scalar).map_err(Control::Program)
+    rewrote
+        .map(|e| Value::Scalar(Box::new(e)))
+        .map_err(Control::Program)
 }
 
 fn modifier_name(kind: ModifierKind) -> &'static str {
@@ -611,7 +614,9 @@ fn build<'a>(
             }
         },
     };
-    built.map(Value::Scalar).map_err(Control::Program)
+    built
+        .map(|e| Value::Scalar(Box::new(e)))
+        .map_err(Control::Program)
 }
 
 /// A `case { … }`: a searched `CASE`, with its arms in source order and the
@@ -667,7 +672,7 @@ pub(crate) fn case<'a>(
         ));
     };
     CheckedExpr::template(sql, args, ty, origin)
-        .map(Value::Scalar)
+        .map(|e| Value::Scalar(Box::new(e)))
         .map_err(Control::Program)
 }
 
@@ -731,7 +736,9 @@ pub(crate) fn window_spec<'a>(
                 };
                 for item in items {
                     match item {
-                        Value::SortKey(key, ascending, _) => order.push((key.clone(), *ascending)),
+                        Value::SortKey(key, ascending, _) => {
+                            order.push(((**key).clone(), *ascending))
+                        }
                         other => order.push((ev.as_expr(other.clone(), module, expr)?, true)),
                     }
                 }

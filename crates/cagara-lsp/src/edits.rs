@@ -99,36 +99,18 @@ pub(crate) mod test_support {
     use super::*;
 
     pub(crate) fn apply(old: &str, edits: &[TextEdit]) -> String {
-        let starts = line_starts(old);
+        // UTF-16 columns, the same reading of a position the ranges were minted
+        // with: counting chars would shift every edit after a non-BMP character.
+        let positions = crate::analysis::Positions::new(old);
         let mut out = old.to_string();
         // Back to front: each range is in the old text, so applying a later
         // one first leaves the earlier offsets valid.
         for edit in edits.iter().rev() {
-            let start = offset(&starts, old, edit.range.start);
-            let end = offset(&starts, old, edit.range.end);
+            let start = positions.offset(edit.range.start).unwrap();
+            let end = positions.offset(edit.range.end).unwrap();
             out.replace_range(start..end, &edit.new_text);
         }
         out
-    }
-
-    fn line_starts(text: &str) -> Vec<usize> {
-        let mut starts = vec![0];
-        starts.extend(
-            text.bytes()
-                .enumerate()
-                .filter(|(_, b)| *b == b'\n')
-                .map(|(i, _)| i + 1),
-        );
-        starts
-    }
-
-    fn offset(starts: &[usize], text: &str, p: Position) -> usize {
-        let base = starts[p.line as usize];
-        base + text[base..]
-            .chars()
-            .take(p.character as usize)
-            .map(char::len_utf8)
-            .sum::<usize>()
     }
 }
 

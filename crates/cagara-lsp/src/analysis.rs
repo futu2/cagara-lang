@@ -1944,13 +1944,13 @@ pub fn format(ws: &Workspace) -> Result<Vec<TextEdit>, cagara_fmt::FmtError> {
 /// Byte↔position mapping for one text. Built once per request: line-index
 /// scans the text once and binary-searches after, where per-call rescans
 /// made hover and highlights O(lines × occurrences) on large files.
-struct Positions<'a> {
+pub(super) struct Positions<'a> {
     text: &'a str,
     idx: LineIndex,
 }
 
 impl<'a> Positions<'a> {
-    fn new(text: &'a str) -> Self {
+    pub(super) fn new(text: &'a str) -> Self {
         Positions {
             text,
             idx: LineIndex::new(text),
@@ -1959,7 +1959,7 @@ impl<'a> Positions<'a> {
 
     /// Byte offset of an LSP position (UTF-16 columns), clamped to the
     /// line's end; None for a line the text does not have.
-    fn offset(&self, pos: Position) -> Option<usize> {
+    pub(super) fn offset(&self, pos: Position) -> Option<usize> {
         let line = self.idx.line(pos.line)?;
         let end = self.line_end(line);
         let wide = line_index::WideLineCol {

@@ -170,7 +170,7 @@
     "bundle": "node scripts/bundle.mjs",
     "bundle:watch": "node scripts/bundle.mjs --watch",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:tests && node --test out-test/test/",
+    "test": "npm run compile:tests && node --test \"out-test/test/*.test.js\"",
     "stage:server": "npm run compile && node scripts/stage-server.mjs",
     "package": "node scripts/package.mjs",
     "vscode:prepublish": "npm run compile"

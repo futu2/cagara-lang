@@ -132,7 +132,14 @@ impl Found {
 /// language server) applies the edits itself, from `Diag::suggestions`.
 fn fixes(ws: &Workspace, d: &cagara_hir::workspace::Diag) -> Vec<(String, String)> {
     use cagara_hir::workspace::SuggestionEdit;
-    let text = &ws.modules[ws.root].text;
+    // The diagnostic names the file it is in, which need not be the root: a
+    // module that imports this one reports its errors against *its* text, and
+    // slicing the root text at those offsets shows an unrelated rewrite (or
+    // nothing). Read the source the spans were measured in.
+    let text = ws
+        .module_for_path(Path::new(&d.path))
+        .map(|m| &ws.modules[m].text)
+        .unwrap_or(&ws.modules[ws.root].text);
     d.suggestions
         .iter()
         .map(|s| {
@@ -154,7 +161,9 @@ fn fixes(ws: &Workspace, d: &cagara_hir::workspace::Diag) -> Vec<(String, String
                     }
                 })
                 .collect();
-            (s.title.clone(), rendered.join(", ").replace(", ", " "))
+            // One space between edits: joining on ", " and then replacing it
+            // would rewrite any comma-space inside a slice of source.
+            (s.title.clone(), rendered.join(" "))
         })
         .collect()
 }

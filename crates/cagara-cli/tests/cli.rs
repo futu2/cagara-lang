@@ -897,6 +897,7 @@ fn only_reaches_into_an_imported_module() {
 #[test]
 fn check_reports_the_fix_a_diagnostic_knows() {
     let dir = TempDir::new("check-fix");
+    dir.write("main.cagara", "import \"q.cagara\" as lib\nmain = lib.q\n");
     dir.write(
         "q.cagara",
         "t : query { s = maybe string } = table \"s\" \"t\"\n\
@@ -910,9 +911,18 @@ fn check_reports_the_fix_a_diagnostic_knows() {
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
     let json = stdout(&out);
     assert!(json.contains("\"fixes\":["), "{json}");
-    assert!(json.contains("Use `??"), "{json}");
-    // The stream is JSON, so the quotes in the rewrite arrive escaped.
-    assert!(json.contains(r#".s → (.s ?? \"\")"#), "{json}");
+    // The fix belongs to the imported file, and its text must come from that
+    // file: reading the root module's text would show the wrong span or none.
+    let imported: Vec<_> = json
+        .lines()
+        .filter(|line| line.contains("type mismatch"))
+        .collect();
+    assert!(!imported.is_empty(), "{json}");
+    for line in &imported {
+        assert!(line.contains("Use `??"), "{json}");
+        // The stream is JSON, so the quotes in the rewrite arrive escaped.
+        assert!(line.contains(r#".s → (.s ?? \"\")"#), "{json}");
+    }
 }
 
 /// `check` reports what the *compiler* rejects, not only what the checker does.

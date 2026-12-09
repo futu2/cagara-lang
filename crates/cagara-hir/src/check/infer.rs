@@ -2663,9 +2663,23 @@ impl<'w> Checker<'w> {
             Some(t) => t,
             None => self.fresh(),
         };
+        // Remember the parameter's variable under the name the reader wrote.
+        // This changes no inference — a bare parameter is still one variable
+        // that its first use settles — it is only what lets a later diagnostic
+        // say which parameter a projection's "no column" is really about.
+        let tracked = match &pt {
+            Ty::Var(id) => {
+                self.lambda_params.push((*id, p.name.clone()));
+                true
+            }
+            _ => false,
+        };
         env.push((p.name.clone(), pt.clone()));
         let bt = self.infer(env, body);
         env.pop();
+        if tracked {
+            self.lambda_params.pop();
+        }
         Ok(fun(pt, bt?))
     }
 
@@ -2999,6 +3013,19 @@ impl<'w> Checker<'w> {
         }
         if self.coerce_stage_entry(&a, &e)?.is_some() {
             return Ok(());
+        }
+        // Advice for a later diagnostic, never a change to inference: if this
+        // use pins a bare lambda parameter to an expression, remember the row it
+        // was pinned to. The fallback below still binds the parameter to the
+        // whole expression (that is what lets a caller pass a column), but a
+        // second use at another row will fail — and `step_field` can then say
+        // *which parameter* to annotate instead of only which column is missing.
+        if let (Ty::Var(id), Ty::Con("expr", ea)) = (&a, &e) {
+            if ea.len() == 3 {
+                if let Some((_, name)) = self.lambda_params.iter().rev().find(|(v, _)| v == id) {
+                    self.param_rows.push((name.clone(), ea[1].clone()));
+                }
+            }
         }
         // ── (D) the fallback ──────────────────────────────────────────────────
         //
@@ -4155,7 +4182,33 @@ impl<'w> Checker<'w> {
         if self.row_open(row) {
             return Ok(false);
         }
-        Err(missing(label, &fields))
+        let mut fail = missing(label, &fields);
+        if let Some(note) = self.parameter_row_note(row) {
+            fail.message.push_str(&note);
+        }
+        Err(fail)
+    }
+
+    /// The advice a missing-column error gets when the row is the one a bare
+    /// lambda parameter was pinned to.
+    ///
+    /// A parameter's first expression use fixes its row, so a second use at
+    /// another row (usually after a `select`) fails somewhere else entirely:
+    /// the parameter's row and the stage's row have already been made equal, so
+    /// the column the reader just wrote is reported missing from the *old* row.
+    /// The fix is the annotation the source does not show, and naming the
+    /// parameter turns an unreadable column error into one edit.
+    fn parameter_row_note(&self, row: &Ty) -> Option<String> {
+        let here = self.resolve(row);
+        let (name, _) = self
+            .param_rows
+            .iter()
+            .find(|(_, pinned)| self.resolve(pinned) == here)?;
+        Some(format!(
+            " If `{name}` is the lambda parameter reused here, its row was fixed by its first use; \
+             annotate it — `({name} : t)` makes it a value, so each use lifts it over its own row, \
+             or `({name} : expr ?g ??r t)` gives it a row per use"
+        ))
     }
 
     fn step_filter(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {

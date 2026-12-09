@@ -173,7 +173,7 @@ gives reflexivity and a bottom; `mix p q = q ∧ mix q p = p` holds only when
 **There is no unique maximum**: `agg` and `win` are both maximal. That is the same
 fact as the two undefined joins.
 
-**A common misreading**: `over : winspec ?r -> expr agg expr ?r a -> expr win expr ?r a`
+**A common misreading**: `over : winspec ?r -> expr agg ?r a -> expr win ?r ?a`
 is a **function** that turns an `agg` into a `win`. It is not an edge `agg ≤ win`.
 See §10.
 
@@ -405,8 +405,8 @@ second half).
 
 **The `r` condition is "not yet bound", not "is empty"**: an expression whose `r`
 has been bound to a concrete row **read** that row, even if the row happens to be
-empty. Measured: `(1 : expr {} int)` cannot be used as `int`, while
-`(x : expr ?r int)` can.
+empty. Measured: `(1 : expr ?g {} int)` cannot be used as `int`, while
+`(x : expr ?g ?r int)` can.
 
 **This once failed on one path** (`OVERTURNED.md` §11.2).
 
@@ -623,7 +623,7 @@ two : (∀r. expr ?g r date -> …) -> …
 **`??r` is the hand-written form of that rank-2 quantification**: `Ty::Poly` never
 unifies, and each use site replaces it with a fresh variable.
 
-**It only makes the row rank-2**: `(p : expr ??r date)` cannot be used as `date` in
+**It only makes the row rank-2**: `(p : expr ?g ??r date)` cannot be used as `date` in
 one place and `string` in another. The value type is not quantified.
 
 **The result position is not "missing support", it is meaningless**: `??r`'s

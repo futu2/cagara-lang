@@ -260,7 +260,7 @@ parameter: `a & union b` answers in `a`'s order.
 
 **Nullability.** `maybe a` is a value that may be `NULL` (see
 [`NULLABILITY.md`](NULLABILITY.md)). Type variables in signatures mean non-null,
-so `expr ?r a` does not accept `expr ?r (maybe a)`. Where nullability arises:
+so `expr ?g ?r a` does not accept `expr ?g ?r (maybe a)`. Where nullability arises:
 
 - a column declared `maybe`; the nullable side of a left/right/full join, whose
   types the checker writes as `mapValue (AsNullable) s` and the arena as
@@ -325,7 +325,7 @@ order keys spell `ASC NULLS LAST` / `DESC NULLS LAST` in
 `limit`/`offset` do not themselves order: a paged query is deterministic only if
 it also says what order it is in, which the checker does not enforce.
 
-**Windows.** A window function is a `win (expr ?r a)` template applied to a
+**Windows.** A window function is a template (`winspec ?r -> expr ?g ?r a -> expr win ?r ?a`) applied to a
 window specification record (`{ partition = [..], order = [..], frame = .. }`) and
 then to its expression arguments; the spec is the first argument and is consumed
 by the template application in `normalize/scalar.rs`. **A frame is data, not a

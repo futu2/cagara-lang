@@ -3614,9 +3614,9 @@ fn every_construct_we_emit_is_one_the_engine_reads() {
 /// Every correlated pattern is reachable with the join spellings, and the rows
 /// prove it against a hand-written correlated subquery.
 ///
-/// `docs/PLAN.md` listed "general correlated subqueries" as the largest remaining
-/// change and the one with the least evidence that it is wanted. This is the
-/// evidence, and it says the language is already expressive: each case is a Cagara
+/// An earlier work list named "general correlated subqueries" as the largest
+/// remaining change, and the one with the least evidence that it is wanted. This is
+/// the evidence, and it says the language is already expressive: each case is a Cagara
 /// query, and beside it the SQL a user *would* have written with a correlated
 /// subquery. The two must agree on the engine, so the claim is checked rather than
 /// asserted.
@@ -3816,7 +3816,7 @@ q_and = users & markExists orders (.<id == .>user_id && .>amount > 4.5) \
 ///
 /// So the same-type rule is a real limitation and not a formality. This test pins the
 /// engine behaviour that makes it one, so a future widening has the measurement to
-/// check itself against — see `docs/PLAN.md` for what blocked it.
+/// check itself against — see `docs/PLAN.md`, "Decimal arithmetic", for what blocked it.
 #[test]
 fn a_decimal_sum_outgrows_its_operand_type() {
     let duck = Engine {

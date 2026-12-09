@@ -660,5 +660,5 @@ unifies; each use site gets a fresh variable). It implements a **defining
 property**, not a patch. The ported code needing it is right.
 
 The precise limit: `??r` makes the **row** index rank-2, not the value type —
-`(p : expr ??r date)` cannot be used as `date` in one place and `string` in
+`(p : expr ?g ??r date)` cannot be used as `date` in one place and `string` in
 another. So it is "rank-2 in the row index", not full rank-2.

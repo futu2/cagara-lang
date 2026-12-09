@@ -90,10 +90,12 @@ generated SQL *text* (`each_dialect_uses_the_spelling_it_has`,
 `each_dialect_avoids_what_it_cannot_read`, `every_statement_is_well_formed_sql`, and the
 rest), which catches a wrong dialect spelling without a server.
 
-The other three engines — PostgreSQL through PGlite, Trino and MariaDB — still need
-downloads and servers that a push should not pay for. The full five-engine matrix is
-therefore a local run: the command above with `CAGARA_ENGINES` left unset, plus the setup
-in the sections below. Nothing schedules it.
+The engines that need a package rather than a server — PostgreSQL through PGlite and the
+Python-sqlglot emulation — run in the scheduled workflow, `.github/workflows/nightly.yml`,
+together with a fuzz sweep thousands of seeds long (`CAGARA_FUZZ_SEEDS`). Trino and
+MariaDB still need downloads and servers that no schedule provides, so the full
+five-engine matrix is a local run: the command above with `CAGARA_ENGINES` left unset,
+plus the setup in the sections below.
 
 What CI still cannot catch is a dialect that is spelled correctly and still means
 something else on an engine it does not run; that is what the rest of this document is

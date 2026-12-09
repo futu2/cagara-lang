@@ -901,7 +901,7 @@ aggregate: `filtered (.status == "paid") (sum .amount)` keeps the same type.
 
 ### Filtered aggregates
 
-An aggregate is a value — `expr agg expr ?r a` is a type — so the three ways to
+An aggregate is a value — `expr agg ?r a` is a type — so the three ways to
 modify one are *applications of it*, not more names:
 
 | Combinator | Meaning | Example |
@@ -962,8 +962,8 @@ aggregates in one stage need different predicates:
 
 Nullability is a real part of the type system, not an afterthought. `maybe a` is
 the type of a value that may be SQL `NULL`, and — importantly — **a type
-variable in a signature means a non-null type**, so `expr ?r a` and
-`expr ?r (maybe a)` are different types. Operators require non-null arguments.
+variable in a signature means a non-null type**, so `expr ?g ?r a` and
+`expr ?g ?r (maybe a)` are different types. Operators require non-null arguments.
 
 Where nullability comes from:
 
@@ -1466,6 +1466,43 @@ exactly as `sum` would. Chains work too (`g = up`). A definition whose whole
 body is another name has no body of its own to run, so it is the *target* that
 provides one — which is why `up`, `s` and `myCase` can be called at all.
 
+### Parameters that read a row
+
+A bare lambda parameter is **one type**, settled by its first use. When that use
+puts it in an expression, the parameter becomes an expression over the row of
+*that* use — and every later use has to be at the same row:
+
+```text
+-- `.k == pd` fixes pd to the row { k, status }; the second use is at the
+-- row { k2 } the select produced, so the two disagree.
+f = pd => a & where (.k == pd) & select { k2 = .k } & where (.k2 >= pd)
+```
+
+The failure is reported at the *column* — `no column k2; available: k, status`
+— because the two rows have already been made equal. When it takes that shape the
+diagnostic names the parameter too; the source change is an annotation:
+
+```cagara
+users : query { id = int, name = string } = table "public" "users"
+
+--- A *value* parameter: each use lifts it over that use's own row.
+named = (p : string) => q => q & where (.name == p)
+
+--- A parameter that reads a row: one row per use.
+--- `??g` is a phase per use, `??r` a row per use; both take no arguments and
+--- are only meaningful inside a parameter annotation.
+atLeast = (x : expr ?g ??r int) => q => q & where (.id >= x)
+
+main = users & named "ada" & atLeast 21
+```
+
+`(p : string)` is the one to try first: it makes the parameter a value, and a
+value is lifted into an expression at every use, so the parameter works at any
+row. `(x : expr ?g ??r int)` is for a parameter that is an *expression* and must
+see a different row at each use; the price is that a column expression cannot be
+passed to it, because the column carries a row of its own that the marker will
+not accept. The diagnostic says both, in one line.
+
 ### Overloading
 
 A name defined more than once, each with a type signature, is an **overload
@@ -1496,8 +1533,8 @@ users  : query { id = int, name = string, age = int, active = bool }
 adults : query { id = int, label = string }
 ```
 
-Expression types are written `expr ?r a` — an expression over row `r` producing
-`a` — plus `expr agg expr ?r a` for an aggregate and `expr win expr ?r a` for a window.
+Expression types are written `expr ?g ?r a` — an expression in phase `g`, over row `r`,
+producing `a` — plus `expr agg ?r a` for an aggregate and `expr win ?r a` for a window.
 You mostly will not write these yourself, but they appear in signatures and in
 error messages.
 
@@ -1941,7 +1978,7 @@ a = users & onlyAdults
 
 The brackets are required — `q : query {...} =>` does not parse. A type
 variable in the annotation is filled in by the argument, so
-`(least : expr ?r int) => q => where (.age > least) q` is accepted wherever the
+`(least : expr ?g ?r int) => q => where (.age > least) q` is accepted wherever the
 row it is given has a readable `age`: it is the same `r` as the query's, not a
 promise the helper works at every row.
 
@@ -2170,7 +2207,7 @@ cagara fmt [--check] <files...>
 cagara doc <path...|-> [--json]
 cagara doc --prelude
 cagara doc <path...> --check
-cagara check [--json] <path>...
+cagara check [--json] [path]...   # default: the working directory
 cagara build [--json] [--out DIR] [--param NAME=VALUE]… [--bind] <path>...
 cagara lsp
 cagara --version
@@ -2326,8 +2363,8 @@ prelude, and `-` reads stdin.
 The language server, `cagara lsp`, provides diagnostics, hover with inferred
 types, go-to-definition, find-references, document symbols, and completion
 (including column completion after `.`, `.<`, and `.>`). Hovering a column shows
-the expression type it has there — `expr ?r string`, or `expr (join r s) int` for
-a side-qualified one — because that is the shape a parameter of type `expr ?r a`
+the expression type it has there — `expr ?g ?r string`, or `expr ?g (join r s) int` for
+a side-qualified one — because that is the shape a parameter of type `expr ?g ?r a`
 accepts; `r` stands for the input row of the enclosing stage. Editor
 integrations are in [`editors/vscode`](../editors/vscode) and
 [`editors/nvim`](../editors/nvim).

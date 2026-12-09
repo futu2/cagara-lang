@@ -5,7 +5,7 @@
 //! around them, and the definition document makes many claims in prose that are
 //! just as checkable:
 //!
-//! > `(1 : expr {} int)` cannot be used as an `int`, while `(x : expr ?g ?r int)` can.
+//! > `(1 : expr ?g {} int)` cannot be used as an `int`, while `(x : expr ?g ?r int)` can.
 //!
 //! A block is run as a program; a claim is run as an *experiment* — this source must
 //! be accepted (or refused), and this message must contain that phrase. Both halves
@@ -56,14 +56,14 @@ struct Claim {
 /// testable without a model, and is deliberately absent.
 const CLAIMS: &[Claim] = &[
     Claim {
-        anchor: "`(1 : expr {} int)` cannot be used as `int`",
+        anchor: "`(1 : expr ?g {} int)` cannot be used as `int`",
         expect: Expect::Reject {
             phrase: "type mismatch",
         },
         source: || "q : int = (1 : expr ?g {} int)\n".to_string(),
     },
     Claim {
-        anchor: "`(x : expr ?r int)` can",
+        anchor: "`(x : expr ?g ?r int)` can",
         expect: Expect::Accept,
         source: || "g = (x : expr ?g ?r int) => (x : int)\n".to_string(),
     },

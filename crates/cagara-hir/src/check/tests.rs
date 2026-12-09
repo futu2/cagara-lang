@@ -3968,6 +3968,30 @@ mod bidirectional {
         );
     }
 
+    /// A parameter pinned to one row names itself in a later column error.
+    ///
+    /// A bare parameter is still one variable that its first expression use
+    /// fixes — changing that would break `(f => upper f) .name` above, because
+    /// the caller is what supplies the row. What is fixable is the message: the
+    /// second use after a projection used to report `no column k2; available k,
+    /// status`, which names neither the parameter nor the reason. The advice
+    /// carries the annotation that makes the program compile.
+    #[test]
+    fn a_parameter_pinned_to_one_row_is_named_in_the_column_error() {
+        let msg = types(
+            "a : query { k = string, status = string } = table \"s\" \"a\"\n\
+             f = pd => a & where (.k == pd) & select { k2 = .k } & where (.k2 >= pd)\n",
+        )
+        .into_iter()
+        .find(|(name, _)| name == "f")
+        .expect("the definition is there")
+        .1
+        .expect_err("the second use is at another row");
+        assert!(msg.contains("`pd`"), "{msg}");
+        assert!(msg.contains("(pd : t)"), "{msg}");
+        assert!(msg.contains("(pd : expr ?g ??r t)"), "{msg}");
+    }
+
     /// A record literal's field types come from the expected row.
     ///
     /// A stage's record argument is checked against the row that stage

@@ -697,3 +697,38 @@ reaches_sql_tests! {
     generated_programs_101_to_150_all_reach_sql: 101..=150,
     generated_programs_151_to_200_all_reach_sql: 151..=200,
 }
+
+/// A long sweep, run by the nightly workflow rather than by a push.
+///
+/// The two hundred and fifty seeds above are a floor that a change can afford on
+/// every push; they cannot find the shapes that need thousands of programs. This
+/// test takes its size from the environment so the nightly job picks the cost,
+/// and it is `#[ignore]`d so the ordinary run leaves it alone (the workflow runs
+/// it with `--run-ignored=only`).
+///
+/// The seeds are split across the machine the way the fixed ranges are: a failure
+/// still names its own seed, and the ranges are the unit of parallelism.
+#[test]
+#[ignore = "long sweep: the nightly workflow sets CAGARA_FUZZ_SEEDS"]
+fn nightly_sweep() {
+    let Ok(n) = std::env::var("CAGARA_FUZZ_SEEDS") else {
+        return;
+    };
+    let n: u64 = n.parse().expect("CAGARA_FUZZ_SEEDS is a number of seeds");
+    assert!(n > 0, "CAGARA_FUZZ_SEEDS must be positive");
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(64) as u64;
+    let chunk = n.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for t in 0..threads {
+            let lo = t * chunk + 1;
+            let hi = ((t + 1) * chunk).min(n);
+            if lo > hi {
+                continue;
+            }
+            scope.spawn(move || seeds_never_panic(lo, hi));
+        }
+    });
+}

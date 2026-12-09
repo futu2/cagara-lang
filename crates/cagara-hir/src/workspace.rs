@@ -1185,7 +1185,18 @@ impl Workspace {
         {
             Ok(t) => Some(self.add(target, t)),
             Err(e) => {
-                let msg = format!("cannot import `{}`: {e}", imp.path);
+                // An import is resolved against the *importing file's* directory,
+                // so a path that looks right from the current directory can miss.
+                // Naming the path that was actually tried is what distinguishes
+                // "the file is not there" from "the base directory is not what
+                // you think it is" — the message alone said the first, and the
+                // reader concluded the second.
+                let tried = if target == Path::new(&imp.path) {
+                    String::new()
+                } else {
+                    format!(" (resolved to `{}`)", target.display())
+                };
+                let msg = format!("cannot import `{}`{tried}: {e}", imp.path);
                 self.import_diags
                     .push(make_diag(from, text, offset, msg, DiagKind::Other));
                 None
@@ -1402,7 +1413,50 @@ fn file_diags(
             Vec::new(),
         ));
     }
+    // A `---` block documents the item below it. One that trails a line of code
+    // documents nothing, and it used to disappear without a word: the writer's
+    // text never reached `cagara doc`, the editor's hover or the reference, and
+    // nothing said so. A warning rather than an error, because the program
+    // compiles and means what its types say either way.
+    for (offset, len) in trailing_doc_markers(text) {
+        out.push(
+            make_diag_indexed(
+                path,
+                text,
+                &starts,
+                offset,
+                offset + len,
+                "a `---` block documents the item on the line below it; this one trails code, so \
+                 nothing is documented — move it onto its own line above the definition or field"
+                    .to_string(),
+                DiagKind::Other,
+                Vec::new(),
+            )
+            .as_warning(),
+        );
+    }
     out
+}
+
+/// The offset and length of every `---` comment that is not alone on its line.
+///
+/// Read from the lexer rather than by scanning lines, so a `---` inside a string
+/// or a block comment cannot be mistaken for a doc marker. The line prefix before
+/// the token is whitespace exactly when the marker stands on its own line, which
+/// is the position that documents the item below.
+fn trailing_doc_markers(text: &str) -> Vec<(usize, usize)> {
+    use cagara_syntax::lexer::{lex, Token};
+    lex(text)
+        .into_iter()
+        .filter(|t| {
+            t.kind == Token::Comment && t.text.starts_with(cagara_syntax::docs::ITEM_MARKER)
+        })
+        .filter(|t| {
+            let line_start = text[..t.offset].rfind('\n').map_or(0, |i| i + 1);
+            !text[line_start..t.offset].trim().is_empty()
+        })
+        .map(|t| (t.offset, t.text.len()))
+        .collect()
 }
 
 /// The 1-based line a byte offset falls on.

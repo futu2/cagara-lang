@@ -38,8 +38,8 @@ are one level up: [`../LEARN.md`](../LEARN.md) (a guide), [`../CORE.md`](../CORE
 (compile-time semantics), [`../NULLABILITY.md`](../NULLABILITY.md),
 [`../ROW-TYPES.md`](../ROW-TYPES.md), [`../SQL-DIALECTS.md`](../SQL-DIALECTS.md),
 [`../ARCHITECTURE.md`](../ARCHITECTURE.md), [`../ENGINE-TESTS.md`](../ENGINE-TESTS.md),
-[`../PERFORMANCE.md`](../PERFORMANCE.md) and [`../PLAN.md`](../PLAN.md) (what is done and
-what is left). Where a record and a tracking document disagree, the tracking document is
+[`../PERFORMANCE.md`](../PERFORMANCE.md) and [`../PLAN.md`](../PLAN.md) (the current
+boundaries and what is left). Where a record and a tracking document disagree, the tracking document is
 right.
 
 Their ```` ```cagara ```` examples are still compiled by

@@ -23,6 +23,10 @@ use std::process::ExitCode;
 pub(crate) struct Found {
     /// `error` or `warning`: only the former fails the run.
     severity: &'static str,
+    /// The machine-readable identity of the mistake — `unknown-column`,
+    /// `type-mismatch`, … — from `DiagKind::code()`. The message is wording and
+    /// may be reworded; this is what a CI script filters on.
+    kind: &'static str,
     path: String,
     line: usize,
     col: usize,
@@ -39,6 +43,7 @@ impl Found {
     pub(crate) fn from_diag(ws: &Workspace, d: &cagara_hir::workspace::Diag) -> Found {
         Found {
             severity: d.severity.as_str(),
+            kind: d.kind.code(),
             path: d.path.clone(),
             line: d.line,
             col: d.col,
@@ -67,6 +72,7 @@ impl Found {
     pub(crate) fn path_error(path: &str, message: String) -> Found {
         Found {
             severity: "error",
+            kind: cagara_hir::DiagKind::Other.code(),
             path: path.to_string(),
             line: 0,
             col: 0,
@@ -109,6 +115,7 @@ impl Found {
             .collect();
         serde_json::json!({
             "severity": self.severity,
+            "kind": self.kind,
             "path": self.path,
             "line": self.line,
             "column": self.col,
@@ -195,7 +202,11 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
         }
     }
     if paths.is_empty() {
-        return Ok(usage("`cagara check` needs a file or a directory"));
+        // `cagara check` exists for a pre-commit hook and a project-wide "is
+        // this tree sound", and both are run from the project. Checking the
+        // working directory is what the bare command means; a path is how you
+        // narrow it.
+        paths.push(PathBuf::from("."));
     }
     // The manifest is not a source of definitions any more, but it is still a
     // project file: a broken one is an error here, the same as everywhere else.
@@ -370,19 +381,43 @@ fn check_all(files: &[PathBuf], _json: bool) -> Vec<Vec<Found>> {
         .map(|_| std::sync::Mutex::new(None))
         .collect();
     std::thread::scope(|scope| {
+        // The worker owns the whole compilation, so it needs the compiler's
+        // documented stack rather than the 2 MiB a freshly spawned thread gets:
+        // lowering walks the generated SQL with `sqlglot`'s recursive
+        // `Expr::transform`, and a composed predicate is a deep tree however it
+        // was written. Without this a debug build aborts on a `where` of forty
+        // terms — and an abort cannot be reported, deduped or acted on.
+        let worker = || run_worker(files, &next, &slots);
         for _ in 0..threads {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(file) = files.get(i) else { break };
-                let found = check_file(file);
-                *slots[i].lock().expect("a slot is only written once") = Some(found);
-            });
+            std::thread::Builder::new()
+                .name("cagara-check".into())
+                .stack_size(cagara_hir::COMPILATION_STACK)
+                .spawn_scoped(scope, worker)
+                .expect("a check worker thread can be spawned");
         }
     });
     slots
         .into_iter()
         .map(|slot| slot.into_inner().expect("not poisoned").unwrap_or_default())
         .collect()
+}
+
+/// One worker of [`check_all`]: take files off the shared cursor until it is
+/// empty, checking each and writing its report into its own slot.
+///
+/// A function rather than a closure inside the spawn so the thread stack is a
+/// property of *this* work and not of whichever loop happens to start it.
+fn run_worker(
+    files: &[PathBuf],
+    next: &std::sync::atomic::AtomicUsize,
+    slots: &[std::sync::Mutex<Option<Vec<Found>>>],
+) {
+    loop {
+        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(file) = files.get(i) else { break };
+        let found = check_file(file);
+        *slots[i].lock().expect("a slot is only written once") = Some(found);
+    }
 }
 
 #[cfg(test)]
@@ -599,5 +634,49 @@ mod tests {
         // The order is by path, and `check_all`'s slots are indexed by the input, so
         // the first report belongs to the first file.
         assert!(!parallel.is_empty());
+    }
+
+    /// A program whose *SQL* is deep is checked on each worker's own stack.
+    ///
+    /// The depth is not in the source grammar: a `where` of 120 `&&` terms is
+    /// under the parser's 128-link limit and under the checker's expression
+    /// budget, but lowering turns it into a nested `AND` tree that `sqlglot`'s
+    /// recursive `Expr::transform` walks. In a debug build forty terms already
+    /// overflow the 2 MiB a default spawned thread gets, and the process aborts
+    /// before any diagnostic can be produced — which is what the port in
+    /// `res/icmidle` hit. The workers must run on
+    /// `cagara_hir::COMPILATION_STACK` (see `check_all`), so this asserts the
+    /// fixture checks clean; removing the explicit stack makes it abort instead.
+    #[test]
+    fn a_deep_sql_tree_is_checked_on_the_workers_own_stack() {
+        if std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            < 2
+        {
+            // `check_all` falls back to the calling thread, whose stack is the
+            // test harness's, so the worker path is not exercised here.
+            return;
+        }
+        let t = Tree::new("stack");
+        let predicate: Vec<String> = (0..120).map(|i| format!(".a > {i}")).collect();
+        let src = format!(
+            "t : query {{ a = int }} = table \"s\" \"t\"\nmain = t & where ({})\n",
+            predicate.join(" && ")
+        );
+        for name in ["one.cagara", "two.cagara"] {
+            std::fs::write(t.0.join(name), &src).expect("write");
+        }
+        let files = sources_under(&t.0).expect("walk");
+        assert_eq!(files.len(), 2);
+        let reports = check_all(&files, false);
+        for (file, found) in files.iter().zip(&reports) {
+            let text: Vec<String> = found.iter().map(|d| d.text()).collect();
+            assert!(
+                text.is_empty(),
+                "{} should check clean, got {text:?}",
+                file.display()
+            );
+        }
     }
 }

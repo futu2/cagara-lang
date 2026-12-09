@@ -1207,6 +1207,8 @@ impl<'w> Checker<'w> {
             typed_bodies: HashMap::new(),
             unify_depth: 0,
             par_ann: false,
+            lambda_params: Vec::new(),
+            param_rows: Vec::new(),
         }
     }
 }
@@ -1356,6 +1358,23 @@ pub(crate) struct Checker<'w> {
     /// useful annotation in this language (`expr ?g ?r a`) could not be used
     /// anywhere a column is read: `r` would clash with the row of that column.
     pub(crate) par_ann: bool,
+    /// The bare (unannotated) lambda parameters in scope, innermost last: the
+    /// type variable each one is, and the name the reader wrote.
+    ///
+    /// A bare parameter is one variable that its first use fixes. When that use
+    /// expects an expression, the variable becomes `expr row value` and the row
+    /// of that use is pinned; a second use at another row (after a projection,
+    /// or in the other operand of a join) then disagrees, and because the two
+    /// rows have been made equal the failure surfaces at a *column* — `no
+    /// column k2; available k, status` — naming neither the parameter nor the
+    /// row. Inference keeps that meaning (the parameter is an expression, which
+    /// is what lets callers pass a column); [`Checker::coerce`] records the row
+    /// each parameter was pinned to, and `step_field` uses it to add the
+    /// annotation the failure is missing.
+    pub(crate) lambda_params: Vec<(u32, String)>,
+    /// Each bare parameter's row, as fixed by its first expression use: the
+    /// parameter's name and the row type. Only advice reads this.
+    pub(crate) param_rows: Vec<(String, Ty)>,
 }
 
 pub(crate) fn missing(l: &str, have: &[(String, Ty)]) -> Fail {

@@ -10,24 +10,24 @@ Each [GitHub release](https://github.com/futu2/cagara-lang/releases) has one
 VSIX per platform, each carrying the `cagara` server built for that platform:
 
 ```
-cagara-vscode-v0.6.0-linux-x64.vsix
-cagara-vscode-v0.6.0-linux-arm64.vsix
-cagara-vscode-v0.6.0-darwin-x64.vsix
-cagara-vscode-v0.6.0-darwin-arm64.vsix
-cagara-vscode-v0.6.0-win32-x64.vsix
-cagara-vscode-v0.6.0-win32-arm64.vsix
+cagara-vscode-v0.7.0-linux-x64.vsix
+cagara-vscode-v0.7.0-linux-arm64.vsix
+cagara-vscode-v0.7.0-darwin-x64.vsix
+cagara-vscode-v0.7.0-darwin-arm64.vsix
+cagara-vscode-v0.7.0-win32-x64.vsix
+cagara-vscode-v0.7.0-win32-arm64.vsix
 ```
 
 Install the one matching your machine:
 
 ```sh
-code --install-extension cagara-vscode-v0.6.0-linux-x64.vsix
+code --install-extension cagara-vscode-v0.7.0-linux-x64.vsix
 ```
 
 VS Code picks the package for the platform it is running on. Nothing needs to
 be installed or on `PATH`: the extension runs the server it ships. Releases
 also have `cagara-<tag>-<platform>.tar.gz` static binaries for using `cagara`
-from a shell, and a target-less `cagara-vscode-v0.6.0.vsix` for platforms with
+from a shell, and a target-less `cagara-vscode-v0.7.0.vsix` for platforms with
 no package of their own — that one carries no server, so it needs `cagara` on
 `PATH` or a build in the workspace.
 
@@ -55,7 +55,7 @@ whatever was staged last. The server also names itself, as the first line in
 the *Cagara Language Server* output channel:
 
 ```
-cagara 0.3.1 (24b8547, release, x86_64-unknown-linux-gnu, built 2026-10-26 03:12 UTC)
+cagara 0.7.0 (16b2c69, release, x86_64-unknown-linux-gnu, built 2026-12-09 08:00 UTC)
 ```
 
 That line is the only reliable answer to "which compiler is this window

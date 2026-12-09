@@ -97,7 +97,7 @@ cagara file.cagara [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]...
 cagara -              # read the source from stdin
 cagara fmt [--check] <files...>
 cagara doc <path...|-> [--json] | --prelude | --check
-cagara check [--json] <path>...
+cagara check [--json] [path]...   # default: the working directory
 cagara build [--json] [--out DIR] [--dialect NAME] [--param NAME=VALUE]... [--bind] <path>...
 cagara lsp
 cagara --version
@@ -176,10 +176,11 @@ ones `--bind` exists for.
 - [`examples/`](examples): filtering, aggregation, windows, joins, modules, error messages
 - The compiler: [architecture](docs/ARCHITECTURE.md) ·
   [the kernel ledger](docs/KERNEL.md) · [compile-time semantics](docs/CORE.md) ·
+  [diagnostics and their codes](docs/DIAGNOSTICS.md) ·
   [dialect support](docs/SQL-DIALECTS.md) ·
   [running the engines the tests need](docs/ENGINE-TESTS.md) ·
   [catalog scale and incremental compilation](docs/PERFORMANCE.md)
-- [`docs/PLAN.md`](docs/PLAN.md): what is done and what is left
+- [`docs/PLAN.md`](docs/PLAN.md): the current boundaries, what is open, and what the tests are for
 - [Research records](docs/research/): the dated surveys the redesign rested on — reasoning,
   not rules
 - Editor support: [VS Code](editors/vscode) · [Neovim](editors/nvim)

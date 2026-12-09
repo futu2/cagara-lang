@@ -1,6 +1,76 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-09
+
+- **Every command runs compilation on a thread with a documented stack.** A
+  compile is recursive in the *program*, not in a counter: the normalizer reduces
+  nested definitions, and the SQL backend walks the finished statement with
+  sqlglot's recursive `Expr::transform`. A predicate composed from several stages
+  is one deep `AND` tree however it was written, so the only budget that bounds
+  it is the stack. The parallel workers of `cagara check` and the language
+  server's analysis thread used to get the 2 MiB a freshly spawned thread gets,
+  while the single-file path got the platform's main stack; a debug build
+  aborted with `fatal runtime error: stack overflow` on the port in
+  `res/icmidle` (23 hand-written modules beside 713 generated ones), and an abort
+  cannot be reported, deduped or acted on. The budget is now
+  `cagara_hir::COMPILATION_STACK` (32 MiB, four times the measured
+  worst case) and every entry point uses it: `cagara` wraps its whole command,
+  `check`'s workers set it explicitly, and the language server's analysis thread
+  does the same. A regression test checks a pair of deliberately deep
+  predicates through the parallel path.
+
+- **A lambda parameter reused at a second row names itself in the error.** A
+  bare parameter is one type variable that its first use settles; when that use
+  is an expression it becomes an expression over *that* row, so a second use
+  after a `select` disagrees and the failure was reported at a column with the
+  old row's columns — `no column k2; available k, status` — naming neither the
+  parameter nor the reason. The diagnostic now adds the parameter's name and the
+  two annotations that fix it: `(p : t)` makes it a value lifted at each use,
+  and `(p : expr ?g ??r t)` gives it a row per use. Inference is unchanged: the
+  alternative tried here — defaulting a bare parameter to a value — breaks a
+  lambda that is expected to take a column expression (`(f => upper f) .name`),
+  which the suite pins, so the parameter stays an expression and the message
+  carries the fix instead.
+
+- **`??r` and `??g` are documented.** The row-per-use and phase-per-use markers
+  existed and were the only workaround for the case above, but appeared nowhere
+  in the manual or the agent reference; the one place that mentioned them quoted
+  the pre-phases spelling (`expr ??r t`, which the checker now refuses because
+  `expr` takes three arguments). `LEARN.md` has a "Parameters that read a row"
+  section and `CAGARA.md` states the rule and the two annotations.
+
+- **A diagnostic's kind is in the JSON.** `check --json` and `build --json` now
+  carry `"kind"`: the stable slug (`unknown-column`, `type-mismatch`, …) that the
+  language server already published as `code`, instead of leaving a script to
+  match the message's wording. `build --json` also carries `"version": 1` so a
+  build system can tell a shape change from an added field. [`DIAGNOSTICS.md`](docs/DIAGNOSTICS.md)
+  is the new reference: the fields, the thirteen kinds, and the exit codes.
+
+- **A `---` block that trails a line of code is a warning.** It documents
+  nothing — a doc block belongs on the line(s) above the item — and it used to
+  disappear silently: the text never reached `cagara doc`, hover or the
+  reference, and no diagnostic said so. The warning names the position and the
+  fix. The marker is found by the lexer, so a `---` inside a string or a block
+  comment is not mistaken for one.
+
+- **An import that cannot be read says which path was tried.** Imports resolve
+  against the importing *file's* directory, so a path that looks right from the
+  shell can miss; the message named only the written path, and a reader
+  concluded the existing file had been refused. It now appends the resolved
+  path when it differs, e.g. `` cannot import `lib/aam.cagara` (resolved to
+  `/work/src/lib/aam.cagara`): No such file or directory ``.
+
+- **A nightly workflow runs the engines that need a package, and a long fuzz
+  sweep.** `.github/workflows/nightly.yml` runs SQLite, DuckDB, PGlite and the
+  Python-sqlglot emulation with `CAGARA_REQUIRE_ENGINES=1`, and
+  `CAGARA_FUZZ_SEEDS=20000` through the new ignored `nightly_sweep` test, which
+  splits the range across the machine. The pins for SQLite and DuckDB are checked
+  against `ci.yml` before the download, so the two workflows cannot drift. Trino
+  and MariaDB still need servers a schedule does not provide.
+
+- **`cagara check` with no path checks the working directory.** The command
+  exists for a pre-commit hook and for "is this tree sound", and both run from
+  the project root; a path narrows it.
 
 - **A nullable column can be narrowed: `requirePresent .email`.** It is `WHERE
   email IS NOT NULL` whose output row records `email` as `string`, so an

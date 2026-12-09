@@ -97,6 +97,7 @@ fn json_is_one_document_for_the_run() {
     ]);
     assert!(out.status.success(), "{}", stderr(&out));
     let doc = document(&out);
+    assert_eq!(doc["version"], 1, "the document's shape is versioned");
     assert_eq!(doc["dialect"], "ansi");
     assert_eq!(doc["files"][0]["path"], f.display().to_string());
     let names: Vec<&str> = doc["files"][0]["queries"]
@@ -136,6 +137,9 @@ fn a_failing_file_reports_diagnostics_in_the_document() {
     let diagnostics = doc["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(diagnostics.len(), 1, "{doc:#}");
     assert_eq!(diagnostics[0]["severity"], "error");
+    // The machine-readable identity travels with the report: a caller filters
+    // on this, not on the wording of the message.
+    assert_eq!(diagnostics[0]["kind"], "unknown-name");
     assert_eq!(diagnostics[0]["path"], f.display().to_string());
     assert!(
         diagnostics[0]["message"]

@@ -332,6 +332,12 @@ fn serve(conn: &Connection, build: &str) -> Res<()> {
     let sender = conn.sender.clone();
     let worker = std::thread::Builder::new()
         .name("cagara-analysis".into())
+        // The analysis thread runs the same compilation the CLI does, which is
+        // recursive in the program (see `cagara_hir::COMPILATION_STACK`); the
+        // default 2 MiB a spawned thread gets is below what a composed predicate
+        // needs in a debug build, and a stack overflow would abort the editor's
+        // language server rather than publish a diagnostic.
+        .stack_size(cagara_hir::COMPILATION_STACK)
         .spawn({
             let cancelled = Arc::clone(&cancelled);
             move || analyse(jobs, sender, cancelled, dialect)

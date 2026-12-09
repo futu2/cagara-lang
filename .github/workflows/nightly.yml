@@ -1,0 +1,127 @@
+name: Nightly
+
+# The checks a push should not pay for: the engines that need a package or a
+# download, and a fuzz sweep thousands of seeds long. Everything here is
+# already covered on a smaller scale by `ci.yml`; a failure here is a real
+# failure, not a flaky gate, and it does not block a merge.
+on:
+  schedule:
+    # Off the hour, so the run does not line up with every other project's
+    # midnight job on shared runners.
+    - cron: "43 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  engines:
+    name: Engines (SQLite, DuckDB, PGlite, emulated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The pins live here and in `ci.yml`, and the step below fails if the two
+      # disagree: two places with one version is fine, two versions is not.
+      SQLITE_VERSION: "3.54.1"
+      SQLITE_YEAR: "2026"
+      SQLITE_ARCHIVE: "sqlite-tools-linux-x64-3540100.zip"
+      SQLITE_SHA256: "a21062b333c7d66d7d8c42054c0fab1c1899729185289ad14bd4f25f9f576d14"
+      DUCKDB_VERSION: "v2.0.1"
+      DUCKDB_ARCHIVE: "duckdb-cli-linux-amd64.tar.gz"
+      DUCKDB_SHA256: "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: The engine pins agree with ci.yml
+        run: |
+          set -euo pipefail
+          for key in SQLITE_VERSION SQLITE_YEAR SQLITE_ARCHIVE SQLITE_SHA256 DUCKDB_VERSION DUCKDB_ARCHIVE DUCKDB_SHA256; do
+            a="$(sed -n "s/^ *$key: \"\(.*\)\"$/\1/p" .github/workflows/ci.yml | head -n1)"
+            b="$(sed -n "s/^ *$key: \"\(.*\)\"$/\1/p" .github/workflows/nightly.yml | head -n1)"
+            if [ -z "$a" ] || [ "$a" != "$b" ]; then
+              echo "::error::$key is ci=$a nightly=$b; the two workflows must pin one version"
+              exit 1
+            fi
+          done
+      - name: Install the pinned SQLite and DuckDB
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/engines/bin"
+          cd "$RUNNER_TEMP/engines"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$SQLITE_ARCHIVE" \
+            "https://sqlite.org/$SQLITE_YEAR/$SQLITE_ARCHIVE"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$DUCKDB_ARCHIVE" \
+            "https://github.com/duckdb/duckdb/releases/download/$DUCKDB_VERSION/$DUCKDB_ARCHIVE"
+          echo "$SQLITE_SHA256  $SQLITE_ARCHIVE" | sha256sum -c -
+          echo "$DUCKDB_SHA256  $DUCKDB_ARCHIVE" | sha256sum -c -
+          unzip -q -o "$SQLITE_ARCHIVE" -d sqlite
+          mkdir -p duckdb
+          tar -xzf "$DUCKDB_ARCHIVE" -C duckdb
+          install -m 0755 sqlite/sqlite3 duckdb/duckdb "$RUNNER_TEMP/engines/bin/"
+          echo "$RUNNER_TEMP/engines/bin" >> "$GITHUB_PATH"
+      # PGlite is Postgres in WebAssembly, so PostgreSQL's cases need no server.
+      # `--no-save` is how ENGINE-TESTS.md installs it too; the harness reports
+      # itself ready with `--check`.
+      - name: Install PGlite
+        run: |
+          set -euo pipefail
+          npm install --no-save @electric-sql/pglite
+          node crates/cagara-sql/tests/pglite.mjs --check
+      # `emulate.py` runs the dialects that have no server here — T-SQL,
+      # BigQuery, Snowflake and ANSI — through an independent implementation.
+      #
+      # A virtualenv rather than `pip install --user`: the runner's system
+      # Python is externally managed, and the harness shells out to whatever
+      # `python3` resolves to — so the venv's bin comes first on PATH.
+      - name: Install Python sqlglot
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install --quiet sqlglot
+          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+      - name: The emulation harness is ready
+        run: |
+          set -euo pipefail
+          python3 crates/cagara-sql/tests/emulate.py --check
+      - name: Differential tests, four engines
+        env:
+          CAGARA_ENGINES: sqlite,duckdb,postgres,emulated
+          CAGARA_REQUIRE_ENGINES: "1"
+        run: cargo nextest run -p cagara-sql --test engines --locked
+
+  fuzz:
+    name: Fuzz (${{ vars.CAGARA_FUZZ_SEEDS || '20000' }} seeds)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # `--run-ignored=only` runs the ignored test and nothing else; the seed
+      # count is the only knob, so a slower machine spends time rather than
+      # coverage.
+      - name: Long sweep
+        env:
+          CAGARA_FUZZ_SEEDS: ${{ vars.CAGARA_FUZZ_SEEDS || '20000' }}
+        run: |
+          cargo nextest run -p cagara-sql --test fuzz --run-ignored=only --locked \
+            --no-capture
+
+  # Not here, and deliberately: a **real** PostgreSQL and a **real** SQL Server.
+  # The suite has no harness for either (PGlite is the Postgres it runs), and
+  # adding one is engine work, not a workflow — see `docs/PLAN.md`, "What is
+  # open", which lists the SQL Server as the highest-value next engine.

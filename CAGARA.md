@@ -1,6 +1,6 @@
 # Cagara: one-file reference for code-generating agents
 
-**Version 0.6.0.** This document is self-contained: it assumes no repository access and no SQL
+**Version 0.7.0.** This document is self-contained: it assumes no repository access and no SQL
 habits. Every block tagged `cagara` is a complete file that compiles with
 `cagara file.cagara` and exits 0; `crates/cagara-cli/tests/doc_blocks.rs` compiles all of them in
 CI. Fragments and grammar use `text`.
@@ -21,7 +21,7 @@ Give this file to an agent as context, then ask for **one** `.cagara` file.
 
 ---
 
-## 0. Contract: twelve rules that prevent most errors
+## 0. Contract: thirteen rules that prevent most errors
 
 1. **A file is definitions only.** Each item is `name = expression`, optionally `name : type = expression`.
    There are no statements and no `return`; local values use `let name = value in body` (§4.1.1).
@@ -54,6 +54,12 @@ Give this file to an agent as context, then ask for **one** `.cagara` file.
     compared and passed to the list functions (§4.7) — and `list` is a type the language has.
 12. **`main` is the entry point and must be a `query`.** A scalar `main = 1` is rejected; omit
     `main` if the file is a library. `--only name` can still compile another definition.
+13. **A lambda parameter is monomorphic, and its first use settles it.** A bare parameter that
+    reads a row becomes an expression over *that* use's row, so a second use after a `select` fails
+    as a missing column (and the diagnostic then names the parameter). Annotate it: `(p : t)`
+    makes it a value, lifted at each use; `(p : expr ?g ??r t)` gives it a row per use. `??g` and
+    `??r` are per-use markers, not types — they take no arguments, and a column expression cannot be
+    passed to a `??r` parameter.
 
 If code can be executed, run `cagara file.cagara` before answering. Diagnostics are specific; §11
 maps each common one to its fix.
@@ -439,6 +445,21 @@ main = users & onlyAdults & atLeast 21 & select { .id, .name }
 `let` still binds without an annotation; write the lambda it stands for when a local needs a type:
 `let f = (x : int) => x + 1 in f .id`.
 
+A parameter is monomorphic, and its first use settles it. If that use reads a row, the parameter is
+an expression over *that* row, so a later use at another row (usually after a `select`) disagrees
+and is reported as a missing column, naming the parameter there. The annotation is the fix:
+
+```cagara-fragment
+-- a value: lifted over each use's own row, so it works anywhere
+named = (p : string) => q => q & where (.name == p)
+-- an expression that sees a different row at each use; `?g` is its phase
+above = (x : expr ?g ??r int) => q => q & where (.id >= x)
+```
+
+`??g` and `??r` mean "a phase/row per use". They are parameter-annotation markers rather than types:
+they take no type arguments, and a column expression cannot be passed to a `??r` parameter, because
+the column carries a row of its own. When in doubt, annotate the parameter with its **value** type.
+
 ### 4.1.1 Local bindings
 
 `let name = value in body` names an intermediate expression. The binding is lexical and
@@ -795,15 +816,15 @@ are expression constructors used *inside* stages, not query stages themselves.
 | `omit "c"` | `symbol ?k -> query ?r -> query (removeKey ?k ?r)` | input without `c` | key is a literal |
 | `prefix "p"` | `symbol ?k -> query ?r -> query (keyMap ... r)` | every name prefixed | key is a literal |
 | `suffix "s"` | `symbol ?k -> query ?r -> query (keyMap ... r)` | every name suffixed | key is a literal |
-| `innerJoin q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (joinOverlay ?r ?s)` | left row, then the right's columns the left does not have | predicate uses `.<`/`.>`; a shared name keeps both, the right one renamed `right_<name>` |
+| `innerJoin q p` | `query ?s -> expr col (join r s) bool -> query ?r -> query (joinOverlay ?r ?s)` | left row, then the right's columns the left does not have | predicate uses `.<`/`.>`; a shared name keeps both, the right one renamed `right_<name>` |
 | `leftJoin q p` | same, result right side nullable | same | right columns `maybe` |
 | `lookupJoin q p` | `leftJoin` under a second name | same | same as `leftJoin` |
 | `rightJoin q p` | same, result left side nullable | same | left columns `maybe` |
 | `fullJoin q p` | same, both sides nullable | same | both sides `maybe` |
 | `crossJoin q` | `query ?s -> query ?r -> query (joinOverlay ?r ?s)` | left row, then the right's | every pair, one from each side |
-| `semiJoin q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (removeKey "exists" (merge ?r { exists = bool }))` | left only | rows with a match, no new columns; a prelude equation (`markExists`, `where`, `omit`), not a primitive |
+| `semiJoin q p` | `query ?s -> expr col (join r s) bool -> query ?r -> query (removeKey "exists" (merge ?r { exists = bool }))` | left only | rows with a match, no new columns; a prelude equation (`markExists`, `where`, `omit`), not a primitive |
 | `antiJoin q p` | same | left only | rows without a match |
-| `markExists q p` | `query ?s -> expr (join r s) bool -> query ?r -> query (merge ?r { exists = bool })` | the left row plus `exists = bool` | the column *replaces* one of that name |
+| `markExists q p` | `query ?s -> expr col (join r s) bool -> query ?r -> query (merge ?r { exists = bool })` | the left row plus `exists = bool` | the column *replaces* one of that name |
 | `union q2` | `query ?b -> query ?a -> query ?a` | the subject's row | deduplicates; the two rows are separate variables, and `Cons::Set` requires the operands to match |
 | `unionAll q2` | same | left row | keeps duplicates |
 | `intersect q2` | same | left row | deduplicates |
@@ -1930,7 +1951,7 @@ cagara fmt [--check] <files...>  # format in place; `-` for stdin
 cagara doc <path...|-> [--json]  # the reference a file carries in `---` comments
 cagara doc --prelude             # the built-in prelude, documented
 cagara doc <path...> --check     # list definitions with no doc comment (warns only)
-cagara check [--json] <path>...  # report every file under a path that does not check
+cagara check [--json] [path]...  # report every file under a path (default: `.`) that does not check
 cagara build [--json] [--out DIR] [--param NAME=VALUE]… [--bind] <path>...
                                  # every root query under a path, as SQL or JSON
 cagara lsp                       # language server over stdio
@@ -2315,7 +2336,7 @@ Run this in order before returning a file.
 ## 13. Suggested prompt skeleton for an orchestrator
 
 ```text
-You are writing Cagara 0.6.0. Read CAGARA.md in full before answering.
+You are writing Cagara 0.7.0. Read CAGARA.md in full before answering.
 Write one complete .cagara file, not a fragment and not SQL.
 Use only names and forms listed in CAGARA.md.
 Define every table with a closed `query { ... }` annotation.

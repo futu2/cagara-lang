@@ -398,6 +398,10 @@ fn json_document(built: &[Built], dialect: Dialect, diagnostics: &[Found]) -> St
         .collect();
     let diagnostics: Vec<serde_json::Value> = diagnostics.iter().map(Found::value).collect();
     serde_json::to_string_pretty(&serde_json::json!({
+        // The document's shape is a contract: a build system parses this
+        // instead of running a second parser over the SQL. Bump the number when
+        // a field is removed or its meaning changes; adding a field keeps it.
+        "version": 1,
         "dialect": cagara_sql::dialect::name(dialect),
         "files": files,
         "diagnostics": diagnostics,

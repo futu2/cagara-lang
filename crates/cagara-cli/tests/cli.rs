@@ -1162,6 +1162,8 @@ fn check_reports_a_whole_tree() {
     let line = lines[0];
     assert!(line.starts_with('{') && line.ends_with('}'), "{line}");
     assert!(line.contains("\"severity\":\"error\""), "{line}");
+    // The kind is the machine-readable identity; the message is wording.
+    assert!(line.contains("\"kind\":\"unknown-column\""), "{line}");
     assert!(
         line.contains("\"line\":2") && line.contains("\"column\":18"),
         "{line}"

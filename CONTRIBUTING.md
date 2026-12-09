@@ -21,15 +21,17 @@ cargo install cargo-nextest --locked     # or: cargo binstall cargo-nextest
 
 ### Why nextest, and only nextest
 
-`cargo test` runs the workspace's 25 test *binaries* one after another, so a single
-slow binary holds the run while the other cores idle: 113 s on a sixteen-core
-machine. `cargo nextest run --workspace` runs each test in its own process and the
-binaries concurrently, and takes **66 s** for the same 909 tests. It also reports
+`cargo test` runs the workspace's **21 test binaries** one after another, so a
+single slow binary holds the run while the other cores idle.
+`cargo nextest run --workspace` runs each test in its own process and the binaries
+concurrently, which is about a third faster on the same machine, and it reports
 each failure with its own captured output instead of interleaving everything.
 
-Those two numbers are machine-dependent; the *ratio* is the point, and the counts
-to keep in step are the two in this paragraph (`cargo nextest list --workspace`
-prints the test count, and its `--list-type binaries-only` the binary count).
+Read the counts rather than trusting this paragraph: `cargo nextest list --workspace`
+prints the test count (971 at 0.7.0) and `--list-type binaries-only` the binary count
+(21). Update both when a suite is added or removed — a stale count here is a small
+lie that the next reader has no way to detect. Timings are machine-dependent and are
+deliberately not repeated: the ratio between the two runners is the point.
 
 One runner is the point. A local run and a CI run should mean the same thing, and
 two runners drift: a test that passes under one and fails under the other is a test
@@ -44,10 +46,11 @@ cargo nextest run --no-fail-fast       # every failure, not just the first
 ```
 
 `.config/nextest.toml` caps two test groups. The cap is a *measured throughput
-tuning*, not only a safety valve: the full workspace takes 62 s at `lsp = 2`, 56 s
-at 4, and 116 s at 8, because eight language-server processes leave nothing for the
-other fourteen binaries. The language-server tests also wait on a wall-clock window
-for the server to publish, so uncapped they fail for scheduling reasons.
+tuning*, not only a safety valve: an uncapped run starts enough language-server
+processes to leave nothing for the other binaries, and the full workspace takes
+about twice as long as it does at the cap. The language-server tests also wait on a
+wall-clock window for the server to publish, so uncapped they fail for scheduling
+reasons.
 
 ### The one gap: doctests
 
@@ -96,9 +99,11 @@ CAGARA_ENGINES=sqlite,duckdb CAGARA_REQUIRE_ENGINES=1 \
   cargo nextest run -p cagara-sql --test engines --locked
 ```
 
-The other three engines still need downloads and servers, so the `rust` job stays
-engine-free and sets `CAGARA_NO_ENGINES=1`; the full five-engine matrix is the local
-run above. See "What CI runs" in `docs/ENGINE-TESTS.md`.
+The other engines still need downloads and servers, so the `rust` job stays
+engine-free and sets `CAGARA_NO_ENGINES=1`. PGlite and the Python-sqlglot emulation
+run nightly (`.github/workflows/nightly.yml`), together with a long fuzz sweep; the
+full five-engine matrix including Trino and MariaDB is the local run above. See
+"What CI runs" in `docs/ENGINE-TESTS.md`.
 
 The pipeline snapshot is updated deliberately:
 

@@ -63,7 +63,8 @@ const USAGE: &str =
        cagara doc <path...|-> [--json]   the reference a file carries in `---` comments
        cagara doc --prelude              the built-in prelude, documented
        cagara doc <path...> --check      list definitions with no doc comment (warns only)
-       cagara check [--json] <path>...    report every file under `path` that does not check
+       cagara check [--json] [path]...   report every file under `path` that does not check
+                                         (default: the working directory)
        cagara build [--json] [--out DIR] [--dialect NAME] [--param NAME=VALUE]… [--bind]
                     [--pretty] [--optimize] <path>...
                                          every root query under `path`, as SQL or JSON
@@ -105,7 +106,37 @@ macro_rules! eprint {
 pub(crate) use eprint;
 
 fn main() -> ExitCode {
-    match main_inner() {
+    // Every command runs on a thread with the compiler's documented stack
+    // (`cagara_hir::COMPILATION_STACK`), because the work is recursive in the
+    // program rather than in a depth counter: checking a chain of definitions,
+    // reducing them, and walking the generated SQL with `sqlglot`'s recursive
+    // `Expr::transform`. A spawned thread's default is 2 MiB, which a debug build
+    // overflows on a `where` of forty terms — and a stack overflow aborts the
+    // process instead of producing a diagnostic. Wrapping the whole command means
+    // the single-file path, `build`, `doc` and `lsp` all get the same budget as
+    // `check`'s workers instead of whatever the platform's main stack happens to
+    // be.
+    let spawned = std::thread::Builder::new()
+        .name("cagara".into())
+        .stack_size(cagara_hir::COMPILATION_STACK)
+        .spawn(main_inner);
+    match spawned {
+        Ok(handle) => match handle.join() {
+            Ok(result) => finish(result),
+            // A panic keeps its exit status and its hook's message: this thread
+            // is not the place to swallow one.
+            Err(payload) => std::panic::resume_unwind(payload),
+        },
+        // The thread could not be created at all. Running on the current stack is
+        // better than refusing a command that would otherwise work; the budget
+        // above is a guarantee where the OS allows one, not a precondition.
+        Err(_) => finish(main_inner()),
+    }
+}
+
+/// The exit status of a finished command, from its `io::Result<ExitCode>`.
+fn finish(result: std::io::Result<ExitCode>) -> ExitCode {
+    match result {
         Ok(code) => code,
         // A closed reader (`cagara file.cagara | head`) ends the output, not
         // the exit status.

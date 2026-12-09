@@ -37,21 +37,22 @@ Counted from the source; the guardrails below keep the important ones visible.
 
 | Surface | Count | Where it lives |
 |---|---|---|
-| kernel primitives | **30** | `crates/cagara-hir/src/primitive.rs` (`PRIMS`) |
-| contract primitives (typed by the checker) | **9** | `Prim::contract` |
-| row stages (recorded for diagnostics/lowering) | **13** | `Prim::stage` |
+| kernel primitives | **31** | `crates/cagara-hir/src/primitive.rs` (`PRIMS`) |
+| contract primitives (typed by the checker) | **10** | `Prim::contract` |
+| row stages (recorded for diagnostics/lowering) | **14** | `Prim::stage` |
 | infix operators | **20** | `crates/cagara-syntax/src/ops.rs` (`FIXITY`) |
-| signature type constructors | **31** | `crates/cagara-hir/src/check/reduce.rs` (`CONS`) |
-| deferred constraints | **10** | `check/ty.rs` (`Cons`) |
+| signature type constructors | **34** | `crates/cagara-hir/src/check/reduce.rs` (`CONS`) |
+| deferred constraints | **12** | `check/ty.rs` (`Cons`) |
 | prelude files | **9** | `crates/cagara-syntax/src/lib.rs` (`PRELUDE_SRC`) |
 
 The difference between the two stage counts is the point: every stage is
-*recorded*, so diagnostics and lowering can find it, but only the seven stages
+*recorded*, so diagnostics and lowering can find it, but only the eight stages
 whose row rule cannot be written as a signature are *typed* by the checker — the
 other six (`unnest`, `rename`, `order`, `limit`, `offset`, `distinct`) get their
-rows from their prelude signatures. The two combines are typed by constraints.
-Keeping the two classifications apart is what lets the contract table stay
-small.
+rows from their prelude signatures. The two combines (join and set) are typed by
+constraints as well, which is why the contract count is ten while the typed
+stages are eight. Keeping the two classifications apart is what lets the contract
+table stay small.
 
 ## Removed under this rule
 

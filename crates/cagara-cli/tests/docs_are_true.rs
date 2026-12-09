@@ -93,6 +93,29 @@ fn doc_name(path: &Path) -> String {
         .join("/")
 }
 
+/// Copy the data files a documented example reads beside it.
+///
+/// The examples are compiled from a temporary directory, so a reader example
+/// needs the file it names. The fixtures are shared with `doc_blocks.rs`.
+fn provision_data(dir: &Path) {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).expect("create data directory");
+        for entry in std::fs::read_dir(from).expect("read doc-data") {
+            let entry = entry.expect("read doc-data entry");
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).expect("copy data fixture");
+            }
+        }
+    }
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/doc-data"),
+        dir,
+    );
+}
+
 /// Run the compiler over one block, in a scratch file.
 fn checks(block: &str, dir: &Path, index: usize) -> bool {
     let file = dir.join(format!("block{index}.cagara"));
@@ -116,6 +139,7 @@ fn broken_blocks() -> BTreeSet<String> {
         .prefix("cagara-docs-")
         .tempdir()
         .expect("create temp dir");
+    provision_data(dir.path());
     let mut out = BTreeSet::new();
     for path in documents() {
         let src = std::fs::read_to_string(&path).expect("read a document");

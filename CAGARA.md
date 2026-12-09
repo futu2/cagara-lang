@@ -903,7 +903,74 @@ A `list` column needs at least one non-NULL row: the SQL array type of an
 all-NULL or empty list column cannot be spelled portably, so that table is
 refused with a message saying so.
 
-### 5.1.2 `param`
+### 5.1.2 Reading rows from a data file
+
+`values (csv "data/ids.csv")` is the same table, with its rows taken from a file.
+Four readers name a format — `csv`, `json`, `toml` and `yaml` — and each takes
+one string literal: the file's path, resolved against the directory of the file
+that writes the call, exactly as `import` is.
+
+```cagara
+ids = values (csv "data/ids.csv")
+
+main = ids & where (.cino == "170290003760669") & select { .cino }
+```
+
+The reader yields the records themselves, not a table: it is what `values`
+takes as its argument. The compiler reads the file and replaces the call with
+those records, so everything after that point is ordinary `values`: the columns and their types
+are inferred, the table fuses, joins and aggregates like any other, and the rows
+are embedded in the SQL. The file is never read at run time. No annotation is
+needed; one that is written is checked against the inferred row like any other
+`values` annotation.
+
+What each format means for a cell:
+
+| reader | shape | a cell |
+|---|---|---|
+| `csv` | a header record, then one record per row | always `string`; an empty unquoted cell is `nothing`, a quoted empty cell (`""`) is the empty string |
+| `json` | an array of objects | `int`, `float`, `bool`, `string`, `nothing` (`null`), or a `list` |
+| `toml` | one array of tables, under any key (`[[row]]`) | as JSON; a TOML datetime is a `string` |
+| `yaml` | a sequence of mappings | as JSON; booleans are `true`/`false` only, so `y` and `on` are strings |
+
+CSV carries no type, and the compiler does not guess one: a column of account
+numbers stays `string` because `"00123"` and `123` are different accounts.
+Convert where the query needs a number or a date with `toInt`, `toFloat`,
+`toDate` or `toTimestamp`.
+
+The rest is one rule for every format:
+
+- The columns are the header, or the union of the objects' keys in first-seen
+  order. A key missing from one object is `nothing` in that row.
+- A column with a `nothing` is a `maybe`; its other values are `just x`, as if
+  written by hand. A column that is `nothing` in every row has no type to infer,
+  so annotate the definition:
+  `t : query { note = maybe string } = values (json "rows.json")`.
+- A column that holds a whole number in one row and a fractional one in another
+  is `float`. A column that mixes text with numbers, or a list with a scalar, is
+  refused: a column has one type.
+- A cell that is an array is a `list`. An empty array is refused — the language
+  cannot write a list with no element type — and an object inside a cell is
+  refused: a column holds scalars or lists of them.
+- A column name must be an identifier (`party`, `_id`, `case`); rename a header
+  like `customer number` in the file.
+- The path is a literal, and the names are call forms rather than prelude
+  functions: a module that defines its own `csv` shadows the reader in that
+  module.
+
+A file that does not exist, cannot be read, or does not parse is a diagnostic at
+the call, naming the resolved path and the row or column when there is one:
+
+```text
+q.cagara:1:13: error: cannot read csv data file `data/ids.csv` (resolved to
+  `/work/data/ids.csv`): No such file or directory (os error 2)
+```
+
+The file is a source of the query: `cagara` and `cagara build` re-read it on the
+next run, and the language server re-reads it on the next save or watched-file
+event.
+
+### 5.1.3 `param`
 
 `(param "name" : t)` is a value the **run** supplies: the string is the
 parameter's name and the ascription is its type.

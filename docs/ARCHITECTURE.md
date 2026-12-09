@@ -1,8 +1,10 @@
 # Compiler architecture
 
 Cagara is a compile-time functional language whose result is a typed SQL
-relation. A source program is reduced to a relation; it is never run against
-data by the compiler.
+relation. A source program is reduced to a relation; the compiler never executes
+the query. The one data it reads is a literal data file a `values` reader names
+(`values (csv "ids.csv")`), and it reads it to embed rows, not to answer a
+question about them.
 
 ```text
 source
@@ -38,6 +40,14 @@ normalizer produces aliases, closures, labels, scalar expressions, and
 relational nodes. A `values` source is the one node that also carries data: its
 constant rows are checked and erased into `Rel::Values`, which the SQL backend
 renders as a union of one-row `SELECT`s.
+
+A data reader (`csv`, `json`, `toml`, `yaml`) is a **source lowering**, not a
+primitive: while the module is parsed, `values (csv "ids.csv")` is replaced by
+the records the file holds, so the checker and every later pass see an ordinary
+`values` table and infer its row. Reading the file stays outside salsa, like
+loading an import; the text is a salsa `DataFile` input and a per-format query
+parses it once per content, so a data edit invalidates only the modules whose
+readers name that file.
 
 The relational arena is the only place that constructs a query node. Every
 constructor computes its output row and checks its own rule: predicates and

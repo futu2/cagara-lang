@@ -242,7 +242,9 @@ impl Builder {
         };
         if let Some((field, _)) = row.iter().find(|(_, ty)| !ty.is_concrete()) {
             return Err(Error::new(format!(
-                "column `{field}` of a `values` table needs a concrete SQL value type"
+                "column `{field}` of a `values` table needs a concrete SQL value type; if every \
+                 row holds `nothing`, give the definition a closed type, e.g. \
+                 `t : query {{ {field} = maybe string }} = …`"
             ))
             .at(origin));
         }

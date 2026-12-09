@@ -64,6 +64,7 @@ fn compile_blocks(label: &str, blocks: &[String]) {
         .prefix("cagara-doc-blocks-")
         .tempdir()
         .expect("create temp dir");
+    provision_data(dir.path());
 
     for (i, block) in blocks.iter().enumerate() {
         let file = dir.path().join(format!("block-{i:02}.cagara"));
@@ -77,6 +78,32 @@ fn compile_blocks(label: &str, blocks: &[String]) {
             block
         );
     }
+}
+
+/// Copy the tiny data files a documented example reads into the scratch
+/// directory it is compiled in.
+///
+/// A block is compiled from a temporary directory, so `csv "data/ids.csv"` in
+/// `CAGARA.md` needs the file beside it. The fixtures live under
+/// `tests/doc-data`, with their directory shape, so an example can name a path
+/// the way a project would.
+fn provision_data(dir: &Path) {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).expect("create data directory");
+        for entry in std::fs::read_dir(from).expect("read doc-data") {
+            let entry = entry.expect("read doc-data entry");
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).expect("copy data fixture");
+            }
+        }
+    }
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/doc-data"),
+        dir,
+    );
 }
 
 fn run(file: &Path) -> Output {
@@ -139,6 +166,7 @@ fn the_readme_example_compiles_and_matches_its_sql() {
         .prefix("cagara-readme-")
         .tempdir()
         .expect("create temp dir");
+    provision_data(dir.path());
     let file = dir.path().join("readme.cagara");
     std::fs::write(&file, &blocks[0]).expect("write README example");
     let out = run(&file);

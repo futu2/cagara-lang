@@ -161,6 +161,47 @@ One edge is refused: a `list` column whose rows are all NULL (including an
 empty table) has no array type the SQL can spell portably, so write a row with
 a real list value.
 
+### A table made of a data file's rows
+
+A list too large to keep in the source can live in a data file. `csv`, `json`,
+`toml` and `yaml` each read one file at compile time and become the rows of a
+`values` table:
+
+```cagara
+ids = values (csv "data/ids.csv")
+
+main = ids & where (.cino == "170290003760669") & select { .cino }
+```
+
+The call is replaced by the records the file holds, so everything downstream is
+an ordinary `values`: no annotation is needed, the columns and types are
+inferred, and the rows are embedded in the SQL — the file is read at compile
+time, never at run time. The path is resolved against the directory of the file
+that writes the call, the same rule an `import` uses.
+
+CSV has no types: every cell is a `string`, an empty unquoted cell is `nothing`,
+and a quoted empty cell (`""`) is the empty string. A column of account numbers
+therefore stays text, and the query converts with `toInt`, `toFloat`, `toDate`
+or `toTimestamp` where it needs a number or a date. JSON, TOML and YAML carry
+types, and an array cell is a `list`.
+
+The columns are the header or the union of the objects' keys, in first-seen
+order; a key missing from one object is `nothing` in that row. A column with any
+`nothing` becomes a `maybe` and its other values are `just x`, exactly as if
+written by hand. A column that is `nothing` in every row has no type to infer,
+so annotate the definition:
+`t : query { note = maybe string } = values (json "rows.json")`.
+
+A column has one type: a whole number beside a fractional one promotes the
+column to `float`, while text beside a number is refused. An empty list cell is
+refused too, because the language cannot write a list with no element type. A
+file that cannot be read or parsed is a diagnostic at the call, naming the file
+and the row or column.
+
+The file is a source of the query: `cagara` and `cagara build` read it on the
+next run, and the language server re-reads it on the next save or watched-file
+event.
+
 The scalar types are:
 
 | Type | SQL equivalent | Notes |

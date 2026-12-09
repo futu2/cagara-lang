@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A `values` table can come from a data file.** `values (csv "ids.csv")` —
+  also `json`, `toml` and `yaml` — reads the file at compile time and embeds
+  its rows in the SQL, inferring the columns and types. CSV cells are text;
+  the typed formats keep their scalars, with `null` as `nothing` and a
+  `maybe` column when any row is absent. The path is relative to the writing
+  file, and saving the file changes the query.
+
 ## 0.7.0 — 2026-12-09
 
 - **Every command runs compilation on a thread with a documented stack.** A

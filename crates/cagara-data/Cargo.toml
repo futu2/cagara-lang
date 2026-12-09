@@ -1,0 +1,17 @@
+[package]
+name = "cagara-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# `preserve_order` is what makes a column keep the file's order instead of the
+# alphabet's: every row of a record must name its columns in one order, and the
+# order the file gives is the one a reader can predict.
+serde_json = { workspace = true, features = ["preserve_order"] }
+# `default-features = false` drops the serializer and the comment wrappers; a
+# data file is read, never written.
+serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
+toml = { workspace = true, features = ["preserve_order"] }

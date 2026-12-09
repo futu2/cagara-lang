@@ -28,8 +28,8 @@ concurrently, which is about a third faster on the same machine, and it reports
 each failure with its own captured output instead of interleaving everything.
 
 Read the counts rather than trusting this paragraph: `cargo nextest list --workspace`
-prints the test count (971 at 0.7.0) and `--list-type binaries-only` the binary count
-(21). Update both when a suite is added or removed — a stale count here is a small
+prints the test count (1019 in this checkout) and `--list-type binaries-only` the
+binary count (28). Update both when a suite is added or removed — a stale count here is a small
 lie that the next reader has no way to detect. Timings are machine-dependent and are
 deliberately not repeated: the ratio between the two runners is the point.
 

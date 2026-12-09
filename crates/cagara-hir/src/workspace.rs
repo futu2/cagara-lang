@@ -2,9 +2,9 @@
 //! Parsing goes through the salsa `parse_module` query.
 
 use crate::compile::Compilation;
-use crate::db::{Database, DefAst, DefInput, ModuleInput, SourceFile};
+use crate::db::{DataFile, DataFiles, Database, DefAst, DefInput, ModuleInput, SourceFile};
 use crate::incremental::CachedCompilation;
-use crate::lower::{parse_module, ParsedModule};
+use crate::lower::{parse_module, DataRef, ParsedModule};
 use crate::resolve::{module_own, module_scope};
 use cagara_syntax::ast::{Def, Import, Module, Span, TypeExpr};
 use salsa::Setter;
@@ -36,6 +36,10 @@ struct ProbeSlot {
     defs: Vec<DefInput>,
     /// The text each of those inputs was parsed from (see `LoadedModule`).
     def_sources: Vec<Box<str>>,
+    /// The data generation the kept definitions were parsed against. A data
+    /// edit changes an expanded body without changing the probe's text, so the
+    /// reused inputs would otherwise keep the old rows.
+    generation: u64,
 }
 
 /// The first line that turns the implicit prelude import off.
@@ -90,6 +94,13 @@ pub struct LoadedModule {
     pub path: PathBuf,
     pub text: String,
     pub module: Module,
+    /// Every data reader call in the module, in source order. The paths are
+    /// resolved against this file's directory; a call whose file is not loaded
+    /// is retried when one appears.
+    data_refs: Vec<DataRef>,
+    /// The data files whose rows were read into this parse. A change to one of
+    /// them re-parses this module, even though its own text did not change.
+    data_used: Vec<PathBuf>,
     /// This module's definitions as salsa inputs, in source order. Reused
     /// across edits so a body change leaves every other definition — and every
     /// check that read only those — memoized (see `Workspace::sync_defs`).
@@ -398,6 +409,21 @@ pub struct Workspace {
     /// Unsaved contents supplied by an editor. These take precedence over
     /// files on disk while imports are loaded.
     overlays: HashMap<PathBuf, String>,
+    /// Loaded data files by resolved path.
+    data_files: HashMap<PathBuf, DataFile>,
+    /// What each data file looked like when it was read, keyed like
+    /// `data_files`. `None` for a file that came from an editor overlay, which
+    /// has no disk state to compare against.
+    data_disk: HashMap<PathBuf, Option<DiskStamp>>,
+    /// The data files that could not be read, with the reason, keyed by
+    /// resolved path. A later reload (or a save that creates the file) retries
+    /// these, the way a created library satisfies a failed import.
+    data_missing: HashMap<PathBuf, String>,
+    /// The shared salsa input every `SourceFile` points at.
+    data_input: DataFiles,
+    /// Bumped whenever the data input is written, so a parse taken before a
+    /// load is known to be stale and is re-taken.
+    data_generation: u64,
     /// One throwaway module input, reused for speculative column probes (see
     /// [`Workspace::probe_fields`]).
     probe: Option<ProbeSlot>,
@@ -428,8 +454,10 @@ pub struct Workspace {
 
 impl Workspace {
     fn empty() -> Self {
+        let db = Database::default();
+        let data_input = DataFiles::new(&db, Vec::new(), Vec::new());
         let mut ws = Workspace {
-            db: Database::default(),
+            db,
             files: HashMap::new(),
             modules: Vec::new(),
             root: 0,
@@ -440,6 +468,11 @@ impl Workspace {
             by_path: HashMap::new(),
             stack: Vec::new(),
             overlays: HashMap::new(),
+            data_files: HashMap::new(),
+            data_disk: HashMap::new(),
+            data_missing: HashMap::new(),
+            data_input,
+            data_generation: 0,
             probe: None,
             compile_cache: RefCell::new(HashMap::new()),
             previous_compile_cache: RefCell::new(HashMap::new()),
@@ -535,6 +568,13 @@ impl Workspace {
             .map(|(p, text)| (p.clone(), text.clone()))
             .collect();
         for (p, text) in overlays {
+            // A data file open in the editor is not a module: its text was
+            // already used by whichever module's reader named it, and parsing
+            // `cino,name` as Cagara would publish a syntax error for a file the
+            // user is not editing as source.
+            if ws.data_files.contains_key(&p) {
+                continue;
+            }
             ws.add(p, text);
         }
         ws.rebuild_diags();
@@ -614,6 +654,211 @@ impl Workspace {
         (out, snapshot)
     }
 
+    /// Load the data files a module's reader calls name.
+    ///
+    /// Returns whether anything was loaded or failed, which means the parse
+    /// that found the calls has to be taken again: it reported every one of
+    /// them missing.
+    fn load_refs(&mut self, refs: &[DataRef]) -> bool {
+        let mut changed = false;
+        for reader in refs {
+            if self.data_files.contains_key(&reader.path)
+                || self.data_missing.contains_key(&reader.path)
+            {
+                continue;
+            }
+            match self.read_data(&reader.path) {
+                Ok((text, stamp)) => {
+                    let file = DataFile::new(&self.db, text);
+                    self.data_files.insert(reader.path.clone(), file);
+                    self.data_disk.insert(reader.path.clone(), stamp);
+                    changed = true;
+                }
+                Err(reason) => {
+                    self.data_missing.insert(reader.path.clone(), reason);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.publish_data_files();
+        }
+        changed
+    }
+
+    /// Read one data file, preferring an editor's unsaved buffer.
+    ///
+    /// The returned stamp is `None` for an overlay, which has no disk state a
+    /// later `reload_from_disk` could compare — its content is whatever the
+    /// editor last sent.
+    fn read_data(&self, path: &Path) -> Result<(String, Option<DiskStamp>), String> {
+        if let Some(text) = self.overlays.get(path) {
+            return Ok((text.clone(), None));
+        }
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok((
+                cagara_syntax::strip_bom(&text).to_string(),
+                disk_stamp(path),
+            )),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// Write the loaded and missing data files into the shared salsa input.
+    ///
+    /// Equalities are compared before writing so that a load that changed
+    /// nothing does not invalidate every parse in the workspace.
+    fn publish_data_files(&mut self) {
+        let mut entries: Vec<(PathBuf, DataFile)> = self
+            .data_files
+            .iter()
+            .map(|(path, file)| (path.clone(), *file))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut missing: Vec<(PathBuf, String)> = self
+            .data_missing
+            .iter()
+            .map(|(path, reason)| (path.clone(), reason.clone()))
+            .collect();
+        missing.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut dirtied = false;
+        if self.data_input.entries(&self.db) != &entries {
+            self.data_input.set_entries(&mut self.db).to(entries);
+            dirtied = true;
+        }
+        if self.data_input.missing(&self.db) != &missing {
+            self.data_input.set_missing(&mut self.db).to(missing);
+            dirtied = true;
+        }
+        if dirtied {
+            self.data_generation += 1;
+        }
+    }
+
+    /// Re-read the data files that moved, then re-parse the modules that read
+    /// them.
+    ///
+    /// A data file is a source of a compiled query exactly as a `.cagara` file
+    /// is, so a save to it has to reach the SQL a build would print. Only the
+    /// modules whose reader calls name a changed file are touched: a project
+    /// of hundreds of modules pays for the one data file that moved.
+    fn reload_data_files(&mut self) {
+        let mut changed: HashSet<PathBuf> = HashSet::new();
+        let stamps: Vec<(PathBuf, Option<DiskStamp>)> = self
+            .data_disk
+            .iter()
+            .map(|(path, stamp)| (path.clone(), *stamp))
+            .collect();
+        for (path, was) in stamps {
+            // `None` is an overlay: its text arrives through `add_buffer`, not
+            // from the disk, and comparing it to a `stat` would call it changed
+            // on every event forever.
+            let Some(was) = was else {
+                continue;
+            };
+            if disk_stamp(&path) == Some(was) {
+                continue;
+            }
+            match self.read_data(&path) {
+                Ok((text, stamp)) => {
+                    let file = self.data_files[&path];
+                    if file.text(&self.db) != &text {
+                        file.set_text(&mut self.db).to(text);
+                        changed.insert(path.clone());
+                    }
+                    self.data_disk.insert(path.clone(), stamp);
+                }
+                Err(reason) => {
+                    self.data_files.remove(&path);
+                    self.data_disk.remove(&path);
+                    self.data_missing.insert(path.clone(), reason);
+                    changed.insert(path.clone());
+                }
+            }
+        }
+        // A file that did not exist when the module was loaded may exist now —
+        // created by a generator, or restored — and the reader that named it
+        // must stop being an error.
+        let missing: Vec<PathBuf> = self.data_missing.keys().cloned().collect();
+        for path in missing {
+            if let Ok((text, stamp)) = self.read_data(&path) {
+                let file = DataFile::new(&self.db, text);
+                self.data_files.insert(path.clone(), file);
+                self.data_disk.insert(path.clone(), stamp);
+                self.data_missing.remove(&path);
+                changed.insert(path);
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        self.publish_data_files();
+        self.refresh_data_dependents(&changed);
+    }
+
+    /// Re-parse every module that reads one of `changed`, then rebuild `diags`.
+    fn refresh_data_dependents(&mut self, changed: &HashSet<PathBuf>) {
+        let affected: Vec<usize> = (0..self.modules.len())
+            .filter(|&m| {
+                let module = &self.modules[m];
+                module.data_used.iter().any(|path| changed.contains(path))
+                    || module
+                        .data_refs
+                        .iter()
+                        .any(|reader| changed.contains(&reader.path))
+            })
+            .collect();
+        for m in affected {
+            self.refresh_module_data(m);
+        }
+        self.rebuild_diags();
+    }
+
+    /// Re-parse one module after its data changed and replace its definitions.
+    ///
+    /// Every definition is rebuilt rather than reused: the expanded body is
+    /// derived from the data, and `sync_defs` compares source text, which did
+    /// not move. The parse is cheap relative to the checks it invalidates, and
+    /// a data edit is not a keystroke.
+    fn refresh_module_data(&mut self, m: usize) {
+        let file = *self.inputs[m].file(&self.db);
+        let parsed = parse_module(&self.db, file).clone();
+        let path = self.modules[m].path.clone();
+        let text = self.modules[m].text.clone();
+        let (defs, def_sources) = self.sync_defs(&[], &[], &parsed.module.defs, &text);
+        self.inputs[m].set_defs(&mut self.db).to(defs.clone());
+        let own = self.modules[m].own.clone();
+        self.file_diags[m] = file_diags(&path, &text, &parsed, &own);
+        let module = &mut self.modules[m];
+        module.module = parsed.module;
+        module.data_refs = parsed.data_refs;
+        module.data_used = parsed.data_used;
+        module.defs = defs;
+        module.def_sources = def_sources;
+        self.invalidate_compile_caches_hard(m);
+        self.needs_publish.insert(m);
+    }
+
+    /// Drop every compilation that can see `m`, keeping nothing for reuse.
+    ///
+    /// A data edit changes an expanded body without changing the definition's
+    /// source text, and the reuse proof (`DefinitionFacts`) is built from that
+    /// text and the checker's facts — neither of which sees a literal. Reuse
+    /// would therefore hand back the old rows. A data edit is rare and a full
+    /// rebuild of the roots that read the file is the honest price.
+    fn invalidate_compile_caches_hard(&mut self, m: usize) {
+        let stale: Vec<usize> = (0..self.modules.len())
+            .filter(|&root| self.reaches(root, m))
+            .collect();
+        let mut cache = self.compile_cache.borrow_mut();
+        let mut previous = self.previous_compile_cache.borrow_mut();
+        for root in stale {
+            cache.remove(&root);
+            previous.remove(&root);
+            self.needs_publish.insert(root);
+        }
+    }
+
     /// Re-read every module that came from disk, keeping the salsa database.
     ///
     /// A save or a watched-file event may have changed a file that is not open
@@ -666,6 +911,7 @@ impl Workspace {
                 Err(_) => return false,
             }
         }
+        self.reload_data_files();
         true
     }
 
@@ -688,6 +934,17 @@ impl Workspace {
         // A BOM is transport metadata; keep it out of every span and excerpt.
         let text = cagara_syntax::strip_bom(&text).to_string();
         self.overlays.insert(path.clone(), text.clone());
+        // A data file is not a module: its buffer is the file's content, and
+        // the modules whose reader calls name it are what has to be re-parsed.
+        if let Some(&file) = self.data_files.get(&path) {
+            self.data_disk.insert(path.clone(), None);
+            if file.text(&self.db) != &text {
+                file.set_text(&mut self.db).to(text);
+                let changed: HashSet<PathBuf> = [path].into_iter().collect();
+                self.refresh_data_dependents(&changed);
+            }
+            return true;
+        }
         // The graph links imports when a module is *added*: a module that failed to
         // import this path keeps an empty entry and a stale "cannot import"
         // diagnostic forever, because `set_source` changes text and not links.
@@ -782,6 +1039,32 @@ impl Workspace {
     pub fn drop_buffer(&mut self, path: &Path) -> bool {
         let path = normalize(path);
         self.overlays.remove(&path);
+        // Closing the tab of a data file goes back to the file on disk, for the
+        // same reason a closed `.cagara` document does.
+        if self.data_files.contains_key(&path) {
+            self.data_disk.remove(&path);
+            let mut changed: HashSet<PathBuf> = HashSet::new();
+            match self.read_data(&path) {
+                Ok((text, stamp)) => {
+                    let file = self.data_files[&path];
+                    if file.text(&self.db) != &text {
+                        file.set_text(&mut self.db).to(text);
+                        changed.insert(path.clone());
+                    }
+                    self.data_disk.insert(path.clone(), stamp);
+                }
+                Err(reason) => {
+                    self.data_files.remove(&path);
+                    self.data_missing.insert(path.clone(), reason);
+                    changed.insert(path.clone());
+                }
+            }
+            if !changed.is_empty() {
+                self.publish_data_files();
+                self.refresh_data_dependents(&changed);
+            }
+            return true;
+        }
         let Some(&m) = self.by_path.get(&path) else {
             return true;
         };
@@ -894,15 +1177,20 @@ impl Workspace {
         let root = self.inputs[self.root];
         let prelude = *root.prelude(&self.db);
         let imports = root.imports(&self.db).clone();
+        let root_file = *root.file(&self.db);
+        let base = root_file.base(&self.db).clone();
+        let files = *root_file.files(&self.db);
+        let generation = self.data_generation;
         let (file, input, previous_defs, previous_sources) = match &self.probe {
-            Some(slot) => (
+            Some(slot) if slot.generation == generation => (
                 slot.file,
                 slot.input,
                 slot.defs.clone(),
                 slot.def_sources.clone(),
             ),
+            Some(slot) => (slot.file, slot.input, Vec::new(), Vec::new()),
             None => {
-                let file = SourceFile::new(&self.db, text.to_string());
+                let file = SourceFile::new(&self.db, text.to_string(), base.clone(), files);
                 let input = ModuleInput::new(
                     &self.db,
                     self.modules.len(),
@@ -917,24 +1205,36 @@ impl Workspace {
                     input,
                     defs: Vec::new(),
                     def_sources: Vec::new(),
+                    generation,
                 });
                 (file, input, Vec::new(), Vec::new())
             }
         };
         // The root, and with it the imports a probe must see, may have changed
-        // since the slot was made.
+        // since the slot was made. Its directory too: a reader path is relative
+        // to the file the probe is standing in for.
         if *input.prelude(&self.db) != prelude {
             input.set_prelude(&mut self.db).to(prelude);
         }
         if input.imports(&self.db).as_slice() != imports.as_slice() {
             input.set_imports(&mut self.db).to(imports);
         }
+        if file.base(&self.db) != &base {
+            file.set_base(&mut self.db).to(base);
+        }
+        if *file.files(&self.db) != files {
+            file.set_files(&mut self.db).to(files);
+        }
         if file.text(&self.db) != text {
             file.set_text(&mut self.db).to(text.to_string());
         }
         // Re-read the definitions of the probe text: only the one the marker
         // sits in is new, so the rest of the module keeps its checks.
-        let parsed = parse_module(&self.db, file).clone();
+        let mut parsed = parse_module(&self.db, file).clone();
+        let refs = parsed.data_refs.clone();
+        if self.load_refs(&refs) {
+            parsed = parse_module(&self.db, file).clone();
+        }
         let (defs, sources) =
             self.sync_defs(&previous_defs, &previous_sources, &parsed.module.defs, text);
         if defs != previous_defs {
@@ -943,6 +1243,7 @@ impl Workspace {
         if let Some(slot) = &mut self.probe {
             slot.defs = defs;
             slot.def_sources = sources;
+            slot.generation = generation;
         }
         crate::check::probe_fields(&self.db, input)
     }
@@ -963,9 +1264,11 @@ impl Workspace {
         // A BOM is transport metadata; keep it out of every span and excerpt.
         let text = cagara_syntax::strip_bom(&text).to_string();
         self.stack.push(path.clone());
-        let file = SourceFile::new(&self.db, text.clone());
+        let base = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let file = SourceFile::new(&self.db, text.clone(), base, self.data_input);
         self.files.insert(path.clone(), file);
-        let parsed = parse_module(&self.db, file).clone();
+        let generation = self.data_generation;
+        let mut parsed = parse_module(&self.db, file).clone();
 
         // The prelude is imported implicitly — unless the file opts out with
         // `-- no prelude` on its first line. Opting out removes the *names*
@@ -984,6 +1287,16 @@ impl Workspace {
                 continue;
             };
             imports.push((imp.alias.clone(), self.inputs[target]));
+        }
+
+        // The imports' own parsers may have loaded data files, and this file's
+        // reader calls may name more. Both are loaded before the parse this
+        // module keeps is taken: the AST is data-expanded, so a parse taken
+        // before its files exist would say every reader was missing.
+        let refs = parsed.data_refs.clone();
+        let loaded = self.load_refs(&refs);
+        if loaded || self.data_generation != generation {
+            parsed = parse_module(&self.db, file).clone();
         }
 
         self.stack.pop();
@@ -1017,6 +1330,8 @@ impl Workspace {
             path,
             text,
             module: parsed.module,
+            data_refs: parsed.data_refs,
+            data_used: parsed.data_used,
             defs,
             def_sources,
             scope,
@@ -1049,10 +1364,18 @@ impl Workspace {
         let file = *self.inputs[m].file(&self.db);
         let previous = self.modules[m].text.clone();
         file.set_text(&mut self.db).to(text.clone());
-        let parsed = parse_module(&self.db, file).clone();
+        let mut parsed = parse_module(&self.db, file).clone();
         if imports(&parsed.module) != imports(&self.modules[m].module) {
             file.set_text(&mut self.db).to(previous);
             return false;
+        }
+        // An edit may name a data file for the first time. Load it before the
+        // parse this module keeps is taken, as `add` does.
+        let generation = self.data_generation;
+        let refs = parsed.data_refs.clone();
+        let loaded = self.load_refs(&refs);
+        if loaded || self.data_generation != generation {
+            parsed = parse_module(&self.db, file).clone();
         }
         // Only roots that can see `m` need recompiling; a document in a file
         // that shares no module with this one keeps its cached compilation.
@@ -1086,6 +1409,8 @@ impl Workspace {
         let md = &mut self.modules[m];
         md.text = text;
         md.module = parsed.module;
+        md.data_refs = parsed.data_refs;
+        md.data_used = parsed.data_used;
         md.defs = defs;
         md.def_sources = def_sources;
         md.line_starts = starts;
@@ -1308,6 +1633,20 @@ fn file_diags(
             )
         })
         .collect();
+    // A data reader's failures are the file's diagnostics, rendered at the call
+    // that named the file — the one line of this source the reader can edit.
+    for (span, message) in &parsed.data_errors {
+        out.push(make_diag_indexed(
+            path,
+            text,
+            &starts,
+            span.start as usize,
+            span.end as usize,
+            message.clone(),
+            DiagKind::Other,
+            Vec::new(),
+        ));
+    }
     let mut missing: Vec<(usize, &str)> = Vec::new();
     for (name, b) in own {
         if let Binding::Overloads(_, is) = b {

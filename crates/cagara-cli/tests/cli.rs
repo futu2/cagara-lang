@@ -1827,3 +1827,42 @@ fn an_annotated_join_alias_keeps_its_output_row_usable() {
     assert!(sql.contains("t1.id"), "{sql}");
     assert!(sql.contains("t2.n"), "{sql}");
 }
+
+/// A data reader embeds its file's rows in the SQL, as `values` does.
+#[test]
+fn a_data_file_is_embedded_in_the_sql() {
+    let dir = TempDir::new("data-reader");
+    std::fs::create_dir_all(dir.0.path().join("data")).unwrap();
+    std::fs::write(
+        dir.0.path().join("data/ids.csv"),
+        "cino\n170290003760669\n170290003710224\n",
+    )
+    .unwrap();
+    let f = dir.write(
+        "q.cagara",
+        "ids = values (csv \"data/ids.csv\")\nmain = ids & select { .cino }\n",
+    );
+    let out = cagara([f.as_os_str()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let sql = stdout(&out);
+    assert!(sql.contains("170290003760669"), "{sql}");
+    assert!(sql.contains("170290003710224"), "{sql}");
+    assert!(sql.contains("AS cino"), "{sql}");
+}
+
+/// A file the reader cannot read is a diagnostic at the call, with the path
+/// that was actually tried.
+#[test]
+fn a_missing_data_file_fails_with_the_resolved_path() {
+    let dir = TempDir::new("data-missing");
+    let f = dir.write(
+        "q.cagara",
+        "ids = values (csv \"data/nope.csv\")\nmain = ids\n",
+    );
+    let out = cagara([f.as_os_str()]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let message = stderr(&out);
+    assert!(message.contains("cannot read csv data file"), "{message}");
+    assert!(message.contains("data/nope.csv"), "{message}");
+    assert!(message.contains("resolved to"), "{message}");
+}

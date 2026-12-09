@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+cagara-data = { path = "../cagara-data" }
 salsa.workspace = true
 cagara-syntax.workspace = true
 unicode-width.workspace = true

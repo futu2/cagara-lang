@@ -350,6 +350,40 @@ mod consistency_tests {
         assert_eq!(cached, spans(&moved), "the reused spans are stale");
     }
 
+    /// An edit that changes how many expressions the file contains shifts every
+    /// `ExprId` below it. The checker keeps a definition whose own text is
+    /// unchanged, so its memoized tree and the freshly parsed body would disagree
+    /// about which node an id names — and the compiler, which reads the fresh
+    /// parse, would ask for the wrong node and report a compiler fault.
+    ///
+    /// The fixture is the shape that exposed it in `res/icmidle`: an edit removes
+    /// three expressions from a definition above the queries that use `group` and
+    /// `??`.
+    #[test]
+    fn an_edit_that_changes_the_expression_count_agrees_with_a_fresh_compile() {
+        let users = "users : query { id = int, name = string, email = maybe string } = \
+             table \"s\" \"u\"\n";
+        let before = format!(
+            "{users}\
+             base = users & update {{ id = lpad 10 (toString .id) \"0\" }}\n\
+             open = base & agg {{ id = group .id, n = count }}\n\
+             report = users & where ((.email ?? \"\") == \"x\")\n"
+        );
+        let after = format!(
+            "{users}\
+             base = users & update {{ id = (toString .id) }}\n\
+             open = base & agg {{ id = group .id, n = count }}\n\
+             report = users & where ((.email ?? \"\") == \"x\")\n"
+        );
+        assert!(messages(&before).is_empty(), "{:?}", messages(&before));
+        let edited = messages_after_edits(&[&before, &after]);
+        assert_eq!(edited, messages(&after));
+        assert!(
+            edited.iter().all(|m| !m.contains("internal error")),
+            "a computed id must not become a compiler fault: {edited:?}"
+        );
+    }
+
     #[test]
     fn an_edit_that_fixes_an_error_clears_it() {
         let broken = BASE.replace("select { id = .id }", "select { id = .nope }");

@@ -11,6 +11,12 @@ record: the reasoning, the alternatives, and the regression that pins each one.
   the typed formats keep their scalars, with `null` as `nothing` and a
   `maybe` column when any row is absent. The path is relative to the writing
   file, and saving the file changes the query.
+- **Editing an expression no longer breaks the definitions below it.** Adding
+  or removing an expression shifts every later `ExprId`, and the editor kept
+  unchanged definitions checked against the old numbering. After an edit, a
+  query below it could report an internal error such as `` `group` was applied
+  before it was given a value `` until the file was reopened. A kept definition
+  is now reused only while its body still starts at the same id.
 
 ## 0.7.0 — 2026-12-09
 

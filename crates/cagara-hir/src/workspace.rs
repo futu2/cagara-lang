@@ -617,6 +617,14 @@ impl Workspace {
     /// re-checked the whole file per character typed near the top. Spans are
     /// not part of what a definition *is*.
     ///
+    /// One part of the position *is*: its body's `ExprId`. The parser numbers
+    /// expressions in source order across the module, so adding or removing one
+    /// shifts every id below it. The checker's typed facts are keyed by those
+    /// ids and read the kept AST, while elaboration reads the freshly parsed
+    /// module, so keeping a definition whose body no longer starts at the same
+    /// id would make the two phases disagree about what `id` names — and report
+    /// a compiler fault through no fault of the program.
+    ///
     /// A definition kept this way holds the spans of the text it was parsed
     /// from, stale by exactly the distance it moved, and its memoized check
     /// holds them too. `module_check` moves them onto the current text when it
@@ -641,7 +649,20 @@ impl Workspace {
                     // what the comparison has to be against: the AST holds
                     // spans from that text, not from this one.
                     let unchanged = sources.get(i).is_some_and(|was| **was == *source);
-                    if !unchanged {
+                    // Kept only while its `ExprId`s still mean the same nodes.
+                    //
+                    // The parser numbers expressions in source order across the
+                    // whole module, so an edit that adds or removes one shifts
+                    // every id below it. The checker's facts are keyed by those
+                    // ids and the checker reads this kept AST, while the compiler
+                    // reads the freshly parsed module: if the two disagree about
+                    // what `id` names, elaboration resolves it to another
+                    // definition's node and reports a compiler fault instead of
+                    // compiling the program. The body's own id is the anchor —
+                    // when anything above the definition changed the expression
+                    // count, it moved by exactly that amount.
+                    let same_ids = unchanged && old.def(&self.db).0.body.id == def.body.id;
+                    if !same_ids {
                         old.set_def(&mut self.db).to(DefAst(def.clone()));
                     }
                     old

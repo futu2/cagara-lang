@@ -5,6 +5,8 @@ record: the reasoning, the alternatives, and the regression that pins each one.
 
 ## Unreleased
 
+## 0.7.1 — 2026-12-11
+
 - **sqlglot-rust is 0.13.2, and nested query blocks get the target's dialect in
   one pass.** The recursive `transform` proposed as
   [#64](https://github.com/protegrity/sql-glot-rust/pull/64) landed: derived

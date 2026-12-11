@@ -1,14 +1,13 @@
 //! Dialect rewriting for the whole statement.
 //!
-//! The IR and `sql` templates are ANSI. sqlglot's `dialects::transform` only
-//! rewrites the outermost SELECT's columns / WHERE / GROUP BY / HAVING, so
-//! this walks every block (derived tables, CTE bodies, set-operation
-//! branches, join inputs) and every expression slot (including ORDER BY and
-//! join ON), applying sqlglot's expression rewrites to each. String
-//! concatenation is lowered here: `||` means OR in MySQL, so the MySQL and
-//! T-SQL families get `CONCAT(a, b, ...)`. Cagara's date and string
-//! intrinsics (`CAGARA_*`) are lowered here too, for every dialect including
-//! ANSI.
+//! The IR and `sql` templates are ANSI. This walks every block (derived
+//! tables, CTE bodies, set-operation branches, join inputs) and every
+//! expression slot to lower Cagara's date/string intrinsics (`CAGARA_*`),
+//! spell string concatenation (`||` means OR in MySQL, so the MySQL and
+//! T-SQL families get `CONCAT(a, b, ...)`), and apply the rewrites that depend
+//! on the target's grammar. sqlglot's `dialects::transform` walks the same tree
+//! itself since 0.13.2, so it runs once, over the finished statement, rather
+//! than once per block.
 
 use crate::stage::transform_deep;
 use sqlglot_rust::ast::{
@@ -379,6 +378,19 @@ pub fn rewrite(stmt: Statement, to: Dialect) -> Result<Statement, String> {
         return Ok(stmt);
     };
     block(&mut sel, to)?;
+    if to == Dialect::Ansi {
+        return Ok(Statement::Select(sel));
+    }
+    // sqlglot 0.13.2's `transform` walks every block itself, so it runs once,
+    // over the finished statement, instead of once per block.
+    let Statement::Select(mut sel) =
+        sqlglot_rust::dialects::transform(&Statement::Select(sel), Dialect::Ansi, to)
+    else {
+        // sqlglot's transform is supposed to pass a SELECT back through; a
+        // future version that does not must be an error, not an empty block.
+        return Err("internal: dialect transform dropped a SELECT block".into());
+    };
+    trino_paging(&mut sel, to);
     Ok(Statement::Select(sel))
 }
 
@@ -564,36 +576,109 @@ fn block(sel: &mut SelectStatement, to: Dialect) -> Result<(), String> {
         }
     }
 
-    // Statement-level rewrites (LIMIT → TOP / FETCH, quoting) for this block.
-    // Expressions are already rewritten; sqlglot's pass over them is a no-op.
-    if to == Dialect::Ansi {
-        return Ok(());
-    }
-    let Statement::Select(s) = sqlglot_rust::dialects::transform(
-        &Statement::Select(std::mem::replace(sel, empty())),
-        Dialect::Ansi,
-        to,
-    ) else {
-        // sqlglot's transform is supposed to pass a SELECT back through; a
-        // future version that does not must be an error, not an empty block.
-        return Err("internal: dialect transform dropped a SELECT block".into());
-    };
-    *sel = s;
-    // Trino puts `OFFSET` *before* `LIMIT` — its grammar is `[ OFFSET n [ ROW |
-    // ROWS ] ] [ LIMIT n ]`, in that order — and sqlglot writes `LIMIT` then
-    // `OFFSET` for every target. `LIMIT 2 OFFSET 1` is a parse error there
-    // (`mismatched input 'OFFSET'`), so the pair is spelled with the standard
-    // clause instead: `OFFSET 1 FETCH FIRST 2 ROWS ONLY`, which the same
-    // generator writes in the right order and Trino reads. Only the pair needs
-    // it; a limit alone is `LIMIT n` and an offset alone is `OFFSET n`.
-    //
-    // After the transform, not before: the transform is what rewrites the
-    // statement into the target's own shape, and it turns `fetch_first` back
-    // into a `LIMIT` on the way in.
+    Ok(())
+}
+
+/// Spell a Trino-family `LIMIT … OFFSET …` pair with the standard clause.
+///
+/// Trino puts `OFFSET` *before* `LIMIT` — its grammar is `[ OFFSET n [ ROW |
+/// ROWS ] ] [ LIMIT n ]`, in that order — and sqlglot writes `LIMIT` then
+/// `OFFSET` for every target. `LIMIT 2 OFFSET 1` is a parse error there
+/// (`mismatched input 'OFFSET'`), so the pair is spelled with the standard
+/// clause instead: `OFFSET 1 FETCH FIRST 2 ROWS ONLY`, which the same generator
+/// writes in the right order and Trino reads. Only the pair needs it; a limit
+/// alone is `LIMIT n` and an offset alone is `OFFSET n`.
+///
+/// After the transform, not before: the transform rewrites the statement into
+/// the target's own shape, and it turns `fetch_first` back into a `LIMIT` on
+/// the way in. sqlglot's transform is recursive, so the fixup is too.
+fn trino_paging(sel: &mut SelectStatement, to: Dialect) {
     if trino(to) && sel.limit.is_some() && sel.offset.is_some() {
         sel.fetch_first = sel.limit.take();
     }
-    Ok(())
+    for cte in &mut sel.ctes {
+        trino_paging_stmt(&mut cte.query, to);
+    }
+    if let Some(from) = &mut sel.from {
+        trino_paging_source(&mut from.source, to);
+    }
+    for join in &mut sel.joins {
+        trino_paging_source(&mut join.table, to);
+        if let Some(on) = &mut join.on {
+            trino_paging_expr(on, to);
+        }
+    }
+    for item in &mut sel.columns {
+        if let SelectItem::Expr { expr, .. } = item {
+            trino_paging_expr(expr, to);
+        }
+    }
+    for e in [&mut sel.where_clause, &mut sel.having, &mut sel.qualify]
+        .into_iter()
+        .flatten()
+    {
+        trino_paging_expr(e, to);
+    }
+    for e in &mut sel.group_by {
+        trino_paging_expr(e, to);
+    }
+    for item in &mut sel.order_by {
+        trino_paging_expr(&mut item.expr, to);
+    }
+}
+
+fn trino_paging_stmt(stmt: &mut Statement, to: Dialect) {
+    match stmt {
+        Statement::Select(sel) => trino_paging(sel, to),
+        Statement::SetOperation(set) => {
+            trino_paging_stmt(&mut set.left, to);
+            trino_paging_stmt(&mut set.right, to);
+        }
+        _ => {}
+    }
+}
+
+fn trino_paging_source(source: &mut TableSource, to: Dialect) {
+    match source {
+        TableSource::Subquery { query, .. } => trino_paging_stmt(query, to),
+        TableSource::Lateral { source } => trino_paging_source(source, to),
+        TableSource::Pivot { source, .. } | TableSource::Unpivot { source, .. } => {
+            trino_paging_source(source, to);
+        }
+        TableSource::Table(_) | TableSource::TableFunction { .. } | TableSource::Unnest { .. } => {}
+    }
+}
+
+/// Reach the statements nested inside an expression (`EXISTS`, `IN`, scalar
+/// subqueries); `Expr::transform` covers the expression containers around them.
+fn trino_paging_expr(expr: &mut Expr, to: Dialect) {
+    let taken = std::mem::replace(expr, Expr::Null);
+    *expr = taken.transform(&|e| match e {
+        Expr::Subquery(mut query) => {
+            trino_paging_stmt(&mut query, to);
+            Expr::Subquery(query)
+        }
+        Expr::Exists {
+            mut subquery,
+            negated,
+        } => {
+            trino_paging_stmt(&mut subquery, to);
+            Expr::Exists { subquery, negated }
+        }
+        Expr::InSubquery {
+            expr,
+            mut subquery,
+            negated,
+        } => {
+            trino_paging_stmt(&mut subquery, to);
+            Expr::InSubquery {
+                expr,
+                subquery,
+                negated,
+            }
+        }
+        other => other,
+    });
 }
 
 /// The last thing done to a statement, after it is generated.

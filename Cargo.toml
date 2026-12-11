@@ -29,7 +29,7 @@ salsa = "=0.28.7"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.157"
 similar = "=3.2.1"
-sqlglot-rust = "=0.13.1"
+sqlglot-rust = "=0.13.2"
 toml = "=1.2.1"
 unicode-width = "=0.2.3"
 cagara-syntax = { path = "crates/cagara-syntax" }

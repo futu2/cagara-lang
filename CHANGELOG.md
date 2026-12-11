@@ -5,6 +5,16 @@ record: the reasoning, the alternatives, and the regression that pins each one.
 
 ## Unreleased
 
+- **sqlglot-rust is 0.13.2, and nested query blocks get the target's dialect in
+  one pass.** The recursive `transform` proposed as
+  [#64](https://github.com/protegrity/sql-glot-rust/pull/64) landed: derived
+  tables, CTE bodies, set-operation branches and subqueries inside expressions
+  are rewritten along with the outermost block, and a `CASE` around an `ILIKE`
+  no longer hides it from the pass. The backend now calls `transform` once per
+  statement instead of once per block; `block()` still walks the tree because
+  it lowers the `CAGARA_*` intrinsics. One spelling moves with the pin:
+  `listLength` on DuckDB says `LENGTH(xs)`, because sqlglot now maps `LEN` to
+  `LENGTH` for the targets that are not T-SQL.
 - **A `values` table can come from a data file.** `values (csv "ids.csv")` —
   also `json`, `toml` and `yaml` — reads the file at compile time and embeds
   its rows in the SQL, inferring the columns and types. CSV cells are text;

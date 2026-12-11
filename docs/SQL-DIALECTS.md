@@ -339,7 +339,7 @@ placeholder would be a guess about the client's API, not a fact about the SQL.
 ## Why the date and string intrinsics are spelled in Rust
 
 It is tempting to write the prelude's date and string operations as ANSI SQL
-and let `sqlglot-rust` transpile them. The pinned version (**0.13.1**) now does
+and let `sqlglot-rust` transpile them. The pinned version (**0.13.2**) now does
 most of it: `POSITION`/`STRPOS` take each target's function and argument order,
 SQLite gets `CURRENT_TIMESTAMP`, `GREATEST`/`LEAST` and a `STRFTIME`-based
 `EXTRACT` (including ClickHouse's `to*` forms and `dateDiff`), date arithmetic

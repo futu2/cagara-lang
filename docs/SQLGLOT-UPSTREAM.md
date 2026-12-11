@@ -1,7 +1,7 @@
 # Upstreaming the `CAGARA_*` translations to sqlglot-rust
 
-**A dated work list, not a specification.** Re-measured 2026-12-07 on cagara
-`HEAD` (`sqlglot-rust = "=0.13.1"`), comparing against Python **sqlglot
+**A dated work list, not a specification.** Re-measured 2026-12-11 on cagara
+`HEAD` (`sqlglot-rust = "=0.13.2"`), comparing against Python **sqlglot
 30.37.0** as the parity oracle. Tick items off as they land; when the list is
 empty, delete it.
 
@@ -38,7 +38,7 @@ justification.
 - Do not mention Cagara or `CAGARA_*` in the PR text. Say what the ANSI construct
   means and why the old output is wrong on the named engine.
 
-## Where the code is (0.13.1)
+## Where the code is (0.13.2)
 
 | what | where |
 |---|---|
@@ -48,6 +48,16 @@ justification.
 | time helpers | `src/dialects/time.rs` |
 | standalone expression parsing | `src/parser/sql_parser.rs`, `parse_expression` |
 | tests | `tests/test_transpile.rs`, `tests/test_dialects.rs` |
+
+## Landed in 0.13.2
+
+| item | PR | what 0.13.2 does | Cagara |
+|---|---|---|---|
+| dialect rewriting inside nested blocks | [#64](https://github.com/protegrity/sql-glot-rust/pull/64) | `transform` rewrites every query block (CTE bodies, derived tables, set-operation branches, expression subqueries) and every expression slot (projection, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `JOIN … ON`, `QUALIFY`, window definitions, pagination); containers such as `CASE` are traversed, and identifier quoting happens in the same pass | `dialect.rs` calls `transform` once per statement instead of once per block; `block()` still recurses because it lowers the `CAGARA_*` intrinsics per block, and a small walk respells Trino pagination after the transform |
+
+The release also contains a T-SQL `SIMILAR TO`/`ILIKE` and null-`||`
+correctness fix that was not proposed from this list; Cagara's T-SQL output is
+unchanged by it in the test suite.
 
 ## Landed in 0.13.1
 
@@ -78,9 +88,9 @@ The four PRs before those.
 | `NULLS FIRST/LAST` | #56 | `CASE` key where the default disagrees | Cagara's `emulate.rs` rule removed |
 | `FULL OUTER JOIN` on MySQL | #56 | refused (checked transpilation) | `emulate.rs` replaces the refusal |
 
-## What is still Cagara's, measured on 0.13.1
+## What is still Cagara's, measured on 0.13.2
 
-| gap | 0.13.1 | Python 30.37.0 | why the name stays |
+| gap | 0.13.2 | Python 30.37.0 | why the name stays |
 |---|---|---|---|
 | a date's type after arithmetic or truncation | PostgreSQL's `d + INTERVAL` and `DATE_TRUNC` answer a timestamp, Spark's `DATE_TRUNC` does too, SQLite's `CAST(… AS DATE)` is numeric affinity, and ClickHouse has no `TIMESTAMP` type | casts/`TRUNC` where the target has them | the intrinsic keeps the checker's `date`/`timestamp`; a single template cannot |
 | T-SQL's civil timestamp | `DataType::Timestamp` still renders the `TIMESTAMP` token, which is `ROWVERSION` on SQL Server | `DATETIME2` for a temporal cast | `CAGARA_TO_TIMESTAMP`/`TRY_TIMESTAMP` choose `DATETIME2` |
@@ -99,7 +109,7 @@ The four PRs before those.
 In impact order, measured on this tree. "Impact" is what the landed PR would
 let Cagara stop spelling in Rust.
 
-| order | PR | what 0.13.1 does | Python | impact |
+| order | PR | what 0.13.2 does | Python | impact |
 |---|---|---|---|---|
 | 1 | `REPEAT`/`LEFT`/`RIGHT` (**submitted**) | T-SQL `REPEAT`, Trino `LEFT`, SQLite unchanged | mapped; SQLite still has no `REPEAT` | T-SQL `REPEAT`, and Trino/Hive `LEFT`/`RIGHT`, can be delegated; SQLite keeps its emulation |
 | 2 | `TRY_CAST` on MySQL/SQLite/PostgreSQL | passes through | `CAST` + warning; SQLite `CAST` is `0`, so a guard is needed | retires `CAGARA_TRY_*`; needs a typed node rather than a spelling |

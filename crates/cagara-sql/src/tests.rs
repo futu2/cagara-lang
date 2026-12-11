@@ -3921,7 +3921,7 @@ fn lift_guards_the_null_and_keeps_the_function() {
         "{duck}"
     );
     assert!(
-        duck.contains("CASE WHEN xs IS NULL THEN NULL ELSE len(xs) END"),
+        duck.contains("CASE WHEN xs IS NULL THEN NULL ELSE LENGTH(xs) END"),
         "{duck}"
     );
     let pg = dialect(src, "q", "postgres").expect("postgres");

@@ -2541,7 +2541,7 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
             _ => func("ARRAY_AGG", a.to_vec()),
         },
         ("CAGARA_LIST_LENGTH", 1) => match (f, to) {
-            (Fam::Duck, _) => func("len", a.to_vec()),
+            (Fam::Duck, _) => func("LENGTH", a.to_vec()),
             (_, Dialect::ClickHouse) => func("length", a.to_vec()),
             (Fam::Spark, _) => func("size", a.to_vec()),
             (Fam::BigQuery, _) => func("ARRAY_LENGTH", a.to_vec()),

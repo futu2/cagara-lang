@@ -437,6 +437,19 @@ impl Error {
         }
         self
     }
+
+    /// Where this error is, when it has a location.
+    pub(crate) fn origin(&self) -> Option<Origin> {
+        self.origin
+    }
+
+    /// Replace the location, for a failure raised while a prelude definition was
+    /// being reduced. The node's own origin stays what it was — it is part of the
+    /// relation's identity — but the reader can only edit the call.
+    pub(crate) fn rebased(mut self, origin: Origin) -> Self {
+        self.origin = Some(origin);
+        self
+    }
 }
 
 impl std::fmt::Display for Error {

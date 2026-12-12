@@ -339,7 +339,10 @@ impl<'a> Normalizer<'a, 'a> {
         self.defining = previous;
         self.active.pop();
         self.budget.leave();
-        result
+        // A definition body is often the prelude's, and a rule failure there is
+        // still the caller's to fix. (`apply` covers deferred lambda bodies;
+        // this covers a body that is an application or an alias.)
+        result.map_err(|control| self.rebase_prelude(control))
     }
 
     /// The value of a definition's declared body, by its form.
@@ -376,7 +379,16 @@ impl<'a> Normalizer<'a, 'a> {
         result
     }
     /// Apply one argument to a value: the single reduction step.
+    ///
+    /// A failure raised by a prelude helper is re-pointed at the caller here:
+    /// the reduction is the one place every prelude body passes through, and the
+    /// origin the constructor used is the helper's own line.
     pub(crate) fn apply(&mut self, value: Value<'a>, arg: Value<'a>) -> Result<Value<'a>, Control> {
+        let result = self.apply_reduction(value, arg);
+        result.map_err(|control| self.rebase_prelude(control))
+    }
+
+    fn apply_reduction(&mut self, value: Value<'a>, arg: Value<'a>) -> Result<Value<'a>, Control> {
         let origin = self.origin();
         self.budget.spend(origin)?;
         match value {

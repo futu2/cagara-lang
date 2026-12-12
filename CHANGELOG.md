@@ -5,6 +5,14 @@ record: the reasoning, the alternatives, and the regression that pins each one.
 
 ## Unreleased
 
+- **Diagnostics stop pointing into the prelude.** Reducing a prelude helper used
+  to blame the helper's own body for a mistake in the caller: `inc (coalesce 0
+  (sum .age))` reported `<prelude>:996:87`, and `sortKey "sideways"` reported
+  `prelude/aggregate.cagara`. A node built during an inlined definition now takes
+  the innermost source location that belongs to the definition being compiled, so
+  the caret is on the call — or on the label — the reader wrote. A relation
+  node's own origin is unchanged, so a reused query is still shared as one CTE:
+  the source location is re-pointed only when a failure is reported.
 - **A parameter used at more than one `??r` call site is fresh at each of
   them.** A helper whose only use of its parameter is as another helper's
   row-polymorphic argument infers a `??r` type; a second such use in the same

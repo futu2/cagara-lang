@@ -75,6 +75,12 @@ impl<'a> CompilerInput<'a> {
         &self.workspace.diags
     }
 
+    /// Whether `module` is the built-in prelude. By path, not by index: a
+    /// workspace built with `-- no prelude` shifts every index.
+    pub(crate) fn is_prelude(&self, module: usize) -> bool {
+        self.module(module).path() == std::path::Path::new(crate::workspace::PRELUDE_PATH)
+    }
+
     /// A diagnostic for a failure of the checked layer, at `origin`.
     ///
     /// The kind comes from the [`Error`] that produced it: the checked layer's
@@ -299,6 +305,28 @@ pub(crate) fn compile_reusing(
 /// `None` means the definition has no verdict: it is not a query, so there is
 /// nothing to build and nothing to report. Every other outcome yields a result
 /// and, when it is an `Err`, the [`Fault`] that produced it.
+/// A failure's location, kept out of the prelude.
+///
+/// The normalizer re-attributes a failure raised while a prelude body is being
+/// reduced (`Normalizer::rebase_prelude`), but a pass *after* it — schema
+/// validation reads node origins — can still name the prelude, and those origins
+/// are deliberately stable (they take part in a relation's identity). A reader
+/// cannot edit the prelude, so fall back to this definition's body: the failure
+/// is still theirs to act on, and the message says what it is.
+fn outside_the_prelude(
+    input: &CompilerInput<'_>,
+    root: usize,
+    origin: Option<Origin>,
+    body: cagara_syntax::ast::Span,
+) -> Option<Origin> {
+    match origin {
+        Some(origin) if input.is_prelude(origin.module) && !input.is_prelude(root) => {
+            Some(Origin::new(root, body))
+        }
+        other => other,
+    }
+}
+
 fn compile_definition(
     input: CompilerInput<'_>,
     tc: &TypeCheck,
@@ -322,7 +350,10 @@ fn compile_definition(
             let diag = match fault {
                 // A limit is a diagnostic, not a confession: it renders without the
                 // `internal error` prefix the compiler-gap arm earns.
-                Fault::Program | Fault::Limit => input.diagnostic(error.origin, &error),
+                Fault::Program | Fault::Limit => input.diagnostic(
+                    outside_the_prelude(&input, root.index(), error.origin, definition.body.span),
+                    &error,
+                ),
                 Fault::Compiler => internal_error(input, name, &error),
                 Fault::NotAQuery => unreachable!("handled above"),
             };
@@ -337,18 +368,29 @@ fn compile_definition(
         match crate::normalize::route::lower(input, root.index(), index, &definition.body) {
             Ok(rel) => match crate::schema::schema_located(&rel) {
                 Ok(_) => (Ok(rel), None),
-                Err((location, message)) => (
-                    Err(input.diagnostic(
-                        location.map(|l| Origin::new(l.module, l.span)),
-                        &Error::new(message),
-                    )),
-                    Some(Fault::Compiler),
-                ),
+                Err((location, message)) => {
+                    let origin = location.map(|l| Origin::new(l.module, l.span));
+                    (
+                        Err(input.diagnostic(
+                            outside_the_prelude(&input, root.index(), origin, definition.body.span),
+                            &Error::new(message),
+                        )),
+                        Some(Fault::Compiler),
+                    )
+                }
             },
             Err(error) => {
                 let fault = error.fault;
                 let diag = match fault {
-                    Fault::Program | Fault::Limit => input.diagnostic(error.origin, &error),
+                    Fault::Program | Fault::Limit => input.diagnostic(
+                        outside_the_prelude(
+                            &input,
+                            root.index(),
+                            error.origin,
+                            definition.body.span,
+                        ),
+                        &error,
+                    ),
                     Fault::Compiler => internal_error(input, name, &error),
                     Fault::NotAQuery => unreachable!("the query shape was checked above"),
                 };

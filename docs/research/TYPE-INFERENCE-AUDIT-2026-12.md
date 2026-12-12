@@ -144,12 +144,15 @@ never mentioned. `unify_rows` now appends the same note. Regression:
   honest — callers must pass a row-free value — but a reader cannot tell an inferred
   marker from a written one. The printer has no distinction to show; the document
   (`CAGARA.md` §4.1) now explains the inference.
-* **A normalization error can point into the prelude.** The known-limit case
-  `inc : expr ?g ?r int -> expr agg ?r int` applied to `coalesce 0 (sum .age)` is
-  refused at `<prelude>`'s `x ?? fallback`, not at the user's line, because the
-  offending node's origin is the substituted parameter of the prelude definition.
-  The rule and the limit are right; the span is the wrong file. Recorded here so it
-  is not re-diagnosed.
+* **A normalization error could point into the prelude — FIXED in the diagnostics
+  pass that followed this audit.** The known-limit case `inc : expr ?g ?r int ->
+  expr agg ?r int` applied to `coalesce 0 (sum .age)` used to be refused at
+  `<prelude>`'s `x ?? fallback`; the same happened to a bad `sortKey` direction,
+  which blamed `prelude/aggregate.cagara`. A failure raised while a prelude body
+  is being reduced is now re-attributed to the caller (`Normalizer::rebase_prelude`
+  around `apply` and definition inlining), so the caret lands on the call or the
+  label the reader wrote. The node's own origin is deliberately left stable: it is
+  part of a relation's identity, and two uses of one query must still share a CTE.
 * **Overloads and rank-2 meet only through the argument rule.** A marker argument is
   checked when the marker is bound; an unresolved overload inside the same expression
   can still defer, and the definition may print `[unresolved overload …]`. No wrong

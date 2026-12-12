@@ -30,6 +30,10 @@ pub(crate) fn primitive<'a>(
     expr: &'a Expr,
     name: &str,
 ) -> Result<Value<'a>, Control> {
+    // The body's own span: it is the stable identity a `Value::Direction` and
+    // its siblings carry, and changing it would make two uses of one prelude
+    // helper disagree with themselves. A failure raised from that value is
+    // re-pointed at the caller by `Normalizer::rebase_prelude`.
     let origin = Origin::new(module, expr.span);
     let Some((prim, tag)) = crate::primitive::prim_and_tag(name) else {
         return Err(Control::unsupported(

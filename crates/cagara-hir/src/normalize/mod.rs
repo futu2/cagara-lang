@@ -118,6 +118,22 @@ impl Control {
         Control::Program(Error::limit(what.into()).at(origin))
     }
 
+    /// Where this failure is located, when it has a location.
+    pub(crate) fn origin(&self) -> Option<Origin> {
+        match self {
+            Control::Unsupported { origin, .. } => Some(*origin),
+            Control::Program(error) => error.origin(),
+        }
+    }
+
+    /// Move this failure to `origin` without changing what it says.
+    pub(crate) fn rebased(self, origin: Origin) -> Self {
+        match self {
+            Control::Unsupported { what, .. } => Control::Unsupported { origin, what },
+            Control::Program(error) => Control::Program(error.rebased(origin)),
+        }
+    }
+
     /// The error the pipeline reports, classified by who is at fault.
     pub(crate) fn into_error(self) -> Error {
         match self {
@@ -463,6 +479,11 @@ pub(crate) struct Normalizer<'i, 'a> {
     pub(crate) defining: usize,
     /// The module the syntax under normalization was written in.
     pub(crate) module: usize,
+    /// The definition whose compilation started this reduction — the root, not
+    /// the definition currently being inlined. `defining` is saved and restored
+    /// around an inlined body; this is never changed, so a diagnostic can tell
+    /// which frames belong to the program the reader wrote.
+    pub(crate) root: (usize, usize),
     /// Where the expression being normalized is: the origin a construction
     /// The syntax being normalized, outermost first: every node of the typed
     /// core the reduction is currently inside. See [`Site`].
@@ -491,6 +512,7 @@ impl<'i, 'a> Normalizer<'i, 'a> {
             active: Vec::new(),
             defining: 0,
             module: 0,
+            root: (0, 0),
             sites: Vec::new(),
             definition_site: None,
             lambda_seq: 0,
@@ -524,6 +546,50 @@ impl<'i, 'a> Normalizer<'i, 'a> {
             || Origin::new(self.module, Span::default()),
             |site| site.origin(),
         )
+    }
+
+    /// Where to blame a failure for a **reader**: the innermost expression of
+    /// the definition being compiled.
+    ///
+    /// `origin` follows the syntax under reduction, and reducing a prelude
+    /// helper descends into that helper's body, so it can name a line of
+    /// `prelude/scalar.cagara`. That location is stable on purpose — nodes use
+    /// it for identity, which is what lets two uses of one query share a CTE —
+    /// but it is the wrong file to show for a mistake the caller made. This is
+    /// used only when a failure is being re-attributed, never to build a node.
+    pub(crate) fn diag_origin(&self) -> Origin {
+        self.sites
+            .iter()
+            .rev()
+            .find(|site| (site.module, site.def) == self.root)
+            .or_else(|| self.sites.last())
+            .map_or_else(
+                || Origin::new(self.module, Span::default()),
+                |site| site.origin(),
+            )
+    }
+
+    /// Whether `module` is the built-in prelude, read from its path rather than
+    /// its index: a file compiled with `-- no prelude` shifts every index.
+    pub(crate) fn is_prelude(&self, module: usize) -> bool {
+        self.input.module(module).path() == std::path::Path::new(crate::workspace::PRELUDE_PATH)
+    }
+
+    /// Move a failure raised inside a prelude definition to the caller.
+    ///
+    /// A prelude body is where the *rule* is written; the expression that broke
+    /// it is the caller's. The message and its fault class do not change, and a
+    /// failure whose location is already outside the prelude (the caller's own
+    /// argument, say) is left alone.
+    pub(crate) fn rebase_prelude(&self, control: Control) -> Control {
+        let prelude_failure = control
+            .origin()
+            .is_some_and(|origin| self.is_prelude(origin.module));
+        if prelude_failure && !self.is_prelude(self.module) {
+            control.rebased(self.diag_origin())
+        } else {
+            control
+        }
     }
 
     /// The innermost frame that carries its own identity.
@@ -705,6 +771,7 @@ pub(crate) fn definition(
     let mut normalizer = Normalizer::new(input);
     normalizer.defining = def;
     normalizer.module = module;
+    normalizer.root = (module, def);
     let origin = Origin::new(module, body.span);
     normalizer.budget.enter(origin)?;
     normalizer.active.push((module, def));

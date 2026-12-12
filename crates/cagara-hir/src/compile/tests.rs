@@ -1394,6 +1394,58 @@ fn an_elaboration_error_points_at_the_users_module_not_the_prelude() {
     );
 }
 
+/// A *normalization* error raised inside a prelude helper points at the call.
+///
+/// `coalesce` is `fallback => x => x ?? fallback`, so the nesting check runs
+/// while the prelude body is being reduced. The offending node is the user's
+/// argument, but the origin used to come from the frame on top of the syntax
+/// stack — `prelude/scalar.cagara` — and the diagnostic read
+/// `<prelude>:996:87`. A reader cannot fix the prelude; the call is the place.
+#[test]
+fn a_normalization_error_inside_a_prelude_helper_points_at_the_call() {
+    let ws = Workspace::from_source(
+        "u : query { a = int } = table \"s\" \"u\"\n\
+         inc : expr ?g ?r int -> expr agg ?r int = sql \"$1 + 1\"\n\
+         q = u & agg { v = inc (coalesce 0 (sum .a)) }\n",
+    );
+    let diags: Vec<Diag> = compile(&ws)
+        .queries
+        .iter()
+        .filter_map(|q| q.result.as_ref().err().cloned())
+        .collect();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let d = &diags[0];
+    assert_eq!(d.path, "<input>", "{d}");
+    assert_eq!(d.line, 3, "the caret belongs on the call: {d}");
+    assert!(d.source.contains("coalesce"), "{d}");
+    assert!(!d.source.contains("Cagara prelude"), "{d}");
+    assert!(d.message.contains("cannot nest"), "{d}");
+}
+
+/// A bad label handed to a *primitive* names the label, not the primitive.
+///
+/// `sortKey` is a prelude definition whose body is `primitive "__sortKey"`, so
+/// the direction value used to carry the primitive's own line as its origin. The
+/// word is the caller's, and it is the thing to edit.
+#[test]
+fn a_primitive_label_error_points_at_the_users_argument() {
+    let ws = Workspace::from_source(
+        "u : query { a = int } = table \"s\" \"u\"\n\
+         q = u & order [sortKey \"sideways\" .a]\n",
+    );
+    let diags: Vec<Diag> = compile(&ws)
+        .queries
+        .iter()
+        .filter_map(|q| q.result.as_ref().err().cloned())
+        .collect();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let d = &diags[0];
+    assert_eq!(d.path, "<input>", "{d}");
+    assert_eq!(d.line, 2, "{d}");
+    assert!(d.source.contains("sideways"), "{d}");
+    assert!(d.message.contains("not a sort direction"), "{d}");
+}
+
 /// Every definition the checker accepted must reach a verdict that is not a
 /// *compiler capability gap*.
 ///

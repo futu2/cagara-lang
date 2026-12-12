@@ -638,9 +638,19 @@ which is a statement about **mentions**, not about rows — so a phase has it to
 sum : expr ??g ?r int -> expr agg ?r (maybe int)
 ```
 
-`??g` means the argument's phase is chosen at each call. `Ty::Poly` carries the
-`Kind` it quantifies (`Kind::Row` for `??r`, `Kind::Phase` for `??g`), and
-`freshen_poly` gives the fresh variable that kind.
+`Ty::Poly` carries the `Kind` it quantifies (`Kind::Row` for `??r`, `Kind::Phase`
+for `??g`), and `freshen_poly` gives the fresh variable that kind.
+
+**Measured: a marker accepts only an index-free argument, which makes `??g` much
+narrower than the spelling above suggests.** A value's phase is part of its
+meaning, so a column or an aggregate cannot be given a fresh phase per mention —
+that would let one aggregate answer at two phases. The accepted arguments are a
+literal or an expression built from literals, the `const` phase, and another
+marker's mention. `s (sum .x)` is therefore refused, and `??g` is not a way to say
+"take the caller's phase". Write the stage's phase (`col`, `win`, `agg`) where a
+helper wraps a stage, or `?g` where a scalar helper is genuinely
+phase-polymorphic. `??r` is the marker with a real use: a row-free value can serve
+several rows, because the value does not change with the row.
 
 **A marker quantifies only its own index.** `??r` and `??g` are independent, and a
 signature that writes a marker on both sides of the arrow is refused, because two

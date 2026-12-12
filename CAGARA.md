@@ -58,8 +58,12 @@ Give this file to an agent as context, then ask for **one** `.cagara` file.
     reads a row becomes an expression over *that* use's row, so a second use after a `select` fails
     as a missing column (and the diagnostic then names the parameter). Annotate it: `(p : t)`
     makes it a value, lifted at each use; `(p : expr ?g ??r t)` gives it a row per use. `??g` and
-    `??r` are per-use markers, not types — they take no arguments, and a column expression cannot be
-    passed to a `??r` parameter.
+    `??r` are per-use markers, not types — they take no arguments. A marker accepts only an
+    *index-free* value: a literal or an expression built from literals, or another marker's
+    parameter. A column is refused by a `??r` parameter, and a column or aggregate by a `??g` one,
+    because the value already carries a row/phase of its own. A marker can also appear in an
+    *inferred* type — `h = q => two q` is `expr col ??r string -> …` though `??r` was never written —
+    because that is what the helper's callers must obey.
 
 If code can be executed, run `cagara file.cagara` before answering. Diagnostics are specific; §11
 maps each common one to its fix.
@@ -457,8 +461,31 @@ above = (x : expr ?g ??r int) => q => q & where (.id >= x)
 ```
 
 `??g` and `??r` mean "a phase/row per use". They are parameter-annotation markers rather than types:
-they take no type arguments, and a column expression cannot be passed to a `??r` parameter, because
-the column carries a row of its own. When in doubt, annotate the parameter with its **value** type.
+they take no type arguments, and they accept only an index-free value — a literal, an expression
+built from literals, or another marker's parameter. A column cannot be passed to a `??r` parameter
+(it carries a row), and a column or aggregate cannot be passed to a `??g` one (it carries a phase);
+the diagnostic says which. A marker may also turn up in an *inferred* type (`h = q => two q` is
+`expr col ??r string -> …`), which is the honest rank-2 type of a helper whose only use of `q` is as
+another marker's argument. When in doubt, annotate the parameter with its **value** type.
+
+A marker on a *definition's* signature is different from one on a parameter. `?g` there is
+universal: the definition promises to accept every phase, and a body that wraps a `where`, `select`
+or `agg` only works at that stage's phase. Write the stage's phase (`col`, `win`, `agg`) in the
+signature; the diagnostic names it when the body pins a `?g`.
+
+A `??r` in a definition's signature *is* a rank-2 parameter, and it works when the body's lambda
+writes the same annotation:
+
+```cagara
+x : query { id = int, tag = string } = table "s" "x"
+
+tagged : expr col ??r string -> query { id = int, tag = string } =
+  (p : expr col ??r string) => x & where (.tag == p)
+```
+
+A bare parameter stays one row even when the signature says otherwise — the diagnostic says to add
+the annotation — and a marker in the signature's *result* position is still refused, because a
+result has no mention to freshen.
 
 ### 4.1.1 Local bindings
 

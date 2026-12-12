@@ -773,7 +773,17 @@ impl<'w> Checker<'w> {
             }
             self.coerce(&t, a)
                 .map_err(|msg| {
-                    msg.prefixed(&format!("`{}` does not match its signature: ", def.name))
+                    let mut msg =
+                        msg.prefixed(&format!("`{}` does not match its signature: ", def.name));
+                    // A signature may give a parameter a per-use index while the
+                    // body's lambda leaves the parameter bare. The mismatch then
+                    // reads as "this expression reads a row" at the whole body,
+                    // which does not say that the two mentions of the parameter
+                    // are the thing to annotate.
+                    if let Some(hint) = self.rank_two_body_hint(a, &def.body) {
+                        msg.message.push_str(&hint);
+                    }
+                    msg
                 })
                 .map_err(at(def.body.span))?;
             // A literal body keeps the default kind `infer` recorded for it.
@@ -1581,19 +1591,38 @@ impl<'w> Checker<'w> {
         Ok((t, PendingInstance { args: map, result }))
     }
 
-    /// Fresh arena variables for a scheme's `Gen` variables.
-    /// Replace every `??r` in `t` with a fresh variable.
+    /// Replace every `??` marker in `t` with a fresh variable of the marker's
+    /// kind.
     ///
-    /// This is what makes `??r` mean "a different row at each use". The substitution
-    /// happens at the **use site**, not at the binding, so the uses never meet: a
-    /// helper taking `expr ??r string` can be used on both sides of a join, and each
-    /// side's row is its own.
+    /// This is what makes `??r`/`??g` mean "a different index at each mention".
+    /// The substitution happens at each **mention**, so the uses never meet: a
+    /// helper taking `expr col ??r string` can be used on both sides of a join,
+    /// and each side's row is its own. Bindings are followed first, so a
+    /// parameter whose variable was already bound to a marker-containing type by
+    /// an earlier mention still gets a fresh index on the next one.
     ///
-    /// Fresh variables are plain row variables — not `Poly` — so an ordinary use is
-    /// an ordinary expression once it is freshened, and nothing downstream has to
-    /// know this marker exists.
+    /// Fresh variables are ordinary variables — not `Poly` — so an ordinary use
+    /// is an ordinary expression once it is freshened, and nothing downstream has
+    /// to know this marker exists. Whether such a variable may then be passed to
+    /// another marker is decided in unification: only an uncommitted variable
+    /// may adopt a marker (`Checker::poly_into_var`); a value that already
+    /// carries its own row or phase is refused with the argument rule.
     pub(crate) fn freshen_poly(&mut self, t: &Ty) -> Ty {
-        match t {
+        // Follow bindings *before* matching. A bare parameter's variable is bound
+        // to the type of its first use, and when that use is a `??r` argument the
+        // binding contains the marker itself:
+        //
+        //     two = (p : expr col ??r string) => x & where (.name == p)
+        //     h   = q => two q          -- q := expr col ??r string
+        //     w   = q => (two q) & leftJoin (h q) (…)
+        //
+        // Without this resolve, the second mention of `q` saw the *first*
+        // marker instead of getting a fresh row, and two markers met as
+        // “`??r` (written twice) cannot unify” — an error about text the
+        // reader never wrote. Resolving first makes every mention of a
+        // rank-2 parameter a mention, which is what its type says.
+        let t = self.resolve(t);
+        match &t {
             // The flags match what `rigid_with_kind` gives an ordinary `?r`: a row
             // variable is *not* `row_or_win` (that flag marks "may be a row or a
             // win", which is a different question) and it is non-null. Getting them
@@ -3308,7 +3337,7 @@ impl<'w> Checker<'w> {
 
     /// Is this row (or one side of a join row) the subject of a pending column
     /// requirement?
-    fn row_required(&self, t: &Ty) -> bool {
+    pub(crate) fn row_required(&self, t: &Ty) -> bool {
         match self.resolve(t) {
             Ty::Var(v) => self.pending.iter().any(|(c, _)| {
                 matches!(
@@ -4198,7 +4227,7 @@ impl<'w> Checker<'w> {
     /// the column the reader just wrote is reported missing from the *old* row.
     /// The fix is the annotation the source does not show, and naming the
     /// parameter turns an unreadable column error into one edit.
-    fn parameter_row_note(&self, row: &Ty) -> Option<String> {
+    pub(crate) fn parameter_row_note(&self, row: &Ty) -> Option<String> {
         let here = self.resolve(row);
         let (name, _) = self
             .param_rows
@@ -4209,6 +4238,57 @@ impl<'w> Checker<'w> {
              annotate it — `({name} : t)` makes it a value, so each use lifts it over its own row, \
              or `({name} : expr ?g ??r t)` gives it a row per use"
         ))
+    }
+
+    /// The note a signature/body mismatch gets when the signature gives a
+    /// *parameter* a per-use index and the body's lambda leaves that parameter
+    /// bare.
+    ///
+    /// The two declarations are about different things: the signature says the
+    /// parameter is fresh at each mention, while a bare parameter is one variable
+    /// that its *first* use fixes. The mismatch then surfaces as the argument
+    /// rule on the whole lambda, so name the annotation that joins them.
+    fn rank_two_body_hint(&self, sig: &Ty, body: &ast::Expr) -> Option<String> {
+        let ast::ExprKind::Lambda(param, _) = &body.kind else {
+            return None;
+        };
+        if param.ty.is_some() {
+            return None;
+        }
+        let mut t = self.resolve(sig);
+        while let Ty::Fun(p, r) = t {
+            if let Some((n, kind)) = self.first_poly_in(&p) {
+                let (index, annotation) = match kind {
+                    Kind::Phase => ("phase", "expr ??g ?r t"),
+                    _ => ("row", "expr ?g ??r t"),
+                };
+                return Some(format!(
+                    " The signature's `??{n}` gives `{}` a different {index} at each use, but it \
+                     is a bare parameter here, and a bare parameter's first use fixes it to one \
+                     {index}; write the same annotation on the lambda parameter — \
+                     `({} : {annotation})` — so each mention gets its own.",
+                    param.name, param.name
+                ));
+            }
+            t = self.resolve(&r);
+        }
+        None
+    }
+
+    /// The first `??` marker inside a type, for `rank_two_body_hint`.
+    fn first_poly_in(&self, t: &Ty) -> Option<(String, Kind)> {
+        match self.resolve(t) {
+            Ty::Poly(_, n, k) => Some((n, k)),
+            Ty::Con(_, args) => args.iter().find_map(|a| self.first_poly_in(a)),
+            Ty::Fun(a, b) => self.first_poly_in(&a).or_else(|| self.first_poly_in(&b)),
+            Ty::Row(fs, tail) => fs
+                .iter()
+                .find_map(|(_, v)| self.first_poly_in(v))
+                .or_else(|| self.first_poly_in(&tail)),
+            Ty::MapKey(k, r) => self.first_poly_in(&k).or_else(|| self.first_poly_in(&r)),
+            Ty::Stuck(_, args) => args.iter().find_map(|a| self.first_poly_in(a)),
+            _ => None,
+        }
     }
 
     fn step_filter(&mut self, c: &Cons, _sp: Span) -> Result<bool, Fail> {
@@ -4305,11 +4385,33 @@ impl<'w> Checker<'w> {
             }
         }
 
+        // A field that is still a bare variable is a *stage field*: the record's
+        // value will be an expression, and the only thing the position says is
+        // that it is read over this stage's input row. A use site can resolve the
+        // variable later (`q & select { v = p }` then `h .name`), so the check
+        // waits while `definition` is `None`. At the definition's own final solve
+        // there is nothing left to wait for, and leaving the field a variable is
+        // what made
+        //
+        //     n = p => q => q & select { v = p }
+        //
+        // print as `?a -> query ?b -> query ?c`: the whole stage, row and value
+        // alike, disappeared from the definition's type. Binding it here to the
+        // expression the position requires keeps `query { v = ?a }` in the type
+        // and leaves the use site exactly as it was.
         if fs
             .iter()
             .any(|(_, t)| matches!(self.resolve(t), Ty::Var(_)))
         {
-            return Ok(false);
+            if definition.is_none() {
+                return Ok(false);
+            }
+            for (_, t) in &fs {
+                if let Ty::Var(v) = self.resolve(t) {
+                    let value = self.fresh();
+                    self.unify(&Ty::Var(v), &expr(grade.clone(), input.clone(), value))?;
+                }
+            }
         }
         let mut out = Vec::new();
         for (l, t) in fs {

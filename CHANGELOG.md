@@ -5,6 +5,40 @@ record: the reasoning, the alternatives, and the regression that pins each one.
 
 ## Unreleased
 
+- **A parameter used at more than one `??r` call site is fresh at each of
+  them.** A helper whose only use of its parameter is as another helper's
+  row-polymorphic argument infers a `??r` type; a second such use in the same
+  body (`q => (two q) & leftJoin (h q) …`) used to fail with "`??r` (written
+  twice) cannot unify", although the marker was never written. The fresh
+  variable for a mention is now taken from the type the parameter was bound to,
+  not from the bare variable.
+- **A definition's signature can describe a rank-2 parameter.** `two : expr col
+  ??r string -> … = (p : expr col ??r string) => …` and an alias of one now
+  typecheck: a function's parameters are a binder position, so the signature's
+  marker and the body's are one promise written twice. A bare parameter still
+  does not become rank-2 from the signature alone, and the diagnostic now says
+  which annotation joins them. A marker in a result position is still refused.
+- **`??` diagnostics follow the marker's kind.** `??g` no longer reports "a
+  column expression cannot have phase ??g" or the `??r` row sentence: a marker
+  accepts only an index-free value (a literal, an expression built from
+  literals, or another marker's parameter), and the message says which value it
+  cannot take and which sigil means one index. A column passed to `??r` is
+  reported at the argument rather than at a column read or a row equation.
+- **A `?g` a stage body specialises names the phase to write.** A definition
+  whose signature promises any phase but whose body wraps a `where`/`select`/
+  `agg` used to fail as "expected col, found ?g"; the message now names the
+  phase the body pins and the two edits (write it in the signature, or let the
+  parameter annotation choose it).
+- **A bare parameter in a projection field keeps the stage in the type.** `n = p
+  => q => q & select { v = p }` is now `expr win ?a ?b -> query ?a -> query { v
+  = ?b }` instead of `?a -> query ?b -> query ?c`, so the row and value are
+  visible to a signature and to a reader.
+- **A parameter reused at a second row is named in a row mismatch too.** The
+  annotation advice `step_field` already gave for a missing column now also
+  follows a row equation between two tables' rows, so
+  `users & where (.name == pd)` joined against `orders & where (.status == pd)`
+  names `pd` instead of only a column of the other table.
+
 ## 0.7.1 — 2026-12-11
 
 - **sqlglot-rust is 0.13.2, and nested query blocks get the target's dialect in

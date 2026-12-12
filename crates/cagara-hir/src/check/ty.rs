@@ -19,10 +19,12 @@ pub(crate) enum Ty {
     /// * `?r` / `?g` — **one** index, shared by every mention. A helper taking
     ///   `expr ?g ?r date` reads one row, so using it on both sides of a join fails:
     ///   the two sides are different rows.
-    /// * `??r` / `??g` — **each mention** gets its own. The marker never unifies
-    ///   with anything; a use site replaces it with a fresh variable (see
-    ///   `Checker::freshen_poly`), so the mentions are independent by
-    ///   construction rather than by a rule that has to hold them apart.
+    /// * `??r` / `??g` — **each mention** gets its own. `freshen_poly` replaces
+    ///   every mention with a fresh variable (following the variable it is bound
+    ///   to first), so two mentions are independent by construction, including
+    ///   two `??r` written in the *same* annotation. The marker itself is not a
+    ///   variable: it has no identity to match, and it never unifies with
+    ///   another marker.
     ///
     /// The kind is what the marker quantifies: `Kind::Row` for `??r`, `Kind::Phase`
     /// for `??g`. Carrying it here rather than assuming a row is what lets a
@@ -30,9 +32,11 @@ pub(crate) enum Ty {
     /// before the phase was written down: `sum : expr ??g ?r int -> …` takes its
     /// argument at whatever phase each call site is in.
     ///
-    /// The id is the *name's* identity within one annotation, so `??r` written
-    /// twice means the same variable twice, and two different annotations never
-    /// collide.
+    /// The id names the marker inside one annotation. It is a *label*, not an
+    /// identity: `freshen_poly` gives each mention its own index whatever the id
+    /// says, and the id is only there for the overload fingerprint and for a
+    /// diagnostic to say which marker it is. Two annotations never share one,
+    /// because the counter is one per checker.
     Poly(u32, String, Kind),
     /// A quantified variable of a type scheme (index into `Scheme::gens`).
     /// Schemes use these instead of arena variables, so they stand alone.
@@ -1207,6 +1211,7 @@ impl<'w> Checker<'w> {
             typed_bodies: HashMap::new(),
             unify_depth: 0,
             par_ann: false,
+            marker_meet: false,
             lambda_params: Vec::new(),
             param_rows: Vec::new(),
         }
@@ -1358,6 +1363,18 @@ pub(crate) struct Checker<'w> {
     /// useful annotation in this language (`expr ?g ?r a`) could not be used
     /// anywhere a column is read: `r` would clash with the row of that column.
     pub(crate) par_ann: bool,
+    /// Set while two **function parameters** are compared.
+    ///
+    /// A marker binder is alpha-equivalent to another marker binder of the same
+    /// kind: a definition whose signature writes `expr col ??r string -> …` and
+    /// whose body annotates the same parameter `(p : expr col ??r string)` says
+    /// the same thing twice. Unification cannot tell that from the *result* case
+    /// — where a marker is meaningless, because a result has no mention to
+    /// freshen — so the permission is scoped to the parameter comparison in
+    /// `relate`'s arrow arm and restored before the results meet. Without it, a
+    /// signature could not describe a rank-2 helper at all, and an alias of one
+    /// was rejected as "`??r` (written twice)".
+    pub(crate) marker_meet: bool,
     /// The bare (unannotated) lambda parameters in scope, innermost last: the
     /// type variable each one is, and the name the reader wrote.
     ///

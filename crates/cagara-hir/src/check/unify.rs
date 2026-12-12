@@ -303,6 +303,12 @@ impl<'w> Checker<'w> {
                         UNGROUPED,
                     ))
                 }
+                // A `??` marker is not a phase, and this variable has already
+                // committed to being one: it is the phase of a column read. Say
+                // what the marker accepts rather than "a column expression cannot
+                // have phase ??g", which describes the binding instead of the
+                // argument rule the reader has to act on.
+                Ty::Poly(_, _, kind) => return Err(marker_needs_index_free(*kind)),
                 o => {
                     return Err(Fail::kinded(
                         crate::workspace::DiagKind::AggregatePlacement,
@@ -337,6 +343,25 @@ impl<'w> Checker<'w> {
         self.vars[v as usize].bound = Some(t);
         self.vars[v as usize].version = self.vars[v as usize].version.wrapping_add(1);
         Ok(())
+    }
+
+    /// Bind a variable to a `??` marker, unless the variable already carries an
+    /// index of its own.
+    ///
+    /// The two committed cases are exactly the two ways a value can be tied to an
+    /// index: a column read's phase (`row_or_win`) and a row with a pending column
+    /// requirement. Passing those to a marker is the argument rule, so the error
+    /// belongs at the argument. Every other unbound variable can become rank-2,
+    /// which is what lets `q => two q` infer `expr col ??r string -> …` without an
+    /// annotation.
+    fn poly_into_var(&mut self, kind: Kind, v: u32, marker: &Ty) -> U {
+        match kind {
+            Kind::Phase if self.vars[v as usize].row_or_win => {
+                Err(marker_needs_index_free(Kind::Phase))
+            }
+            Kind::Row if self.row_required(&Ty::Var(v)) => Err(marker_needs_index_free(Kind::Row)),
+            _ => self.bind(v, marker.clone()),
+        }
     }
 
     /// Unify `actual` with `expected` (the order only affects messages).
@@ -487,6 +512,9 @@ impl<'w> Checker<'w> {
                 _ => false,
             };
             if !weaker {
+                if let Some(fail) = self.universal_phase_fix(&g, &target) {
+                    return Err(fail);
+                }
                 self.unify(&g, &h)?;
             }
             self.unify(&r, &u)?;
@@ -568,10 +596,42 @@ impl<'w> Checker<'w> {
         // reducible term. The term's stored row is resolved first, since it was
         // captured before the tail was bound.
         match (&a, &e) {
+            // A `??` marker facing a fresh variable is usually rank-2
+            // *inference*: `h = q => two q` has nothing but the call to say that
+            // `q` is row-free, and binding `q` to the marker is how its inferred
+            // type comes to say `??r`. It is not inference when the variable is
+            // already an index of its own — a phase variable a column read fixed
+            // (`row_or_win`), or a row variable with a pending column
+            // requirement. Those are the argument rule, and saying it here puts
+            // the error on the argument instead of on a field read or a row
+            // equation one level away.
+            (Ty::Poly(_, _, kind), Ty::Var(v)) => self.poly_into_var(*kind, *v, &e),
+            (Ty::Var(v), Ty::Poly(_, _, kind)) => self.poly_into_var(*kind, *v, &a),
             (Ty::Var(v), _) => self.bind(*v, e.clone()),
             (_, Ty::Var(v)) => self.bind(*v, a.clone()),
             (Ty::Rigid(x, _), Ty::Rigid(y, _)) if x == y => Ok(()),
+            // Two markers of the same kind in a *parameter* position are one
+            // binder written twice: the signature's `??r` and the body
+            // parameter's. `marker_meet` is set only while function parameters
+            // are compared, so a marker in a result position still fails (see
+            // its field comment for why).
+            (Ty::Poly(_, _, ka), Ty::Poly(_, _, kb)) if self.marker_meet && ka == kb => Ok(()),
             (Ty::Empty, Ty::Empty) => Ok(()),
+            // An index-free value satisfies a `??` marker. A row is "free" when
+            // it is empty (the expression reads no column), and a phase is free
+            // at `const`, which stands below every phase. Both would otherwise
+            // reach `mismatch` and be reported as carrying an index they do not
+            // have. A *concrete* row or phase still reaches it, which is the
+            // rule the marker states.
+            (Ty::Poly(_, _, Kind::Row), Ty::Empty) | (Ty::Empty, Ty::Poly(_, _, Kind::Row)) => {
+                Ok(())
+            }
+            (Ty::Poly(_, _, Kind::Phase), Ty::Con("const", c))
+            | (Ty::Con("const", c), Ty::Poly(_, _, Kind::Phase))
+                if c.is_empty() =>
+            {
+                Ok(())
+            }
             // A mapper written as a label-driven witness on one side and as a
             // concrete affix on the other are the *same* mapper once the label
             // is bound: `prefix`'s signature names `prependSym k` (stored as
@@ -771,11 +831,22 @@ impl<'w> Checker<'w> {
                 if let Some(msg) = self.unsaturated_stage(&a, &a2, &e) {
                     return Err(Fail::kinded(crate::workspace::DiagKind::TypeMismatch, msg));
                 }
-                match relation {
-                    Relation::Equal => self.unify(&a1, &a2)?,
-                    Relation::Subtype => self.subsume(&a2, &a1)?,
-                }
-                self.relate(&r1, &r2, relation)
+                // A function's parameters are a *binder position* for markers: a
+                // signature's `??r` and the body parameter's `??r` are the same
+                // rank-2 promise under different names, so they may meet here.
+                // The results are not: a marker there has no mention to freshen,
+                // which is why the permission is dropped before they are compared
+                // even when this function type is itself a parameter of an outer
+                // one.
+                let outer = std::mem::replace(&mut self.marker_meet, true);
+                let param = match relation {
+                    Relation::Equal => self.unify(&a1, &a2),
+                    Relation::Subtype => self.subsume(&a2, &a1),
+                };
+                self.marker_meet = false;
+                let result = param.and_then(|_| self.relate(&r1, &r2, relation));
+                self.marker_meet = outer;
+                result
             }
             _ => Err(self.mismatch(&a, &e)),
         }
@@ -896,12 +967,26 @@ impl<'w> Checker<'w> {
             .cloned()
             .collect();
         let closed = |t: &Ty| !self.row_open(t);
+        // A row mismatch between a lambda parameter's pinned row and a later use
+        // is the same story `step_field` tells, but through a *row* equation
+        // instead of a missing column: `x & where (.d == p)` then
+        // `y & where (.d == p)` compares `x`'s row with `y`'s, and the bare
+        // "no column" message names a column of a table the reader never
+        // mentioned. The parameter is the thing both uses share, so name it and
+        // the annotation that fixes the program.
+        let note = self
+            .parameter_row_note(actual)
+            .or_else(|| self.parameter_row_note(expected));
         if let Some((l, _)) = only_a.first() {
             if closed(&te) {
                 return if self.probe.is_some() {
                     Ok(())
                 } else {
-                    Err(missing(l, &fe))
+                    let mut fail = missing(l, &fe);
+                    if let Some(note) = &note {
+                        fail.message.push_str(note);
+                    }
+                    Err(fail)
                 };
             }
         }
@@ -910,7 +995,11 @@ impl<'w> Checker<'w> {
                 return if self.probe.is_some() {
                     Ok(())
                 } else {
-                    Err(missing(l, &fa))
+                    let mut fail = missing(l, &fa);
+                    if let Some(note) = &note {
+                        fail.message.push_str(note);
+                    }
+                    Err(fail)
                 };
             }
         }
@@ -967,6 +1056,44 @@ impl<'w> Checker<'w> {
         }
     }
 
+    /// The advice for a signature's universal phase that the body specialises.
+    ///
+    /// `?g` in a definition's signature is universal: the definition promises to
+    /// take an expression at *any* phase. A body that puts the parameter into a
+    /// `where`, `select` or `agg` only works at that stage's phase, so the
+    /// signature's promise is stronger than the body can keep. The checker
+    /// reports the resulting equation as `expected col, found ?g`, which names
+    /// neither the cause nor either edit — this does.
+    fn universal_phase_fix(&self, actual: &Ty, expected: &Ty) -> Option<Fail> {
+        let a = self.resolve(actual);
+        let e = self.resolve(expected);
+        let (phase, name) = if let (Some(p), Ty::Rigid(_, n)) = (phase_of(&a), &e) {
+            (p, n)
+        } else if let (Ty::Rigid(_, n), Some(p)) = (&a, phase_of(&e)) {
+            (p, n)
+        } else {
+            return None;
+        };
+        let rigid = match (&a, &e) {
+            (Ty::Rigid(..), _) => &a,
+            _ => &e,
+        };
+        if kind_of(rigid, &self.vars) != Kind::Phase {
+            return None;
+        }
+        Some(Fail::kinded(
+            crate::workspace::DiagKind::TypeMismatch,
+            format!(
+                "`?{name}` is a universal phase: the signature says this position accepts any \
+                 phase, but the body only works at `{}`, because the stage it uses accepts that \
+                 one. Write `{}` in the signature where the body pins the phase, or annotate the \
+                 parameter `(p : expr ?g ?r t)` so the body chooses the phase instead",
+                phase.name(),
+                phase.name()
+            ),
+        ))
+    }
+
     pub(crate) fn mismatch(&self, a: &Ty, e: &Ty) -> Fail {
         // A precision or a scale is only ever the parameter of a `decimal`, so a
         // pair of them that differ is a decimal mismatch however deep the
@@ -997,28 +1124,66 @@ impl<'w> Checker<'w> {
                 },
             );
         }
+        // A signature's universal phase meeting a concrete one is the same
+        // story however it arrives. The subsumption path reports it with the
+        // advice below when both sides are whole `expr` types; this catches the
+        // indirect case, where the phase was fixed inside another definition's
+        // inferred type and only the two phase slots meet here.
+        if let Some(fail) = self.universal_phase_fix(a, e) {
+            return fail;
+        }
         // Two `??` markers do not unify with each other, and printing both as
         // `??r` makes the message unreadable: "expected ??r, found ??r" describes
         // a type as failing to equal itself. `??` is a *marker*, not a variable —
         // each use site replaces it with a fresh variable, so it has no identity
         // to match. Say what it is instead of showing it twice.
         if matches!(a, Ty::Poly(..)) || matches!(e, Ty::Poly(..)) {
+            // Two markers being compared is the "written twice" case: neither is
+            // an argument, and the sentence has to explain the marker itself. A
+            // marker facing a *concrete* index is the argument rule instead — the
+            // value on the other side carries an index of its own, so say which
+            // index and how to fix it. (`Ty::Empty` and `const` never get here:
+            // they are index-free and the unification accepts them above.)
+            let other_is_poly = |t: &Ty| matches!(t, Ty::Poly(..));
+            if !(other_is_poly(a) && other_is_poly(e)) {
+                let kind = match (a, e) {
+                    (Ty::Poly(_, _, k), _) | (_, Ty::Poly(_, _, k)) => *k,
+                    _ => Kind::Row,
+                };
+                return marker_needs_index_free(kind);
+            }
             let what = match (a, e) {
                 (Ty::Poly(_, n, _), Ty::Poly(_, m, _)) if n == m => {
                     format!("`??{n}` (written twice)")
                 }
                 (Ty::Poly(_, n, _), Ty::Poly(_, m, _)) => format!("`??{n}` and `??{m}`"),
-                (Ty::Poly(_, n, _), _) => format!("`??{n}`"),
-                (_, Ty::Poly(_, m, _)) => format!("`??{m}`"),
-                _ => unreachable!("guarded on a `Poly` operand"),
+                _ => unreachable!("guarded on two `Poly` operands"),
+            };
+            // The marker carries its kind, and the wording has to follow it:
+            // an `??g` reported as a row sent a reader to the wrong sigil, and
+            // `??r`'s sentence does not describe a phase at all.
+            let kind = match (a, e) {
+                (Ty::Poly(_, _, k), _) | (_, Ty::Poly(_, _, k)) => *k,
+                _ => Kind::Row,
+            };
+            let (sigil, index, plain) = marker_words(kind);
+            let tail = if kind == Kind::Phase {
+                format!(
+                    "Write `{plain}` where one {index} is meant, and keep `{sigil}` only for a \
+                     parameter whose {index} is chosen at each mention"
+                )
+            } else {
+                format!(
+                    "Write `{plain}` where one {index} is meant, and keep `{sigil}` only for a \
+                     parameter that must read a different {index} at each use"
+                )
             };
             return Fail::kinded(
                 crate::workspace::DiagKind::TypeMismatch,
                 format!(
-                    "{what} cannot unify: `??r` is not a type variable but a marker saying \
-                     `each use gets its own row`, so two occurrences are never the same row. \
-                     Write `?r` where one row is meant, and keep `??r` only for a parameter \
-                     that must read a different row at each use"
+                    "{what} cannot unify: `{sigil}` is not a type variable but a marker saying \
+                     `each use gets its own {index}`, so two occurrences are never the same \
+                     {index}. {tail}"
                 ),
             );
         }
@@ -1070,6 +1235,46 @@ impl<'w> Checker<'w> {
             ),
         )
     }
+}
+
+/// The three spellings a `??` marker's kind needs in a message: the marker
+/// sigil, the index it quantifies, and the sigil that means one shared index.
+fn marker_words(kind: Kind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        Kind::Phase => ("??g", "phase", "?g"),
+        _ => ("??r", "row", "?r"),
+    }
+}
+
+/// The rule a `??` parameter's argument has to meet, said where the argument was
+/// written.
+///
+/// A marker is "a fresh index at each mention", so the value it receives cannot
+/// carry an index of its own. The two indices need different sentences because
+/// the fixes differ: a row argument can be made row-free, a phase argument can
+/// only be a value whose phase is already fixed at `const` (a literal, or an
+/// expression built from literals).
+fn marker_needs_index_free(kind: Kind) -> Fail {
+    let (marker, index, plain) = marker_words(kind);
+    let what = match kind {
+        Kind::Phase => {
+            "this expression is available at one phase, so it cannot be passed to a `??g` \
+             parameter: the marker means `a fresh phase at each mention`, and this value's \
+             phase is already fixed"
+        }
+        _ => {
+            "this expression reads a row, so it cannot be passed to a `??r` parameter: the \
+             marker means `a fresh row at each mention`, and this value is tied to one row"
+        }
+    };
+    Fail::kinded(
+        crate::workspace::DiagKind::TypeMismatch,
+        format!(
+            "{what}. Pass a value that does not carry a {index} of its own (a literal, or an \
+             expression built from literals), or write `{plain}` where one {index} is meant \
+             instead of `{marker}`"
+        ),
+    )
 }
 
 /// Strip nested `maybe` wrappers: `maybe (maybe t)` is `maybe t`, so the innermost

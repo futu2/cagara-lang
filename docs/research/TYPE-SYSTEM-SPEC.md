@@ -262,11 +262,10 @@ mechanisms:
 | Spelling | Type | Behaviour |
 |---|---|---|
 | `?r` / `?g` | `Var`/`Rigid` | one index, shared by every mention |
-| `??r` / `??g` | `Ty::Poly(id, name, kind)` | **never unifies**; `freshen_poly` replaces it with a fresh variable of `kind` at each mention |
+| `??r` / `??g` | `Ty::Poly(id, name, kind)` | never unifies with a concrete index; `freshen_poly` replaces **every** mention (following bindings first) with a fresh variable of `kind` |
 
 `Poly` carries the `Kind` it quantifies — `Kind::Row` for `??r`, `Kind::Phase` for
-`??g` — and `kind_of` reads it from the marker. That is what lets a scalar helper's
-argument phase be chosen per call (`sum : expr ??g ?r int -> …`).
+`??g` — and `kind_of` reads it from the marker.
 
 **Its use** (the only one): let a parameter read a different row at each use —
 which joins need.
@@ -281,12 +280,34 @@ q = (p : expr ?g ??r string) =>
 | `??r` | ✅ accepted |
 | `?r` | ❌ refused (one row cannot be two rows) |
 
-**The limit applies to both**: a marker **cannot appear in a result position** — it
-would have to unify with some type, and it never unifies. Its mechanism is "a fresh
-variable per *mention*", and a result position has no mention.
+**What a marker accepts is an index-free argument.** A marker means "a fresh
+index at each mention", so a value that carries an index of its own cannot be
+passed: a column (or any expression that reads a row) is refused for `??r`, and a
+column or aggregate is refused for `??g`. Accepted are:
 
-**Two markers never unify with each other either**, so a signature cannot relate a
-parameter's phase to its result's:
+| Argument | `??r` | `??g` |
+|---|---|---|
+| a literal, or an expression built only from literals | ✅ (row-free) | ✅ (`const`) |
+| the empty row `{}` / the `const` phase | ✅ | ✅ |
+| an uncommitted variable (a bare parameter with no use yet) | ✅ — this is how a wrapper *infers* a marker | ✅ |
+| another marker's mention (a `??r`/`??g` parameter) | ✅ | ✅ |
+| a concrete row, a column read, a column/aggregate expression | ❌ | ❌ |
+
+The inference row is the one that matters in practice: `h = q => two q` has
+nothing but the call to say what `q` is, and its inferred type is
+`expr col ??r string -> …`. The marker is then a real part of the definition's
+type, printed as `??r`, and its uses obey the same rule.
+
+**The `??g` consequence, measured**: because a value's phase is part of its
+meaning, `??g` accepts only phase-free arguments (literals / `const` values). A
+column or an aggregate is refused — including `s (sum .x)` — so `??g` is not the
+"per-call phase" a signature example once suggested. A scalar helper that must
+take a column at whatever phase the call site is in writes `?g`; a helper that
+wraps a stage writes that stage's phase (`col`, `win`, or `agg`).
+
+**The limit applies to both**: a marker **cannot appear in a result position** — a
+result has no mention to freshen. Two markers never unify with each other either,
+so a signature cannot relate a parameter's phase to its result's:
 
 ```cagara-fragment
 toF : expr ??g ?r float -> expr ??h ?r float   -- `??g` and `??h` cannot unify
@@ -295,7 +316,7 @@ toF : expr ??g ?r float -> expr ??h ?r float   -- `??g` and `??h` cannot unify
 That is what the marker *is*, not a gap in its support.
 
 ↳ Evidence: `EFFECT-SYSTEM.md` §7.3; implementation `ty.rs` (`Poly`),
-`infer.rs` (`freshen_poly`).
+`infer.rs` (`freshen_poly`), `unify.rs` (`poly_into_var`, `marker_needs_index_free`).
 
 ---
 
@@ -656,8 +677,10 @@ two = (p : expr ?g ??r date) => …                            ← accepted
 ```
 
 `??r` is the hand-written form of that rank-2 quantification (`Ty::Poly` never
-unifies; each use site gets a fresh variable). It implements a **defining
-property**, not a patch. The ported code needing it is right.
+unifies with a concrete index; each mention gets a fresh variable, and a
+parameter position may carry the same binder in a signature and in its body —
+§4.2). It implements a **defining property**, not a patch. The ported code needing
+it is right.
 
 The precise limit: `??r` makes the **row** index rank-2, not the value type —
 `(p : expr ?g ??r date)` cannot be used as `date` in one place and `string` in

@@ -17,6 +17,7 @@ was known at the time.
 | [`EXPRESSING-SQL.md`](EXPRESSING-SQL.md) | the same theory expressed as writable code, construct by construct |
 | [`DESIGN-REVIEW.md`](DESIGN-REVIEW.md) | a review of the 0.3.2 code, with its findings and proposals |
 | [`OVERTURNED.md`](OVERTURNED.md) | the judgements the effect calculus made and later overturned, with the measurements that overturned them |
+| [`TYPE-INFERENCE-AUDIT-2026-12.md`](TYPE-INFERENCE-AUDIT-2026-12.md) | an audit of one parameter used at several mentions: `??r`/`??g` freshness, definition signatures, and the diagnostics that hid the cause |
 
 ## Living specifications
 

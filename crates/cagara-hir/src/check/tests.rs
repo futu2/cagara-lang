@@ -5182,6 +5182,208 @@ fn the_row_sigils_are_distinct_and_round_trip() {
     );
 }
 
+/// A projection field that is a bare parameter keeps the stage in the type.
+///
+/// `step_expr_row` waits while a field is an unresolved variable, because a use
+/// site can still resolve it. At the definition's own final solve there is
+/// nothing left to wait for, and waiting anyway lost the whole stage:
+///
+/// ```text
+/// n = p => q => q & select { v = p }
+/// # printed: ?a -> query ?b -> query ?c
+/// ```
+///
+/// The row, the value, and the connection between them were all absent from the
+/// definition's type, so a signature could not be checked against it and every
+/// reader saw an unconstrained function. The field is a stage field, and the one
+/// thing the position says is that it is read over the stage's input row.
+#[test]
+fn a_bare_parameter_in_a_projection_field_keeps_the_stage_row() {
+    assert_eq!(
+        ty("n = p => q => q & select { v = p }\n", "n"),
+        "expr win ?a ?b -> query ?a -> query { v = ?b }"
+    );
+    // The use site works with a value (lifted) and with a column, and the result
+    // row says `v` is there.
+    assert_eq!(
+        ty(
+            "q = (p => r => r & select { v = p }) \"x\" users & select { .v }\n",
+            "q"
+        ),
+        "query { v = string }"
+    );
+    assert_eq!(
+        ty(
+            "q = (p => r => r & select { v = p }) .age users & select { .v }\n",
+            "q"
+        ),
+        "query { v = int }"
+    );
+}
+
+/// A definition's signature can describe a rank-2 parameter.
+///
+/// Until now only a lambda annotation could say `??r`: a signature and its body
+/// were compared by coercing the inferred body type against the declared one, so
+/// the body's parameter was a bare variable that its first use pinned to one
+/// row, and the parameter types met as two markers. The arrow's *parameters* are
+/// a binder position, so the two writings are alpha-equivalent and are allowed to
+/// meet; a marker in a result position is still refused (see
+/// `two_double_question_rows_are_not_the_same_row`).
+#[test]
+fn a_signature_can_describe_a_rank_two_parameter() {
+    let src = "two : expr col ??r string -> query { id = int, name = string, age = int, \
+               active = bool } = (p : expr col ??r string) => users & where (.name == p)\n";
+    assert_eq!(
+        ty(src, "two"),
+        "expr col ??r string -> query { id = int, name = string, age = int, active = bool }"
+    );
+    // An alias of a rank-2 helper is the same promise, not two rows.
+    assert_eq!(
+        ty(
+            &format!(
+                "{src}alias : expr col ??r string -> query {{ id = int, name = string, \
+                     age = int, active = bool }} = two\n"
+            ),
+            "alias"
+        ),
+        "expr col ??r string -> query { id = int, name = string, age = int, active = bool }"
+    );
+    // A bare parameter does not become rank-2 just because the signature says
+    // so; the message names the annotation that joins the two.
+    let e = ty_err(
+        "two : expr col ??r string -> query { id = int, name = string, age = int, active = bool } \
+         = p => users & where (.name == p)\n",
+        "two",
+    )
+    .expect("a bare parameter is one row");
+    assert!(e.contains("bare parameter"), "{e}");
+    assert!(e.contains("(p : expr ?g ??r t)"), "{e}");
+}
+
+/// A rank-2 parameter used at two call sites is two mentions, not one marker.
+///
+/// `h = q => two q` infers `expr col ??r string -> …`: the only thing the body
+/// does with `q` is pass it to a `??r` parameter, so `q` itself is rank-2. A
+/// *second* use of `q` in the same body must be a second mention of that
+/// parameter. `freshen_poly` matched the unbound variable instead of the type
+/// it was bound to, so the second use met the first marker and failed with
+/// "`??r` (written twice) cannot unify" — an error about text the reader never
+/// wrote. Joining two applications of one parameter is the shape the port hit.
+#[test]
+fn a_parameter_used_at_two_rank_two_arguments_is_freshened_each_time() {
+    let src = "two = (p : expr col ??r string) => users & where (.name == p)\n\
+               w = q => (two q) & leftJoin (two q) (.<id == .>id)\n";
+    assert_eq!(
+        ty(src, "w"),
+        "expr col ??r string -> query { id = int, name = string, age = int, active = bool, \
+         right_id = maybe int, right_name = maybe string, right_age = maybe int, \
+         right_active = maybe bool }"
+    );
+    // The same through two different helpers, so the fix is not "the same scheme
+    // twice": each mention of `q` gets its own row independently.
+    assert_eq!(
+        ty(
+            "a = (p : expr col ??r string) => users & where (.name == p)\n\
+             b = (p : expr col ??r string) => users & where (.name ++ \"!\" == p)\n\
+             w = q => (a q) & leftJoin (b q) (.<id == .>id)\n",
+            "w"
+        ),
+        "expr col ??r string -> query { id = int, name = string, age = int, active = bool, \
+         right_id = maybe int, right_name = maybe string, right_age = maybe int, \
+         right_active = maybe bool }"
+    );
+}
+
+/// A `??g` argument's failure talks about phases, not rows.
+///
+/// The marker carries its kind, but both `step_field` and `mismatch` printed the
+/// `??r` sentence whatever it was. A column read then failed as "a column
+/// expression cannot have phase ??g" — a sentence about a binding the reader
+/// never wrote — and the advice named `?r` for an `??g` parameter.
+#[test]
+fn a_double_question_phase_argument_is_explained_as_a_phase() {
+    let e = ty_err(
+        "h = (p : expr ??g ?r int) => p\n\
+         bad = users & select { v = h .age }\n",
+        "bad",
+    )
+    .expect("a column is not phase-free");
+    assert!(e.contains("phase"), "{e}");
+    assert!(
+        !e.contains("reads a row"),
+        "phase rule described as a row: {e}"
+    );
+    assert!(
+        e.contains("`?g`"),
+        "the advice names the one-index sigil: {e}"
+    );
+    // A literal is phase-free and still accepted.
+    assert_eq!(
+        ty(
+            "h = (p : expr ??g ?r int) => p\n\
+             ok = users & select { v = h 1 }\n",
+            "ok"
+        ),
+        "query { v = int }"
+    );
+}
+
+/// A universal phase the body specialises says which edits are possible.
+///
+/// `?g` in a *definition's* signature is universal: the definition promises to
+/// accept an expression at any phase. A body that wraps a stage can only work at
+/// that stage's phase, so the promise is stronger than the body. The equation was
+/// reported as "expected col, found ?g", which names neither the cause nor the
+/// fix.
+#[test]
+fn a_signature_phase_the_body_specialises_names_the_edits() {
+    let e = ty_err(
+        "byId : expr ?g ?r int -> query ?r -> query ?r = i => q => where (.id == i) q\n",
+        "byId",
+    )
+    .expect("a `where` fixes the phase to `col`");
+    assert!(e.contains("universal phase"), "{e}");
+    assert!(
+        e.contains("`col`"),
+        "the edit is the phase the stage needs: {e}"
+    );
+    assert!(
+        e.contains("lambda") || e.contains("(p : expr ?g ?r t)"),
+        "{e}"
+    );
+    // The same helper with the phase the body needs is accepted. The row has to
+    // name the column it reads, which is the second half of the same lesson:
+    // `query ?r` says nothing about the fields, so `.id` cannot be found in it.
+    assert_eq!(
+        ty(
+            "byId : expr col { id = int | ?r } int -> query { id = int | ?r } \
+             -> query { id = int | ?r } = i => q => where (.id == i) q\n",
+            "byId"
+        ),
+        "expr col { id = int | ?r } int -> query { id = int | ?r } -> query { id = int | ?r }"
+    );
+}
+
+/// A parameter reused at a second row is named in a *row* error too.
+///
+/// `step_field` already appended the annotation advice when the failing column
+/// read was the parameter's second use. When the two uses are on different
+/// tables, the failure is a row equation instead (`users`'s row against
+/// `orders`'s), and the bare "no column `name`; available …" names a column of a
+/// table the reader never mentioned. The parameter is what both uses share.
+#[test]
+fn a_reused_parameter_is_named_in_a_row_mismatch() {
+    let e = ty_err(
+        "f = pd => (users & where (.name == pd)) & leftJoin (orders & where (.status == pd)) \
+         (.<id == .>id)\n",
+        "f",
+    )
+    .expect("one row cannot be two rows");
+    assert!(e.contains("`pd`"), "{e}");
+    assert!(e.contains("(pd : expr ?g ??r t)"), "{e}");
+}
+
 /// `ifThenElse` accepts nullable branches, exactly as `case` does.
 ///
 /// Its signature says `expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a`, and `?a` there is a

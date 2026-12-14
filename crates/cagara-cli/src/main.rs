@@ -571,7 +571,18 @@ fn call_with_literals(selected: &str, values: &[String]) -> String {
 /// The printed type of `main` when it exists, is well typed, and is not a
 /// query. `None` means there is nothing to report: no `main`, a query, or a
 /// definition whose own diagnostic already explains the problem.
-fn main_that_is_not_a_query(ws: &Workspace, tc: &TypeCheck) -> Option<String> {
+/// Why a `main` the file declares is not a query.
+enum EntryPointFailure {
+    /// `main` is a function that still takes arguments. That is the shape of a
+    /// partially applied query helper (`main = f x` where `f` takes two), and
+    /// the useful words are the ones that name the missing arguments — the
+    /// whole arrow of a wide row is not.
+    Function { arity: usize },
+    /// `main` is another value; its printed type, kept short.
+    Value(String),
+}
+
+fn main_that_is_not_a_query(ws: &Workspace, tc: &TypeCheck) -> Option<EntryPointFailure> {
     let (def, _) = ws.modules[ws.root]
         .module
         .defs
@@ -583,8 +594,28 @@ fn main_that_is_not_a_query(ws: &Workspace, tc: &TypeCheck) -> Option<String> {
     }
     match tc.scheme_view(ws.root, def)? {
         SchemeView::Query { .. } => None,
-        _ => Some(tc.type_of(ws.root, def).unwrap_or("?").to_string()),
+        _ => match tc.function_arity(ws.root, def) {
+            Some(arity) => Some(EntryPointFailure::Function { arity }),
+            None => Some(EntryPointFailure::Value(short_type(
+                tc.type_of(ws.root, def).unwrap_or("?"),
+            ))),
+        },
     }
+}
+
+/// A type small enough to put in one sentence.
+///
+/// A wide row is the common reason this message used to be unreadable: the
+/// type of a table is hundreds of characters, and the sentence around it was
+/// one line. The message is about the *shape* of the entry point, not about its
+/// columns, so cut it rather than print a screen of them.
+fn short_type(ty: &str) -> String {
+    const LIMIT: usize = 180;
+    if ty.chars().count() <= LIMIT {
+        return ty.to_string();
+    }
+    let cut: String = ty.chars().take(LIMIT).collect();
+    format!("{cut}…")
 }
 
 /// `--types`: the inferred type of every selected root definition.
@@ -700,11 +731,19 @@ fn report_sql(
     // `--only` is an explicit request for another definition, so it can still
     // inspect a scalar helper in such a file.
     if opts.only.is_none() && !opts.list {
-        if let Some(ty) = main_that_is_not_a_query(ws, tc) {
-            eprint!(
-                "{shown}: error: `main` must be a query, found `{ty}`; a file without a query \
-                 entry point should omit `main` to be a library"
-            );
+        if let Some(failure) = main_that_is_not_a_query(ws, tc) {
+            match failure {
+                EntryPointFailure::Function { arity } => eprint!(
+                    "{shown}: error: `main` must be a query, but this is a function that still \
+                     takes {arity} argument{}: apply it fully (`main = …`), or omit `main` if \
+                     the file is a library",
+                    if arity == 1 { "" } else { "s" }
+                ),
+                EntryPointFailure::Value(ty) => eprint!(
+                    "{shown}: error: `main` must be a query, found `{ty}`; a file without a query \
+                     entry point should omit `main` to be a library"
+                ),
+            }
             failed = true;
         }
     }

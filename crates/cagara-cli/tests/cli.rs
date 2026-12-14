@@ -1386,6 +1386,31 @@ fn types_needs_no_parameter_values() {
     );
 }
 
+/// A partially applied helper used as `main` names the arguments still missing.
+///
+/// The type of a wide table is hundreds of characters, and three unresolved
+/// overloads on top of it; the old message was that whole type and nothing
+/// about the mistake. `main = f x` where `f` takes two arguments is "still takes
+/// one argument", which is the sentence a reader can act on.
+#[test]
+fn a_partially_applied_main_names_the_missing_arguments() {
+    let dir = TempDir::new("main-partial");
+    let one = dir.write("one.cagara", "dates = a => b => 1\nmain = dates 1\n");
+    let out = run(&one);
+    let err = stderr(&out);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("`main` must be a query"), "{err}");
+    assert!(err.contains("still takes 1 argument"), "{err}");
+    assert!(err.len() < 400, "the message must stay one sentence: {err}");
+
+    // The plural is not cosmetic: a curried helper can be short by two.
+    let two = dir.write("two.cagara", "triple = a => b => c => 1\nmain = triple 1\n");
+    let out = run(&two);
+    let err = stderr(&out);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("still takes 2 arguments"), "{err}");
+}
+
 /// `--param` is not a request to call `main`: a library stays a library.
 #[test]
 fn param_alone_does_not_turn_a_library_into_a_program() {

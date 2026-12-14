@@ -532,6 +532,23 @@ impl TypeCheck {
         Some(scheme_view(&s.ty))
     }
 
+    /// How many arguments a definition's type still takes.
+    ///
+    /// `None` for a definition that is not a function, or one with no recorded
+    /// scheme. A partially applied entry point is a *function* — `main = f x`
+    /// where `f` takes two arguments — and the useful words for that are "still
+    /// takes one argument", not the whole arrow.
+    pub fn function_arity(&self, module: usize, def: usize) -> Option<usize> {
+        let scheme = self.modules.get(module)?.schemes.get(&(module, def))?;
+        let mut ty = &scheme.ty;
+        let mut arrows = 0;
+        while let crate::check::ty::Ty::Fun(_, result) = ty {
+            arrows += 1;
+            ty = result;
+        }
+        (arrows > 0).then_some(arrows)
+    }
+
     /// The shape of the type the checker recorded for one **expression**.
     ///
     /// [`TypeCheck::use_ty`] answers "what scalar is this node", and by

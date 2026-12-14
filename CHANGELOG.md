@@ -5,6 +5,12 @@ record: the reasoning, the alternatives, and the regression that pins each one.
 
 ## Unreleased
 
+- **A partially applied `main` says which argument is missing.** `main = helper
+  x` where the helper still takes another argument used to answer with the whole
+  function type — for a table-backed helper, a wide row plus three unresolved
+  overloads on one line. The entry point check now says it is a function that
+  still takes *n* argument(s), and the type printed for any other non-query
+  `main` is capped to one line.
 - **Diagnostics stop pointing into the prelude.** Reducing a prelude helper used
   to blame the helper's own body for a mistake in the caller: `inc (coalesce 0
   (sum .age))` reported `<prelude>:996:87`, and `sortKey "sideways"` reported

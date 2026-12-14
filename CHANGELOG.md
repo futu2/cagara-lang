@@ -5,6 +5,21 @@ record: the reasoning, the alternatives, and the regression that pins each one.
 
 ## Unreleased
 
+- **Diagnostics count characters, not bytes.** `cagara check` copied the
+  byte-offset column into its report, so on a line with a multi-byte character
+  before the caret it printed a different column from `cagara file.cagara`
+  (22 versus 21 for the same diagnostic). It now uses the character column
+  both commands and the documentation promise.
+- **A CR-only file has more than one line.** The lexer and parser have always
+  treated a bare `\r` as a line break; the diagnostic line table counted only
+  `\n`, so every position in such a file reported line 1. One line-index rule
+  in `cagara-syntax` now serves the checker, the document model and the
+  formatter, and a regression pins a CR-only diagnostic to line 2.
+- **The editor integrations agree with the language.** nvim's comment setting
+  said `#` (the language says `--`, with `{- -}` blocks), the VS Code dialect
+  list was a hand copy no production code read, and the language server's
+  unknown-dialect warning listed ten of the eighteen targets. All three now
+  come from the compiler's own definitions.
 - **ClickHouse string literals keep their backslashes.** A value with one `\`
   was compiled to four: the backend doubled it and sqlglot's ClickHouse
   generator doubled it again. A `values` cell is now compared by its decoded

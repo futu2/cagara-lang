@@ -310,7 +310,14 @@ impl Diag {
     /// `col` itself is a byte offset: the language server slices the source at
     /// it, so it has to stay one. Rendering converts it, or a line with `é` in
     /// it reports a column three bytes too far right.
-    fn display_col(&self) -> usize {
+    /// The one-based **character** column a reader sees.
+    ///
+    /// [`Diag::col`] is a byte offset into `source` — the language server slices
+    /// the text with it, and a `String` cannot be sliced at a character index.
+    /// Two surfaces print a column: the human rendering (this method) and
+    /// `check`'s report. Both must count characters, because a byte column
+    /// moves when a line contains a multi-byte character before the caret.
+    pub fn display_col(&self) -> usize {
         if self.col == 0 {
             return 0;
         }

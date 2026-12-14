@@ -236,12 +236,20 @@ impl Expr {
                 .iter()
                 .chain(std::iter::once(value.as_ref()))
                 .try_fold(Phase::Const, |acc, a| rules::mix(acc, a.phase()?)),
-            Expr::Agg(_, args, filter, _order) => {
+            Expr::Agg(_, args, filter, order) => {
                 args.iter()
                     .try_for_each(|a| row_only(a, "an aggregate argument"))?;
                 if let Some(p) = filter {
                     row_only(p, "an aggregate filter")?;
                 }
+                // An ordered aggregate's keys are inside the aggregate's own
+                // call, so they are row expressions like its arguments. They
+                // were skipped here and in the three walkers below, so a
+                // construct that appeared only in an `arrayAggBy` key was
+                // invisible to `columns`, `any` and the phase rule.
+                order
+                    .iter()
+                    .try_for_each(|(key, _)| row_only(key, "an aggregate sort key"))?;
                 Ok(Phase::Agg)
             }
             Expr::Group(k) | Expr::Grouping(_, k) => {
@@ -297,11 +305,12 @@ impl Expr {
         match self {
             Expr::Col(..) | Expr::Lit(_) | Expr::Param { .. } => {}
             Expr::Tpl(_, args) => args.iter().for_each(&mut f),
-            Expr::Agg(_, args, filter, _order) => {
+            Expr::Agg(_, args, filter, order) => {
                 args.iter().for_each(&mut f);
                 if let Some(p) = filter {
                     f(p);
                 }
+                order.iter().for_each(|(key, _)| f(key));
             }
             Expr::In(value, list, _) => {
                 list.iter().for_each(&mut f);
@@ -320,12 +329,12 @@ impl Expr {
         match self {
             Expr::Col(..) | Expr::Lit(_) | Expr::Param { .. } => Ok(()),
             Expr::Tpl(_, args) => args.iter().try_for_each(f),
-            Expr::Agg(_, args, filter, _order) => {
+            Expr::Agg(_, args, filter, order) => {
                 args.iter().try_for_each(&mut f)?;
-                match filter {
-                    Some(p) => f(p),
-                    None => Ok(()),
+                if let Some(p) = filter {
+                    f(p)?;
                 }
+                order.iter().try_for_each(|(key, _)| f(key))
             }
             Expr::In(value, list, _) => {
                 list.iter().try_for_each(&mut f)?;
@@ -344,8 +353,10 @@ impl Expr {
         match self {
             Expr::Col(..) | Expr::Lit(_) | Expr::Param { .. } => false,
             Expr::Tpl(_, args) => args.iter().any(predicate),
-            Expr::Agg(_, args, filter, _order) => {
-                args.iter().any(&mut predicate) || filter.as_ref().is_some_and(|p| predicate(p))
+            Expr::Agg(_, args, filter, order) => {
+                args.iter().any(&mut predicate)
+                    || filter.as_ref().is_some_and(|p| predicate(p))
+                    || order.iter().any(|(key, _)| predicate(key))
             }
             Expr::In(value, list, _) => list.iter().any(&mut predicate) || predicate(value),
             Expr::Group(key) | Expr::Grouping(_, key) => predicate(key),
@@ -510,5 +521,62 @@ impl Rel {
             Rel::At(_, r) => r.bare(),
             r => r,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(name: &str) -> Expr {
+        Expr::Col(Side::Single, name.into())
+    }
+
+    /// Every way of walking an expression visits an ordered aggregate's keys.
+    ///
+    /// `Expr::children` always included `Agg`'s `order`, but the three
+    /// `for_each_child*` walkers took it as `_order`, so `columns`, `any` and
+    /// the phase rule each saw a different expression. The phase rule is the
+    /// one a reader notices: an aggregate inside an `arrayAggBy` key must be
+    /// refused, exactly like one inside its argument list.
+    #[test]
+    fn an_ordered_aggregate_key_is_part_of_the_expression() {
+        let e = Expr::Agg(
+            "CAGARA_ARRAY_AGG_BY($1, $2)".into(),
+            vec![key("v")],
+            None,
+            vec![(key("k"), true)],
+        );
+        assert_eq!(
+            e.columns(),
+            vec![
+                (Side::Single, "v".to_string()),
+                (Side::Single, "k".to_string())
+            ],
+            "the order key is a column of the expression"
+        );
+        assert!(
+            e.any(&|x| matches!(x, Expr::Col(_, n) if n == "k")),
+            "`any` descends into the key"
+        );
+        assert_eq!(
+            e.children().len(),
+            2,
+            "`children` and the walkers agree on the key"
+        );
+    }
+
+    /// A phase violation that lives only in the key is still refused.
+    #[test]
+    fn an_aggregate_inside_a_sort_key_is_not_a_row_expression() {
+        let inner = Expr::Agg("SUM($1)".into(), vec![key("v")], None, vec![]);
+        let e = Expr::Agg(
+            "CAGARA_ARRAY_AGG_BY($1, $2)".into(),
+            vec![key("v")],
+            None,
+            vec![(inner, true)],
+        );
+        let error = e.phase().expect_err("an aggregate key is not row-phase");
+        assert!(error.contains("sort key"), "{error}");
     }
 }

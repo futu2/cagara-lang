@@ -46,7 +46,12 @@ impl Found {
             kind: d.kind.code(),
             path: d.path.clone(),
             line: d.line,
-            col: d.col,
+            // `Diag::col` is a byte offset (the editor slices with it); a
+            // report for a human or a CI script counts characters, which is the
+            // contract in `docs/DIAGNOSTICS.md` and what `cagara file.cagara`
+            // prints. Copying the byte column made the two commands disagree
+            // after any multi-byte character on the line.
+            col: d.display_col(),
             message: d.message.clone(),
             suggestions: fixes(ws, d),
         }

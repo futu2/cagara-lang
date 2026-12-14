@@ -1891,3 +1891,34 @@ fn a_missing_data_file_fails_with_the_resolved_path() {
     assert!(message.contains("data/nope.csv"), "{message}");
     assert!(message.contains("resolved to"), "{message}");
 }
+
+/// A report's column counts characters, not bytes.
+///
+/// `Diag::col` is a byte offset because the language server slices the text
+/// with it, and `check` used to copy that number into its own output. A line
+/// with one multi-byte character before the caret then reported a column one
+/// past where `cagara file.cagara` draws its caret — the same diagnostic, two
+/// answers, and neither matched `docs/DIAGNOSTICS.md`'s "one-based character
+/// column" for the byte one.
+#[test]
+fn the_check_report_counts_character_columns() {
+    let dir = TempDir::new("columns");
+    let f = dir.write(
+        "q.cagara",
+        "users : query { id = int } = table \"s\" \"u\"\n\
+         qé = users & where (.nope > 1)\n",
+    );
+    let out = cagara([OsStr::new("check"), OsStr::new("--json"), f.as_os_str()]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let report = stdout(&out);
+    let line = report.lines().next().expect("one report");
+    let v: serde_json::Value = serde_json::from_str(line).expect("one JSON object");
+    assert_eq!(v["line"], 2, "{line}");
+    // `é` is two bytes and one character: the byte column is 22, the character
+    // column 21, and 21 is what `cagara file.cagara` reports.
+    assert_eq!(v["column"], 21, "{line}");
+    assert!(
+        v["message"].as_str().unwrap_or("").contains("nope"),
+        "{line}"
+    );
+}

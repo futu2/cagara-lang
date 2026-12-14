@@ -295,30 +295,11 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
                 },
                 None => return Parsed::Usage("--arg needs a value".into()),
             },
-            Some("--param") => match args.next() {
-                Some(d) => match d.into_string() {
-                    Ok(d) => match parse_param(&d) {
-                        // One value per name: two values for one parameter is a
-                        // typo in the command line, and picking either would be
-                        // a silently different query.
-                        Ok((name, _)) if param_values.iter().any(|(n, _)| *n == name) => {
-                            return Parsed::Usage(format!(
-                                "`--param {name}` is given more than once; a parameter takes \
-                                 one value"
-                            ))
-                        }
-                        Ok((name, value)) => param_values.push((name, value)),
-                        Err(e) => return Parsed::Usage(e),
-                    },
-                    Err(d) => {
-                        return Parsed::Usage(format!(
-                            "`--param` is not valid UTF-8: `{}`",
-                            display(&d)
-                        ))
-                    }
-                },
-                None => return Parsed::Usage("--param needs name=value".into()),
-            },
+            Some("--param") => {
+                if let Err(e) = take_param(&mut args, &mut param_values) {
+                    return Parsed::Usage(e);
+                }
+            }
             Some("--bind") => bind = true,
             Some("--no-config") => no_config = true,
             Some("--list") => list = true,
@@ -517,6 +498,49 @@ fn is_identifier(s: &str) -> bool {
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Consume one `--param name=value` flag into `params`.
+///
+/// The CLI and `cagara build` take the same flag and must give the same answer
+/// to a missing value, a non-UTF-8 argument and a repeated name; the two loops
+/// had a copy each. The duplicate check is here rather than at the call site
+/// because "one value per name" is the flag's rule, not a subcommand's.
+pub(crate) fn take_param(
+    args: &mut impl Iterator<Item = OsString>,
+    params: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    let Some(raw) = args.next() else {
+        return Err("`--param` needs name=value".into());
+    };
+    let text = raw
+        .into_string()
+        .map_err(|d| format!("`--param` is not valid UTF-8: `{}`", display(&d)))?;
+    let (name, value) = parse_param(&text)?;
+    if params.iter().any(|(n, _)| *n == name) {
+        return Err(format!(
+            "`--param {name}` is given more than once; a parameter takes one value"
+        ));
+    }
+    params.push((name, value));
+    Ok(())
+}
+
+/// The `-- params: …` comment for a bind-mode statement, or nothing.
+///
+/// A host needs to know which value each placeholder takes, and the line is a
+/// comment so the output stays one runnable statement. Printed by `cagara` and
+/// written above a `cagara build` artifact, so the shape is written once.
+pub(crate) fn params_comment(params: &[cagara_sql::BoundParam]) -> String {
+    if params.is_empty() {
+        return String::new();
+    }
+    let list = params
+        .iter()
+        .map(|p| format!("{} {} : {}", p.placeholder, p.name, p.ty))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("-- params: {list}\n")
 }
 
 /// `--param name=value`: the value supplied for one `(param "name" : t)` use.
@@ -802,14 +826,7 @@ fn report_sql(
                 // reader needs to know which value each one takes. The line is a
                 // comment, so the output is still one runnable statement.
                 let mut block = format!("-- {label}\n");
-                if !params.is_empty() {
-                    let list = params
-                        .iter()
-                        .map(|p| format!("{} {} : {}", p.placeholder, p.name, p.ty))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    block.push_str(&format!("-- params: {list}\n"));
-                }
+                block.push_str(&params_comment(&params));
                 block.push_str(&format!("{sql};"));
                 out(&block)?;
                 printed = true;

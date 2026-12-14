@@ -182,15 +182,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
                         out("")?;
                     }
                     let mut block = format!("-- {}: {}\n", source.path, query.name);
-                    if !query.params.is_empty() {
-                        let list = query
-                            .params
-                            .iter()
-                            .map(|p| format!("{} {} : {}", p.placeholder, p.name, p.ty))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        block.push_str(&format!("-- params: {list}\n"));
-                    }
+                    block.push_str(&crate::params_comment(&query.params));
                     block.push_str(&query.sql);
                     out(&block)?;
                     printed = true;
@@ -328,16 +320,7 @@ fn write_artifacts(built: &mut [Built], dir: &Path) -> io::Result<bool> {
         // A bind artifact carries the host's parameter list in a comment: the
         // placeholders are in the SQL, and the file is meant to be run.
         let query = &built[fi].queries[qi];
-        let mut text = String::new();
-        if !query.params.is_empty() {
-            let list = query
-                .params
-                .iter()
-                .map(|p| format!("{} {} : {}", p.placeholder, p.name, p.ty))
-                .collect::<Vec<_>>()
-                .join(", ");
-            text.push_str(&format!("-- params: {list}\n"));
-        }
+        let mut text = crate::params_comment(&query.params);
         text.push_str(&query.sql);
         text.push('\n');
         match std::fs::write(&path, text) {
@@ -438,27 +421,11 @@ fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
                 None => return Parsed::Usage("`--dialect` needs a value".into()),
             },
             Some("--no-config") => no_config = true,
-            Some("--param") => match args.next() {
-                Some(value) => match value.into_string() {
-                    Ok(value) => match crate::parse_param(&value) {
-                        Ok((name, _)) if param_values.iter().any(|(n, _)| *n == name) => {
-                            return Parsed::Usage(format!(
-                                "`--param {name}` is given more than once; a parameter takes \
-                                 one value"
-                            ))
-                        }
-                        Ok((name, value)) => param_values.push((name, value)),
-                        Err(e) => return Parsed::Usage(e),
-                    },
-                    Err(value) => {
-                        return Parsed::Usage(format!(
-                            "`--param` is not valid UTF-8: `{}`",
-                            display(&value)
-                        ))
-                    }
-                },
-                None => return Parsed::Usage("`--param` needs name=value".into()),
-            },
+            Some("--param") => {
+                if let Err(e) = crate::take_param(&mut args, &mut param_values) {
+                    return Parsed::Usage(e);
+                }
+            }
             Some("--bind") => bind = true,
             Some("--out") => match args.next() {
                 Some(value) => out = Some(PathBuf::from(value)),

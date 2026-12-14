@@ -278,34 +278,13 @@ fn join(block: &[&str]) -> Option<String> {
 }
 
 /// Split into lines, treating `\n`, `\r\n` and a bare `\r` as one line break —
-/// the same rule the lexer and the parser's layout use, so a CR-only file
-/// documents its definitions too.
+/// the rule [`crate::line_index::line_spans`] owns, so the document model and
+/// the diagnostic line table cannot disagree about how many lines a file has.
 fn lines(src: &str) -> Vec<(&str, usize)> {
-    let mut out = Vec::new();
-    let bytes = src.as_bytes();
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes.get(i) {
-            Some(b'\n') => {
-                out.push((&src[start..i], start));
-                i += 1;
-                start = i;
-            }
-            Some(b'\r') => {
-                out.push((&src[start..i], start));
-                i += 1;
-                if bytes.get(i) == Some(&b'\n') {
-                    i += 1;
-                }
-                start = i;
-            }
-            Some(_) => i += 1,
-            None => break,
-        }
-    }
-    out.push((&src[start..], start));
-    out
+    crate::line_index::line_spans(src)
+        .into_iter()
+        .map(|(start, end)| (&src[start..end], start))
+        .collect()
 }
 
 #[cfg(test)]

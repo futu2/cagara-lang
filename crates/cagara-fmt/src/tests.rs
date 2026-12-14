@@ -814,11 +814,6 @@ fn crlf_input() {
 }
 
 #[test]
-fn line_col_counts_chars() {
-    assert_eq!(line_col("ab\ncé d", 7), (2, 4));
-}
-
-#[test]
 fn types_break_at_the_width() {
     assert_eq!(format_type("f", "int -> int", 80), "f : int -> int");
     let t = "{ n = string, m = int } -> query { id = int, name = string, email = string } -> query { n = string }";

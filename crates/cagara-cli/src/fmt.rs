@@ -96,7 +96,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
             }),
             Ok(f) => {
                 for e in &f.errors {
-                    let (line, col) = cagara_fmt::line_col(body, e.offset);
+                    let (line, col) = cagara_syntax::line_index::line_col(body, e.offset);
                     eprint!(
                         "{name}:{line}:{col}: error: {} (file not formatted)",
                         e.message

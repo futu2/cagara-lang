@@ -15,6 +15,7 @@
 pub mod ast;
 pub mod docs;
 pub mod lexer;
+pub mod line_index;
 pub mod ops;
 pub mod parser;
 pub mod syntax_kind;

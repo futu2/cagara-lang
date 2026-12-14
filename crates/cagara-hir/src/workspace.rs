@@ -1741,7 +1741,10 @@ fn file_diags(
     }
     duplicates.sort();
     for (j, name, i) in duplicates {
-        let first = line_of(text, parsed.module.defs[i].span.start as usize);
+        let first = line_at(
+            &line_starts(text),
+            parsed.module.defs[i].span.start as usize,
+        );
         let msg = format!(
             "`{name}` has two definitions with the same signature, so this one can never be \
              chosen: every use that fits it fits the one at line {}. An overload must replace a \
@@ -1820,16 +1823,6 @@ fn trailing_doc_markers(text: &str) -> Vec<(usize, usize)> {
         .filter(|t| !cagara_syntax::docs::starts_its_line(text, t.offset))
         .map(|t| (t.offset, t.text.len()))
         .collect()
-}
-
-/// The 1-based line a byte offset falls on.
-fn line_of(text: &str, offset: usize) -> usize {
-    1 + text
-        .as_bytes()
-        .iter()
-        .take(offset.min(text.len()))
-        .filter(|b| **b == b'\n')
-        .count()
 }
 
 /// Two signatures that are the same up to the names of their type variables.
@@ -1934,21 +1927,10 @@ fn make_diag(path: &Path, text: &str, offset: usize, message: String, kind: Diag
     make_diag_range(path, text, offset, offset, message, kind)
 }
 
-/// Byte offsets where each line of `text` starts, always including `0`.
-///
-/// `pub(crate)` because the memoized module check renders a module's
-/// diagnostics once, when its text changes, instead of on every `check()`.
-pub(crate) fn line_starts(text: &str) -> Vec<usize> {
-    let mut out = Vec::with_capacity(text.len() / 32 + 1);
-    out.push(0);
-    out.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-    out
-}
-
-/// 1-based line number of `offset`, given the line starts.
-fn line_at(starts: &[usize], offset: usize) -> usize {
-    starts.partition_point(|&s| s <= offset).max(1)
-}
+// The line table is `cagara-syntax`'s: one rule for the lexer, the document
+// model and every diagnostic. Re-exported because the memoized module check
+// renders a module's diagnostics once, when its text changes.
+pub(crate) use cagara_syntax::line_index::{line_at, line_starts};
 
 /// Build a diagnostic from a precomputed line index. Prefer this over
 /// [`make_diag_range`] whenever several diagnostics share one text.
@@ -2289,6 +2271,22 @@ mod tests {
             DiagKind::Other,
         );
         assert_eq!(diag.line, 1, "{diag:?}");
+    }
+
+    /// A bare `\r` ends a line in a diagnostic too.
+    ///
+    /// The lexer and the parser's layout have always treated `\r` as a line
+    /// break; the diagnostic line table counted only `\n`, so every position in
+    /// a CR-only file reported line 1. One rule (cagara-syntax's line index)
+    /// now serves both.
+    #[test]
+    fn a_diagnostic_line_counts_a_bare_carriage_return() {
+        let text = "a = 1\rb = 2\r";
+        let ws = Workspace::from_source(text);
+        let offset = text.find("b").expect("b");
+        let d = ws.diag(ws.root, offset, "x", DiagKind::Other);
+        assert_eq!(d.line, 2, "{d:?}");
+        assert_eq!(d.col, 1, "{d:?}");
     }
 
     /// The cached line index must give the same line and column as counting

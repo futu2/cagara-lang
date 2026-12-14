@@ -115,11 +115,17 @@ macro_rules! kind_table {
             pub fn is_op_symbol(self) -> bool {
                 self.flags() & flag::OP != 0
             }
+
+            /// Whitespace or a comment: the tokens that carry no meaning to the
+            /// parser and that the formatter re-emits from trivia.
+            pub fn is_trivia(self) -> bool {
+                self.flags() & flag::TRIVIA != 0
+            }
         }
 
         impl Token {
             pub fn is_trivia(self) -> bool {
-                SyntaxKind::from(self).flags() & flag::TRIVIA != 0
+                SyntaxKind::from(self).is_trivia()
             }
 
             /// See [`SyntaxKind::is_op_symbol`].

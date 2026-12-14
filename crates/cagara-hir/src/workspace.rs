@@ -1815,10 +1815,9 @@ fn trailing_doc_markers(text: &str) -> Vec<(usize, usize)> {
         .filter(|t| {
             t.kind == Token::Comment && t.text.starts_with(cagara_syntax::docs::ITEM_MARKER)
         })
-        .filter(|t| {
-            let line_start = text[..t.offset].rfind('\n').map_or(0, |i| i + 1);
-            !text[line_start..t.offset].trim().is_empty()
-        })
+        // The same rule the document model uses: a marker is trailing when
+        // something that is not whitespace stands before it on its line.
+        .filter(|t| !cagara_syntax::docs::starts_its_line(text, t.offset))
         .map(|t| (t.offset, t.text.len()))
         .collect()
 }

@@ -65,8 +65,10 @@ pub fn item_doc(src: &str, offset: usize) -> Option<String> {
 /// Is `offset` the first thing on its line, whitespace aside?
 ///
 /// A `---` block belongs to an item that *starts a line*: that is what makes it a
-/// block above the item rather than a trailing comment on the line before.
-fn starts_its_line(src: &str, offset: usize) -> bool {
+/// block above the item rather than a trailing comment on the line before. The
+/// same rule decides whether a `---` not alone on its line is a trailing marker
+/// that documents nothing, so `cagara-hir` asks it too.
+pub fn starts_its_line(src: &str, offset: usize) -> bool {
     let Some(before) = src.get(..offset.min(src.len())) else {
         return false;
     };

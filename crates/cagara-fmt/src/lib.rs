@@ -199,21 +199,17 @@ struct Bail;
 
 type R = Result<Doc, Bail>;
 
-fn is_trivia(k: K) -> bool {
-    matches!(k, K::Whitespace | K::Comment | K::BlockComment)
-}
-
 /// Children without trivia.
 fn sig(n: &SyntaxNode) -> Vec<SyntaxElement> {
     n.children_with_tokens()
-        .filter(|e| !is_trivia(e.kind()))
+        .filter(|e| !e.kind().is_trivia())
         .collect()
 }
 
 fn sig_tokens(n: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
     n.descendants_with_tokens()
         .filter_map(|e| e.into_token())
-        .filter(|t| !is_trivia(t.kind()))
+        .filter(|t| !t.kind().is_trivia())
 }
 
 fn token(e: Option<&SyntaxElement>, k: K) -> Result<SyntaxToken, Bail> {
@@ -249,7 +245,7 @@ fn node(e: Option<&SyntaxElement>) -> Result<SyntaxNode, Bail> {
 /// Trivia tokens directly before `t`, in source order.
 fn trivia_before(t: &SyntaxToken) -> Vec<SyntaxToken> {
     let mut out: Vec<_> = std::iter::successors(t.prev_token(), |p| p.prev_token())
-        .take_while(|p| is_trivia(p.kind()))
+        .take_while(|p| p.kind().is_trivia())
         .collect();
     out.reverse();
     out
@@ -373,8 +369,8 @@ impl Fmt<'_> {
     /// Own-line comments before `t`. At the top level a blank line before
     /// the item is kept even without comments.
     fn leading(&self, t: &SyntaxToken, top: bool) -> Doc {
-        let has_prev =
-            std::iter::successors(t.prev_token(), |p| p.prev_token()).any(|p| !is_trivia(p.kind()));
+        let has_prev = std::iter::successors(t.prev_token(), |p| p.prev_token())
+            .any(|p| !p.kind().is_trivia());
         let (mut out, blank) = self.comment_run(&trivia_before(t), has_prev);
         if !out.is_empty() || (top && blank) {
             out.push(if blank { Doc::BlankLine } else { Doc::HardLine });

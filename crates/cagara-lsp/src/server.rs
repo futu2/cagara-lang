@@ -257,7 +257,7 @@ fn serve(conn: &Connection, build: &str) -> Res<()> {
         }),
         definition_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
-        // `analysis::rename` rewrites a definition's name and every use of it, in
+        // `analysis::rename_across` rewrites a definition's name and every use of it, in
         // every file that imports it, and a lambda parameter's name within its scope.
         // `prepare_rename_provider` is advertised with it: an editor that offers the
         // rename gesture needs to know, before the user types, whether the cursor is
@@ -1566,9 +1566,10 @@ fn resolve_start_dialect(settings: Option<&serde_json::Value>, cwd: &Path) -> (D
                 Some(name) => (
                     Dialect::Ansi,
                     vec![Note::Warning(format!(
-                        "cagara: unknown dialect `{name}`; using `ansi`. Known: ansi, \
-                         postgres, duckdb, sqlite, mysql, trino, spark, bigquery, snowflake, \
-                         tsql, and the aliases each of those accepts"
+                        "cagara: unknown dialect `{name}`; using `ansi`. Known: {}. \
+                         An alias each of those accepts (such as `postgresql` or \
+                         `mssql`) is also a target",
+                        cagara_sql::DIALECT_NAMES.join(", ")
                     ))],
                 ),
                 None => (dialect, Vec::new()),
@@ -3839,6 +3840,22 @@ mod dialect_tests {
         assert!(
             matches!(&notes[..], [Note::Warning(message)] if message.contains("postgress")),
             "the warning names the value"
+        );
+        // The list is generated from `DIALECT_NAMES`, not hand-copied: every
+        // target the compiler accepts is named, and the note says aliases are
+        // targets too.
+        let [Note::Warning(message)] = &notes[..] else {
+            panic!("{notes:?}");
+        };
+        for name in cagara_sql::DIALECT_NAMES {
+            assert!(
+                message.contains(name),
+                "the warning lists `{name}`: {message}"
+            );
+        }
+        assert!(
+            message.contains("alias"),
+            "the warning mentions aliases: {message}"
         );
     }
 

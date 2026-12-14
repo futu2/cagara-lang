@@ -28,7 +28,7 @@ const COMMENTED: &str = concat!(
 );
 
 fn diags(ws: &Workspace) -> Vec<String> {
-    analysis::diagnostics(ws)
+    analysis::diagnostics_with(ws, cagara_sql::Dialect::Ansi)
         .into_iter()
         .map(|r| r.message)
         .collect()

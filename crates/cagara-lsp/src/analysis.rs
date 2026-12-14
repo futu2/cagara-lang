@@ -32,14 +32,6 @@ pub struct Report {
     pub kind: DiagKind,
 }
 
-/// Every diagnostic in the root file, for a document with no configured dialect.
-///
-/// ANSI is the fallback — see [`diagnostics_with`] — and it is what every caller that
-/// does not know the document's target should ask for.
-pub fn diagnostics(ws: &Workspace) -> Vec<Report> {
-    diagnostics_with(ws, cagara_sql::Dialect::Ansi)
-}
-
 /// Every diagnostic in the root file: loading (syntax, imports, overloads),
 /// type errors, and compilation errors — lowered for `dialect`.
 ///
@@ -62,7 +54,11 @@ pub fn diagnostics(ws: &Workspace) -> Vec<Report> {
 /// `check` took 68 ms and lowering all of them took 6.5 ms in a debug build.
 pub fn diagnostics_with(ws: &Workspace, dialect: cagara_sql::Dialect) -> Vec<Report> {
     let compilation_diagnostics = compile_diagnostics(ws);
-    let root = ws.modules[ws.root].path.display().to_string();
+    let root_module = &ws.modules[ws.root];
+    let root = root_module.path.display().to_string();
+    // One index for every diagnostic below: a diagnostic carries only a line and
+    // a byte column, and the byte→UTF-16 conversion is `Positions`' job.
+    let p = Positions::new(&root_module.text);
     // The checker is not the last thing that can refuse. `cagara-sql` builds the
     // statement, and it refuses some programs the checker accepted — a `distinct`
     // after an `order` on an expression the projection dropped is one, and it is a
@@ -78,7 +74,7 @@ pub fn diagnostics_with(ws: &Workspace, dialect: cagara_sql::Dialect) -> Vec<Rep
     let mut seen: HashSet<Report> = HashSet::new();
     for d in compilation_diagnostics.iter().filter(|d| d.path == root) {
         let item = Report {
-            range: diag_range(d),
+            range: diag_range(&p, d),
             message: d.message.clone(),
             severity: d.severity,
             kind: d.kind,
@@ -1294,34 +1290,25 @@ pub fn folding_ranges(ws: &Workspace) -> Vec<FoldingRange> {
     out
 }
 
-/// Every place that refers to the name under the cursor, in any open file.
-///
-/// `highlights` answers the same question for one document, because
-/// `textDocument/documentHighlight` is defined that way. A *reference* is not: a
-/// definition used from three files has three uses, and an editor's "find all
-/// references" that listed only the one it was asked from would be quietly wrong —
-/// it does not error, it shows a short list.
-///
-/// The target is resolved once, from the cursor's own file, and then looked for in
-/// every module reachable from the root. Each module's offsets are its own, so each
-/// is converted with its own `Positions`; a shared offset across two texts would
-/// point at unrelated text and still return a plausible range.
-pub fn references(
-    ws: &Workspace,
-    pos: Position,
-    include_declaration: bool,
-) -> Vec<(PathBuf, Range)> {
-    references_across(ws, &[ws.root], pos, include_declaration)
-}
-
 /// Every reference in any module reachable from any of `roots`.
 ///
-/// The extra roots are the documents an editor has open. `references` above
-/// searches what the cursor's own file imports; a definition in a library does not
-/// import the files that use it, so from the definition's file that search cannot
-/// see a single use. The server passes every open document, which is the only set
-/// it knows about, and the union is what makes "find all references" answer for the
-/// project rather than for the tab.
+/// A *reference* is not the question `highlights` answers: that one is defined
+/// per document, by `textDocument/documentHighlight`. A definition used from
+/// three files has three uses, and an editor's "find all references" that listed
+/// only the one it was asked from would be quietly wrong — it does not error, it
+/// shows a short list.
+///
+/// The `roots` are the documents an editor has open. With only the root, the
+/// search covers what the cursor's own file imports; a definition in a library
+/// does not import the files that use it, so from the definition's file that
+/// search cannot see a single use. The server passes every open document, which
+/// is the only set it knows about, and the union is what makes "find all
+/// references" answer for the project rather than for the tab.
+///
+/// The target is resolved once, from the cursor's own file, and then looked for
+/// in every reachable module. Each module's offsets are its own, so each is
+/// converted with its own `Positions`; a shared offset across two texts would
+/// point at unrelated text and still return a plausible range.
 pub fn references_across(
     ws: &Workspace,
     roots: &[usize],
@@ -1435,26 +1422,24 @@ fn check_renamable(target: &Target) -> Result<(), String> {
     }
 }
 
-/// Rename the name under the cursor to `new_name`, everywhere it means that name.
+/// Rename the name under the cursor, everywhere it means that name, in every
+/// module reachable from any of `roots`.
 ///
-/// The edit set is `references` with declarations included: a definition's own name
-/// is one of its occurrences, so renaming a definition rewrites the declaration and
-/// every use together. Doing it any other way — a rename that left the definition
-/// alone — would produce two names that do not resolve to each other.
+/// The edit set is `references_across` with declarations included: a
+/// definition's own name is one of its occurrences, so renaming a definition
+/// rewrites the declaration and every use together. Doing it any other way — a
+/// rename that left the definition alone — would produce two names that do not
+/// resolve to each other.
 ///
-/// A local is looked for in its own file only, for the reason `references` gives:
-/// the identity of a lambda parameter is a byte offset, and an offset is only
-/// meaningful in one text.
-pub fn rename(ws: &Workspace, pos: Position, new_name: &str) -> Rename {
-    rename_across(ws, &[ws.root], pos, new_name)
-}
-
-/// [`rename`] over every module reachable from any of `roots`.
+/// A local is looked for in its own file only, for the reason `references_across`
+/// gives: the identity of a lambda parameter is a byte offset, and an offset is
+/// only meaningful in one text.
 ///
-/// The same reason as [`references_across`], and the same fix: renaming a
-/// definition from its own file used to rewrite the declaration and miss every
-/// importer, because the definition's file does not import its users. The edit set
-/// looked complete and stopped the project from resolving.
+/// The `roots` matter for the same reason as in `references_across`, and the
+/// same fix applies: renaming a definition from its own file used to rewrite the
+/// declaration and miss every importer, because the definition's file does not
+/// import its users. The edit set looked complete and stopped the project from
+/// resolving.
 pub fn rename_across(ws: &Workspace, roots: &[usize], pos: Position, new_name: &str) -> Rename {
     if let Err(why) = valid_new_name(new_name) {
         return Rename::Refused(why);
@@ -1667,21 +1652,18 @@ pub fn symbols(ws: &Workspace) -> Vec<DocumentSymbol> {
     out
 }
 
-/// Every definition in every reachable file, for `workspace/symbol`.
+/// Every definition in every file reachable from any of `roots`, for
+/// `workspace/symbol`.
 ///
-/// `symbols` answers for one document, because `textDocument/documentSymbol` is defined
-/// that way. A *workspace* symbol is the other question — "where is `revenue` defined,
-/// in any file" — and answering it with the root's definitions would show a short list
-/// without saying so, the same failure `references` had.
+/// `symbols` answers for one document, because `textDocument/documentSymbol` is
+/// defined that way. A *workspace* symbol is the other question — "where is
+/// `revenue` defined, in any file" — and answering it with the root's definitions
+/// would show a short list without saying so, the same failure `references_across`
+/// had.
 ///
 /// The prelude is skipped: its definitions are the language's, they live in a file the
 /// user does not have, and a search for `sum` should not send them to `<prelude>:504`.
 /// The path is what says so, which is the same test `definition` uses.
-pub fn workspace_symbols(ws: &Workspace) -> Vec<(PathBuf, Range, String, SymbolKind)> {
-    workspace_symbols_across(ws, &[ws.root])
-}
-
-/// [`workspace_symbols`] over every module reachable from any of `roots`.
 ///
 /// "Go to symbol" is a project-wide question, and the workspace has one root while
 /// the editor has one per tab. Searching the root's imports answered only the tab
@@ -2003,6 +1985,17 @@ impl<'a> Positions<'a> {
         }
     }
 
+    /// Byte offset where a zero-based line starts, or `None` when the text has
+    /// no such line.
+    fn line_start(&self, line: u32) -> Option<usize> {
+        self.idx.line(line).map(|r| usize::from(r.start()))
+    }
+
+    /// Byte offset where a zero-based line's content ends, before its newline.
+    fn content_end(&self, line: u32) -> Option<usize> {
+        self.idx.line(line).map(|r| self.line_end(r))
+    }
+
     /// LSP position of a byte offset, floored to a char boundary.
     fn position(&self, offset: usize) -> Position {
         let mut offset = offset.min(usize::from(self.idx.len()));
@@ -2024,28 +2017,82 @@ impl<'a> Positions<'a> {
 }
 
 /// A diagnostic's range from its line, byte column, and width in chars.
-fn diag_range(d: &Diag) -> Range {
-    let line = d.line.saturating_sub(1) as u32;
-    let col = d.col.saturating_sub(1);
-    let start = d
-        .source
-        .get(..col)
-        .map_or(col, |s| s.encode_utf16().count()) as u32;
-    let width = d.source.get(col..).map_or(1, |s| {
-        s.chars()
-            .take(d.width.max(1))
-            .map(char::len_utf16)
-            .sum::<usize>()
-            .max(1)
-    }) as u32;
+///
+/// The diagnostic stores a 1-based **byte** column (`Diag::col`) and a width in
+/// **characters**; the protocol counts UTF-16 units, so the conversion is
+/// [`Positions`]' job — the same one hover and highlights use. This function
+/// only turns the column into a byte offset and the width into an end offset
+/// inside the line; it must not compute a UTF-16 column itself, because a byte
+/// column and a character column agree on ASCII and stop agreeing exactly where
+/// a second implementation would be wrong.
+fn diag_range(p: &Positions, d: &Diag) -> Range {
+    // `line: 0` means "no position" (see `Diag`'s `Display`): the file could
+    // not be read, so there is no line to point at. The range stays the first
+    // unit of line 0, which is what this function always returned for it.
+    if d.line == 0 {
+        return Range {
+            start: Position {
+                line: 0,
+                character: 0,
+            },
+            end: Position {
+                line: 0,
+                character: 1,
+            },
+        };
+    }
+    let line = (d.line - 1) as u32;
+    let Some(line_start) = p.line_start(line) else {
+        // A line the text does not have: no offset can name it, so point at the
+        // document's start rather than at a position the client would reject.
+        return Range {
+            start: Position {
+                line: 0,
+                character: 0,
+            },
+            end: Position {
+                line: 0,
+                character: 0,
+            },
+        };
+    };
+    // `d.source` is the line with its trailing whitespace trimmed, and the
+    // underline never reached into that tail: it ends where the excerpt ends.
+    let line_end = line_start
+        .saturating_add(d.source.len())
+        .min(p.content_end(line).unwrap_or(line_start));
+    // The start is the line's first byte plus the 1-based byte column. A column
+    // that lands past the visible line (a diagnostic in the trimmed tail) is
+    // clamped to the line's end, and a byte inside a character is floored to
+    // that character's start, so the slicing below is always valid UTF-8.
+    let mut start = line_start
+        .saturating_add(d.col.saturating_sub(1))
+        .min(line_end);
+    while !p.text.is_char_boundary(start) {
+        start -= 1;
+    }
+    // The width is a character count: take that many characters from the start,
+    // never past the line, and convert the end byte offset the same way.
+    let mut end = start;
+    for _ in 0..d.width.max(1) {
+        let Some(c) = p.text[end..line_end].chars().next() else {
+            break;
+        };
+        end += c.len_utf8();
+    }
+    let start = p.position(start);
+    let end = p.position(end);
     Range {
-        start: Position {
-            line,
-            character: start,
-        },
-        end: Position {
-            line,
-            character: start + width,
+        start,
+        // An empty line (or a width that runs off it) still underlines one
+        // unit, which is what the old arithmetic did.
+        end: if end == start {
+            Position {
+                line: start.line,
+                character: start.character + 1,
+            }
+        } else {
+            end
         },
     }
 }
@@ -2067,8 +2114,65 @@ mod tests {
         Workspace::open_with(Path::new("/nonexistent/main.cagara"), SRC.to_string())
     }
 
+    /// The root-only forms of the project-wide queries, so a test can ask the
+    /// single-document question the way the server never does. The wrappers that
+    /// used to live in this module were the same three lines each and nothing in
+    /// production called them.
+    fn diagnostics(ws: &Workspace) -> Vec<Report> {
+        diagnostics_with(ws, cagara_sql::Dialect::Ansi)
+    }
+
+    fn references(
+        ws: &Workspace,
+        pos: Position,
+        include_declaration: bool,
+    ) -> Vec<(PathBuf, Range)> {
+        references_across(ws, &[ws.root], pos, include_declaration)
+    }
+
+    fn rename(ws: &Workspace, pos: Position, new_name: &str) -> Rename {
+        rename_across(ws, &[ws.root], pos, new_name)
+    }
+
+    fn workspace_symbols(ws: &Workspace) -> Vec<(PathBuf, Range, String, SymbolKind)> {
+        workspace_symbols_across(ws, &[ws.root])
+    }
+
     fn pos(line: u32, character: u32) -> Position {
         Position { line, character }
+    }
+
+    /// A diagnostic after a non-BMP character is positioned through
+    /// [`Positions`], so its range is exactly where the same byte offset maps
+    /// to: the emoji counts as one UTF-16 surrogate pair, not as its four UTF-8
+    /// bytes.
+    #[test]
+    fn a_diagnostic_after_a_non_bmp_character_maps_through_positions() {
+        let text = "q = \"😀\" & nope\n";
+        let line = text.lines().next().expect("one line");
+        // What the compiler stores: the trimmed line, a 1-based **byte** column
+        // and a width in **characters**.
+        let d = Diag {
+            severity: Severity::Error,
+            kind: DiagKind::Other,
+            path: "/nonexistent/main.cagara".into(),
+            line: 1,
+            col: line.find("nope").expect("nope") + 1,
+            message: "boom".into(),
+            source: line.to_string(),
+            width: 4,
+            suggestions: Vec::new(),
+        };
+        let p = Positions::new(text);
+        let start = line.find("nope").expect("nope");
+        let r = diag_range(&p, &d);
+        assert_eq!(r.start, p.position(start), "{r:?}");
+        assert_eq!(r.end, p.position(start + 4), "{r:?}");
+        // `q = "😀" & ` is eleven UTF-16 units but thirteen bytes: the range
+        // counts the first, which the byte column alone cannot.
+        assert_eq!(r.start, pos(0, 11), "{r:?}");
+        assert_eq!(r.end, pos(0, 15), "{r:?}");
+        assert_eq!(d.col, 14, "the stored column must stay a byte offset");
     }
 
     /// Every definition that does not write its type gets one as a hint, and a
@@ -2193,7 +2297,6 @@ mod tests {
             (DiagKind::Overload, "overload"),
             (DiagKind::NotACondition, "not-a-condition"),
             (DiagKind::AggregatePlacement, "aggregate-placement"),
-            (DiagKind::JoinOverlap, "join-overlap"),
             (DiagKind::JoinSide, "join-side"),
             (DiagKind::Syntax, "syntax"),
             (DiagKind::Recursion, "recursion"),
@@ -3481,7 +3584,7 @@ other = 2
 
 #[cfg(test)]
 mod severity_tests {
-    use super::diagnostics;
+    use super::diagnostics_with;
     use cagara_hir::workspace::Workspace;
 
     /// A shared join column publishes nothing at all.
@@ -3498,7 +3601,7 @@ mod severity_tests {
                    q = users & innerJoin orders (.<id == .>user_id)\n";
         let ws = Workspace::from_source(src);
         assert!(ws.diags.is_empty(), "{:?}", ws.diags);
-        let ds = diagnostics(&ws);
+        let ds = diagnostics_with(&ws, cagara_sql::Dialect::Ansi);
         assert!(ds.is_empty(), "{ds:?}");
     }
 }
@@ -3613,7 +3716,7 @@ pub fn code_actions(ws: &Workspace, range: Range) -> Vec<Fix> {
         if d.suggestions.is_empty() {
             continue;
         }
-        let r = diag_range(d);
+        let r = diag_range(&p, d);
         if !overlaps(&r, &range) {
             continue;
         }
@@ -3632,7 +3735,7 @@ pub fn code_actions(ws: &Workspace, range: Range) -> Vec<Fix> {
     // carry no suggestion.
     for Report {
         range: r, message, ..
-    } in diagnostics(ws)
+    } in diagnostics_with(ws, cagara_sql::Dialect::Ansi)
     {
         if answered.iter().any(|(ar, _)| *ar == r) {
             continue;

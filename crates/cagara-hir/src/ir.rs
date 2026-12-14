@@ -515,6 +515,31 @@ impl Rel {
         }
     }
 
+    /// Every expression this node carries **itself**, in no particular order.
+    ///
+    /// Children are not included; a walker descends through [`Rel::children`]
+    /// separately. This match is exhaustive over `Rel` on purpose: a new node
+    /// with an expression in it must be added here or the crate does not
+    /// compile, which is what kept the SQL backend's traversal honest when the
+    /// IR grew.
+    pub fn own_exprs(&self) -> Vec<&Expr> {
+        match self {
+            Rel::Table { .. } => vec![],
+            Rel::Values { rows, .. } => rows.iter().flatten().collect(),
+            Rel::Where(_, e) => vec![e],
+            Rel::Select(_, fs) | Rel::Update(_, fs) | Rel::Agg(_, fs) => {
+                fs.iter().map(|(_, e)| e).collect()
+            }
+            Rel::Omit(_, _) | Rel::Prefix(_, _) | Rel::Suffix(_, _) => vec![],
+            Rel::Unnest(_, e) => vec![e],
+            Rel::Order(_, ks) => ks.iter().map(|(e, _)| e).collect(),
+            Rel::Limit(_, _) | Rel::Offset(_, _) | Rel::Distinct(_) | Rel::At(_, _) => vec![],
+            Rel::Join { on, .. } => vec![on],
+            Rel::Set { .. } => vec![],
+            Rel::MarkExists { on, .. } => vec![on],
+        }
+    }
+
     /// The relation without location wrappers at its root.
     pub fn bare(&self) -> &Rel {
         match self {

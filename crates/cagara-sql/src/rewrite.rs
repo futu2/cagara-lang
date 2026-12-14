@@ -15,6 +15,7 @@
 //! It knows nothing about dialects, and nothing here mentions SQL: the output is
 //! another `Rel`, which the lowerer turns into stages exactly as before.
 
+use crate::visit::map_bottom_up;
 use cagara_hir::ir::{Expr, Rel, Side};
 
 /// The relation after every rule, applied bottom-up.
@@ -29,21 +30,7 @@ use cagara_hir::ir::{Expr, Rel, Side};
 /// the depth of a filter chain and was measured: the two deep-chain tests in
 /// `tests.rs` did not finish.
 pub fn rewrite(rel: &Rel) -> Rel {
-    let mut r = rel.clone();
-    for child in r.children_mut() {
-        *child = rewrite(child);
-    }
-    loop {
-        match step(&r) {
-            None => return r,
-            Some(next) => {
-                r = next;
-                for child in r.children_mut() {
-                    *child = rewrite(child);
-                }
-            }
-        }
-    }
+    map_bottom_up(rel, true, &mut step)
 }
 
 /// Does `fs` reproduce `src`'s row exactly?

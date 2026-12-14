@@ -32,28 +32,50 @@
 
 use cagara_hir::ir::{Expr, Rel};
 
+/// Rewrite a relation bottom-up, one node at a time.
+///
+/// Two passes need the same traversal for different reasons: [`crate::rewrite`]
+/// folds a chain of stages into one and has to re-step a node whose rebuild put a
+/// fresh child in place, while [`crate::emulate`] applies one dialect rule per
+/// node and is finished after its children. Keeping the recursion here means the
+/// `At`-wrapper discipline and the "recurse after a rebuild" rule are written
+/// once; a second copy is how one of them would come to drop a location.
+///
+/// `repeat` selects the two contracts: with `false` each node is stepped exactly
+/// once after its children; with `true` a node that `step` rebuilt is stepped
+/// again, and its (possibly new) children are re-walked first.
+pub(crate) fn map_bottom_up(
+    rel: &Rel,
+    repeat: bool,
+    step: &mut dyn FnMut(&Rel) -> Option<Rel>,
+) -> Rel {
+    let mut r = rel.clone();
+    for child in r.children_mut() {
+        *child = map_bottom_up(child, repeat, step);
+    }
+    if !repeat {
+        return step(&r).unwrap_or(r);
+    }
+    loop {
+        match step(&r) {
+            None => return r,
+            Some(next) => {
+                r = next;
+                for child in r.children_mut() {
+                    *child = map_bottom_up(child, true, step);
+                }
+            }
+        }
+    }
+}
+
 /// Every expression a node carries **itself**, in no particular order.
 ///
-/// Children are not included: [`each_expr`] supplies them by descending. This is
-/// exhaustive over `Rel` on purpose — a new node with an expression in it must be
-/// added here or the crate does not compile, which is what keeps the traversal
-/// honest when the IR grows.
+/// The exhaustive match lives in [`Rel::own_exprs`], beside [`Rel::children`]:
+/// one list of nodes with expressions, so a new node is one compile error here
+/// and in the capabibility checks rather than two matches that can drift.
 pub(crate) fn own_exprs(rel: &Rel) -> Vec<&Expr> {
-    match rel {
-        Rel::Table { .. } => vec![],
-        Rel::Values { rows, .. } => rows.iter().flatten().collect(),
-        Rel::Where(_, e) => vec![e],
-        Rel::Select(_, fs) | Rel::Update(_, fs) | Rel::Agg(_, fs) => {
-            fs.iter().map(|(_, e)| e).collect()
-        }
-        Rel::Omit(_, _) | Rel::Prefix(_, _) | Rel::Suffix(_, _) => vec![],
-        Rel::Unnest(_, e) => vec![e],
-        Rel::Order(_, ks) => ks.iter().map(|(e, _)| e).collect(),
-        Rel::Limit(_, _) | Rel::Offset(_, _) | Rel::Distinct(_) | Rel::At(_, _) => vec![],
-        Rel::Join { on, .. } => vec![on],
-        Rel::Set { .. } => vec![],
-        Rel::MarkExists { on, .. } => vec![on],
-    }
+    rel.own_exprs()
 }
 
 /// Whether one node's **own** expressions satisfy `p`, without descending.
@@ -204,6 +226,26 @@ mod tests {
             )],
         );
         assert!(any_expr(&outer, &|e| matches!(e, Expr::Grouping(..))));
+    }
+
+    /// The shared bottom-up driver visits a node's children before the node.
+    ///
+    /// Both passes depend on it: `rewrite` folds a chain from the inside out,
+    /// and `emulate` has to have removed an inner construct before deciding
+    /// whether the outer one is affected.
+    #[test]
+    fn the_bottom_up_mapper_visits_children_first() {
+        let inner = Rel::Limit(Box::new(table()), 1);
+        let outer = Rel::Distinct(Box::new(inner));
+        let mut seen = Vec::new();
+        let mapped = map_bottom_up(&outer, false, &mut |r| {
+            if let Rel::Limit(_, n) = r.bare() {
+                seen.push(*n);
+            }
+            None
+        });
+        assert_eq!(seen, vec![1], "the child was visited");
+        assert_eq!(mapped, outer, "a step that returns None changes nothing");
     }
 
     /// Every expression slot is reached, not only the ones on a `Select`.

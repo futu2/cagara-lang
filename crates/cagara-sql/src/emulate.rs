@@ -44,14 +44,7 @@ use sqlglot_rust::Dialect;
 /// rolled up — and the inner one has to be gone before the outer rewrite decides
 /// what to union.
 pub(crate) fn emulate(rel: &Rel, d: Dialect) -> Rel {
-    let mut r = rel.clone();
-    for child in r.children_mut() {
-        *child = emulate(child, d);
-    }
-    match step(&r, d) {
-        Some(next) => next,
-        None => r,
-    }
+    crate::visit::map_bottom_up(rel, false, &mut |r| step(r, d))
 }
 
 /// One node against the capability table.

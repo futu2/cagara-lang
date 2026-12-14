@@ -3562,7 +3562,7 @@ impl<'w> Checker<'w> {
         let ast::ExprKind::Name(op) = &callee.kind else {
             return None;
         };
-        let spelling = op.strip_prefix('_')?.strip_suffix('_')?;
+        let spelling = op_spelling(op)?;
         if !matches!(spelling, "-" | "+") || args.len() != 2 {
             return None;
         }
@@ -3618,7 +3618,7 @@ impl<'w> Checker<'w> {
         let ast::ExprKind::Name(op) = &f.kind else {
             return None;
         };
-        let spelling = op.strip_prefix('_')?.strip_suffix('_')?;
+        let spelling = op_spelling(op)?;
         if !matches!(spelling, "-" | "+") || args.len() != 2 {
             return None;
         }

@@ -20,6 +20,7 @@
 use crate::check::{check_reachable, definition_facts, DefinitionFacts};
 use crate::compile::{compile_reusing, Compilation, CompilerInput, DefinitionId};
 use crate::ir::{Loc, Rel};
+use crate::normalize::moved;
 use crate::workspace::Workspace;
 use cagara_syntax::ast::Span;
 use std::collections::{HashMap, HashSet};
@@ -111,15 +112,6 @@ impl<'a> Moves<'a> {
             .checked_sub(1)?;
         let delta = i64::from(now.spans[anchor].start) - i64::from(was.spans[anchor].start);
         Some(moved(span, delta))
-    }
-}
-
-/// A span moved `delta` bytes, clamped at the start of the text.
-fn moved(span: Span, delta: i64) -> Span {
-    let at = |offset: u32| (i64::from(offset) + delta).max(0) as u32;
-    Span {
-        start: at(span.start),
-        end: at(span.end),
     }
 }
 
@@ -404,7 +396,7 @@ mod consistency_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::moved;
+    use crate::normalize::moved;
     use cagara_syntax::ast::Span;
 
     #[test]

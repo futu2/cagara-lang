@@ -7,6 +7,24 @@
 //! on the suffix the language server turns into a rename (it looks for exactly
 //! `did you mean `X`` in the message).
 
+/// Every candidate with its edit distance from `name`, in the order supplied.
+///
+/// One scoring pass for both suggestion readers below, so the distance and the
+/// "not the name itself" rule cannot drift between them. `limit` is the typo
+/// bound: `Some` keeps only candidates within it, `None` keeps all of them.
+fn scored<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+    limit: Option<usize>,
+) -> Vec<(&'a str, usize)> {
+    candidates
+        .into_iter()
+        .filter(|c| *c != name)
+        .map(|c| (c, edit_distance(name, c)))
+        .filter(|(_, d)| limit.is_none_or(|limit| *d <= limit))
+        .collect()
+}
+
 /// The closest candidate to `name`, if one is close enough to be a typo.
 ///
 /// The bound is loose for short names and tight for long ones: `id` is one edit
@@ -16,12 +34,10 @@ pub(crate) fn nearest<'a>(
     name: &str,
     candidates: impl IntoIterator<Item = &'a str>,
 ) -> Option<&'a str> {
-    let limit = typo_limit(name);
-    candidates
+    scored(name, candidates, Some(typo_limit(name)))
         .into_iter()
-        .filter(|c| *c != name)
-        .map(|c| (c, edit_distance(name, c)))
-        .filter(|(_, d)| *d <= limit)
+        // Shortest first among equal distances, and the first supplied wins a
+        // full tie (`min_by_key` keeps the earliest minimum).
         .min_by_key(|(c, d)| (*d, std::cmp::Reverse(c.len())))
         .map(|(c, _)| c)
 }
@@ -37,11 +53,10 @@ pub(crate) fn nearest_many<'a>(
     candidates: impl IntoIterator<Item = &'a str>,
     max: usize,
 ) -> Vec<&'a str> {
-    let mut scored: Vec<(&'a str, usize)> = candidates
-        .into_iter()
-        .filter(|c| *c != name)
-        .map(|c| (c, edit_distance(name, c)))
-        .collect();
+    let mut scored = scored(name, candidates, None);
+    // Unlike `nearest`'s first-seen tie-break, the shortlist names its order
+    // completely (the spelling is the last key) so that the list a reader sees
+    // does not depend on iteration order.
     scored.sort_by_key(|(c, d)| (*d, std::cmp::Reverse(c.len()), *c));
     scored.into_iter().take(max).map(|(c, _)| c).collect()
 }

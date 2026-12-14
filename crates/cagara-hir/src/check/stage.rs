@@ -370,6 +370,12 @@ impl<'w> Checker<'w> {
 
     /// The columns of a row, when it is closed. `None` means "not known yet",
     /// which is different from a row with no columns.
+    ///
+    /// Not a duplicate of `ty::closed_fields`: that one reads a scheme and only
+    /// matches a syntactic `Ty::Row` with a closed tail, while this one flattens
+    /// through the checker's environment first. A bound variable or a row term
+    /// (`prefix`, `merge`) that reduces to a closed row is closed here and open
+    /// there, so the two cannot be folded without changing what a scheme reports.
     fn closed_fields(&self, t: &Ty) -> Option<Vec<(String, ScalarType)>> {
         let (fields, tail) = self.flatten(t);
         if tail != Ty::Empty {

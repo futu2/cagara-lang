@@ -52,7 +52,6 @@ the values are already in the SQL.
 | `overload` | no candidate fits, or a use fits several | annotate the argument (a literal or a parameter), or cast |
 | `not-a-condition` | a non-`bool` where a predicate belongs | compare it, or wrap with `isTrue`/`isNotNull` |
 | `aggregate-placement` | an aggregate or window where it cannot go | compute it in `agg`, or in a `select` field, then filter/sort later |
-| `join-overlap` | a join whose two inputs use one column name | rename one side, or use the `right_` column the join produces |
 | `join-side` | `.<x` / `.>x` where the predicate does not have two sides | read the column without a side, or fix the join's shape |
 | `syntax` | a token the grammar does not accept | the message names what was expected |
 | `recursion` | a definition that refers to itself | break the cycle; Cagara has no recursion |

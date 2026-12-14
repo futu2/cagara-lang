@@ -572,7 +572,7 @@ impl<'i, 'a> Normalizer<'i, 'a> {
     /// Whether `module` is the built-in prelude, read from its path rather than
     /// its index: a file compiled with `-- no prelude` shifts every index.
     pub(crate) fn is_prelude(&self, module: usize) -> bool {
-        self.input.module(module).path() == std::path::Path::new(crate::workspace::PRELUDE_PATH)
+        self.input.is_prelude(module)
     }
 
     /// Move a failure raised inside a prelude definition to the caller.

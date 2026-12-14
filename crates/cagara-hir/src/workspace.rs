@@ -222,8 +222,6 @@ pub enum DiagKind {
     NotACondition,
     /// An aggregate or a window function where one cannot go.
     AggregatePlacement,
-    /// A join whose two inputs share a column name.
-    JoinOverlap,
     /// A join-side column (`.<x`, `.>x`) where it means nothing.
     JoinSide,
     /// A token the grammar does not accept.
@@ -264,7 +262,6 @@ impl DiagKind {
             DiagKind::Overload => "overload",
             DiagKind::NotACondition => "not-a-condition",
             DiagKind::AggregatePlacement => "aggregate-placement",
-            DiagKind::JoinOverlap => "join-overlap",
             DiagKind::JoinSide => "join-side",
             DiagKind::Syntax => "syntax",
             DiagKind::Recursion => "recursion",

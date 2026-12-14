@@ -465,9 +465,18 @@ pub(crate) fn lit_name(l: &ast::Lit) -> Option<&'static str> {
     }
 }
 
+/// The spelling an operator name stands for: `_+_` → `+`.
+///
+/// The inverse of `cagara_syntax::op_name`, and the same unwrapping
+/// `cagara_syntax::ops::op_spelling` does (that one is private to the syntax
+/// crate). `None` when `n` is not an underscore-wrapped name.
+pub(crate) fn op_spelling(n: &str) -> Option<&str> {
+    n.strip_prefix('_')?.strip_suffix('_')
+}
+
 /// `_+_` → `+` in messages.
 pub(crate) fn op_name(n: &str) -> &str {
-    match n.strip_prefix('_').and_then(|n| n.strip_suffix('_')) {
+    match op_spelling(n) {
         Some(op) if !op.is_empty() => op,
         _ => n,
     }

@@ -976,23 +976,18 @@ pub(crate) fn scheme_result_expr(t: &Ty) -> Option<(Phase, ScalarType)> {
 /// `None` when the scheme's result is not a scalar (a query, a function
 /// returning a function, an open row).
 pub(crate) fn scheme_result_scalar(t: &Ty) -> Option<ScalarType> {
-    match t {
-        Ty::Fun(_, r) => scheme_result_scalar(r),
-        Ty::Con("expr", args) if args.len() == 3 => match scheme_view(&args[2]) {
-            SchemeView::Scalar(s) => Some(s),
-            SchemeView::Open => Some(ScalarType::Unknown),
-            _ => None,
-        },
-        other => match scheme_view(other) {
-            SchemeView::Scalar(s) => Some(s),
-            SchemeView::Open => Some(ScalarType::Unknown),
-            _ => None,
-        },
-    }
+    scheme_result_expr(t).map(|(_, scalar)| scalar)
 }
 
 /// The fields of a row type when it is closed, or `None` when its tail is
 /// still open. `None` means "not known", not "empty".
+///
+/// This is the *syntactic* reading used on a scheme: `Ty::Row` with a closed
+/// tail, no variable chasing and no row-term reduction. The stage recorder's
+/// `closed_fields` is deliberately not this function: it runs `flatten` over
+/// the checker's environment, so it also closes a row whose fields only become
+/// known after reduction (`keyMap`, a bound variable). Folding them together
+/// would make `scheme_view` depend on inference state it does not have.
 fn closed_fields(t: &Ty) -> Option<Vec<(String, ScalarType)>> {
     match t {
         Ty::Row(fs, tail) if matches!(**tail, Ty::Empty) => Some(

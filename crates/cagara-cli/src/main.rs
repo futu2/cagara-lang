@@ -876,20 +876,25 @@ fn usage(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// A diagnostic rendered against the path the user typed.
+/// The text with the workspace's loaded path replaced by the name typed.
 ///
-/// The workspace canonicalizes paths when it loads them, so a diagnostic
-/// carries the absolute one. Replacing the loaded prefix with the name as
-/// typed keeps the rest of the rendering (`:line:col`, excerpt) untouched.
-fn rebase_path(d: &cagara_hir::workspace::Diag, loaded: &str, shown: &str) -> String {
-    let rendered = d.to_string();
+/// The workspace canonicalizes a path when it loads it, so a diagnostic (and
+/// its rendering) carries the absolute one. Replacing the loaded prefix keeps
+/// the rest — `:line:col`, the excerpt — untouched. `check` and `build` apply
+/// the same replacement to a `Found`, so the rule is written once.
+pub(crate) fn rebase_text(text: &str, loaded: &str, shown: &str) -> String {
     if loaded == shown || loaded.is_empty() {
-        return rendered;
+        return text.to_string();
     }
-    match rendered.strip_prefix(loaded) {
+    match text.strip_prefix(loaded) {
         Some(rest) => format!("{shown}{rest}"),
-        None => rendered,
+        None => text.to_string(),
     }
+}
+
+/// A diagnostic rendered against the path the user typed.
+fn rebase_path(d: &cagara_hir::workspace::Diag, loaded: &str, shown: &str) -> String {
+    rebase_text(&d.to_string(), loaded, shown)
 }
 
 /// The diagnostic for a lowering refusal, positioned where the stage that caused

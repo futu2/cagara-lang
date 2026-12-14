@@ -63,12 +63,7 @@ impl Found {
     /// name the user typed. Replacing the loaded prefix keeps the rest of the
     /// rendering — the line, the column, the excerpt — untouched.
     pub(crate) fn rebase(&mut self, loaded: &str, shown: &str) {
-        if loaded == shown {
-            return;
-        }
-        if let Some(rest) = self.path.strip_prefix(loaded) {
-            self.path = format!("{shown}{rest}");
-        }
+        self.path = crate::rebase_text(&self.path, loaded, shown);
     }
 
     /// A failure about the path itself rather than a position in a source — a

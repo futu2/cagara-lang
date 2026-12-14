@@ -3,8 +3,13 @@
 Each release is a summary of what a user can see. The commits are the detailed
 record: the reasoning, the alternatives, and the regression that pins each one.
 
-## Unreleased
+## 0.7.2 — 2026-12-14
 
+- **Dependencies are current.** serde is 1.0.230 (with `serde_core` and
+  `serde_derive`), and `cargo update` moved `indexmap` 2.15, `encoding_rs`
+  0.8.44, `granit-parser` 2.2, `annotate-snippets` 0.12.18 and the parser's
+  support crates. `Cargo.lock` records what the pinned `Cargo.toml` ranges
+  resolve to; no language or SQL output changed with them.
 - **A partially applied `main` says which argument is missing.** `main = helper
   x` where the helper still takes another argument used to answer with the whole
   function type — for a table-backed helper, a wide row plus three unresolved

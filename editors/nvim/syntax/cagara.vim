@@ -9,7 +9,6 @@ syn keyword cagaraKeyword  sql case let
 syn keyword cagaraBoolean  true false
 syn keyword cagaraType     query expr row mapValue const col agg win maybe list int float string bool date timestamp sortkey winspec bound frame
 
-syn match   cagaraComment  "#.*$" contains=@Spell
 syn region  cagaraString   start=+"+ skip=+\\.+ end=+"+ contains=cagaraEscape,cagaraPlaceholder
 syn match   cagaraEscape   +\\.+ contained
 syn match   cagaraPlaceholder "\$\d\+" contained
@@ -24,6 +23,14 @@ syn match   cagaraArrow    "=>\|->"
 syn match   cagaraOperator "&[=!<>*/%|?$^~+.\-]*\|[=!<>*/%|?$^~]\+\|[+-]"
 " A top-level name at column 0, before its signature or body.
 syn match   cagaraDef      "^\(\h\w*\|_[^a-zA-Z0-9_\s]\+_\)\ze\s*\(:\|=[^=]\)"
+
+" Comments, after the operator and definition rules: at the same start position
+" Vim gives the later item precedence, and `--` would otherwise be picked up by
+" the single-character `+`/`-` operator match.
+" `--` to the end of the line. `#` is only the manifest's comment.
+syn match   cagaraComment  "--.*$" contains=@Spell
+" `{- … -}`: the block comment, which nests, so a block may enclose another.
+syn region  cagaraComment  start="{-" end="-}" contains=@Spell,cagaraComment
 
 hi def link cagaraImport      Include
 hi def link cagaraKeyword     Keyword

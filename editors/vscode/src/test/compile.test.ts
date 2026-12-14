@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DIALECTS, classify, compileArgs, splitArgs, stripBanner } from "../compile";
+import { classify, compileArgs, splitArgs, stripBanner } from "../compile";
 
 test("the dialect reaches the command line", () => {
   assert.deepEqual(compileArgs({ file: "q.cagara", dialect: "mysql" }), [
@@ -81,10 +81,4 @@ test("only a leading banner is stripped", () => {
 
 test("text with no banner is left alone", () => {
   assert.equal(stripBanner("SELECT 1;"), "SELECT 1;");
-});
-
-test("the dialect list is non-empty, unique, and starts at the default", () => {
-  assert.equal(DIALECTS[0], "ansi");
-  assert.equal(new Set(DIALECTS).size, DIALECTS.length);
-  assert.ok(DIALECTS.includes("sqlite"));
 });

@@ -343,6 +343,6 @@ mod tests {
     #[test]
     fn an_empty_array_has_no_columns() {
         let t = table("[]");
-        assert!(t.is_empty());
+        assert!(t.columns.is_empty() && t.rows.is_empty());
     }
 }

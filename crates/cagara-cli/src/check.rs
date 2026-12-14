@@ -247,7 +247,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
     // Measured on the icmidle port (733 files, 16.5 MB of imports each): 48.2 s
     // serial, 6.5 s across 16 threads. The work per file is dominated by parsing
     // its import closure, so the threads are almost entirely CPU-bound.
-    let reports: Vec<Vec<Found>> = check_all(&files, json);
+    let reports: Vec<Vec<Found>> = check_all(&files);
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut failed = false;
@@ -370,7 +370,7 @@ fn check_file(file: &Path) -> Vec<Found> {
 /// salsa database across threads, which the workspace does not offer — and the
 /// measured cost of not sharing it is small next to the cost of the parse, which
 /// is what the threads overlap.
-fn check_all(files: &[PathBuf], _json: bool) -> Vec<Vec<Found>> {
+fn check_all(files: &[PathBuf]) -> Vec<Vec<Found>> {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
@@ -618,7 +618,7 @@ mod tests {
             .iter()
             .map(|f| check_file(f).iter().map(|d| d.text()).collect())
             .collect();
-        let parallel: Vec<Vec<String>> = check_all(&files, false)
+        let parallel: Vec<Vec<String>> = check_all(&files)
             .into_iter()
             .map(|found| found.iter().map(|d| d.text()).collect())
             .collect();
@@ -674,7 +674,7 @@ mod tests {
         }
         let files = sources_under(&t.0).expect("walk");
         assert_eq!(files.len(), 2);
-        let reports = check_all(&files, false);
+        let reports = check_all(&files);
         for (file, found) in files.iter().zip(&reports) {
             let text: Vec<String> = found.iter().map(|d| d.text()).collect();
             assert!(

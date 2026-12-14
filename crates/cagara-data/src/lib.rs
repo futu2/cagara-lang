@@ -119,14 +119,6 @@ pub struct Table {
     pub rows: Vec<Vec<Cell>>,
 }
 
-impl Table {
-    /// Nothing at all: an empty file, or an empty JSON array. It has no columns
-    /// of its own, so the query that uses it needs an annotation.
-    pub fn is_empty(&self) -> bool {
-        self.columns.is_empty() && self.rows.is_empty()
-    }
-}
-
 /// Why a data file could not be read as a table.
 ///
 /// The message is the whole diagnostic: it names the row or column it could,

@@ -5,28 +5,6 @@
 // only a real editor would show: which flags go on the command line, and what
 // to do with a run that succeeds while printing nothing.
 
-/** The 18 Official dialect names the compiler accepts, in the order the picker shows. */
-export const DIALECTS = [
-  "ansi",
-  "postgres",
-  "mysql",
-  "sqlite",
-  "duckdb",
-  "tsql",
-  "bigquery",
-  "snowflake",
-  "trino",
-  "presto",
-  "athena",
-  "spark",
-  "databricks",
-  "starrocks",
-  "redshift",
-  "oracle",
-  "hive",
-  "clickhouse",
-] as const;
-
 export interface CompileRequest {
   /** The file to compile. */
   file: string;

@@ -85,10 +85,8 @@ dependencies = [
  "cagara-sql",
  "cagara-syntax",
  "ignore",
- "serde",
  "serde_json",
  "tempfile",
- "toml",
 ]
 
 [[package]]
@@ -152,7 +150,6 @@ name = "cagara-sql"
 version = "0.7.2"
 dependencies = [
  "cagara-hir",
- "cagara-syntax",
  "libc",
  "sqlglot-rust",
 ]

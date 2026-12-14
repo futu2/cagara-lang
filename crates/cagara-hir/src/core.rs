@@ -68,13 +68,6 @@ impl ScalarType {
         }
     }
 
-    /// Is this type not known? Only meaningful to the constructors that
-    /// cannot decide without one (`where` needs a bool, joins need rows).
-    #[cfg(test)]
-    pub(crate) fn is_unknown(&self) -> bool {
-        matches!(self, ScalarType::Unknown)
-    }
-
     /// Wrap in `maybe`. Idempotent, matching `ValueMap::AsNullable` in the
     /// checker and the `maybe (maybe t) = maybe t` law the language states.
     ///
@@ -146,18 +139,6 @@ pub struct RowType {
 impl RowType {
     pub fn new(columns: Vec<(String, ScalarType)>) -> Self {
         RowType { columns }
-    }
-
-    /// A row from names only, with every type still open. Completing a
-    /// partially known row — the `PROBE_FIELD` case, where only the names
-    /// are known — needs this.
-    pub fn unknown(columns: Vec<String>) -> Self {
-        RowType {
-            columns: columns
-                .into_iter()
-                .map(|n| (n, ScalarType::Unknown))
-                .collect(),
-        }
     }
 
     /// The columns in order.
@@ -581,13 +562,6 @@ mod tests {
             mapped.get("b"),
             Some(&ScalarType::Maybe(Box::new(ScalarType::String)))
         );
-    }
-
-    #[test]
-    fn unknown_rows_carry_names_only() {
-        let row = RowType::unknown(vec!["a".into(), "b".into()]);
-        assert_eq!(row.names(), vec!["a".to_string(), "b".to_string()]);
-        assert!(row.get("a").unwrap().is_unknown());
     }
 
     #[test]

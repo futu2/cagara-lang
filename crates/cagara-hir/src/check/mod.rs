@@ -183,16 +183,6 @@ impl TypeCheck {
         &self.warnings
     }
 
-    /// Columns (name, printed type) of the row seen by the `PROBE_FIELD`
-    /// reference in `module`, if it has one and its definition got that far.
-    pub fn probe_fields(&self, module: usize) -> Option<&[(String, String)]> {
-        self.modules
-            .get(module)?
-            .probe_fields
-            .as_ref()
-            .map(|(_, fields)| fields.as_slice())
-    }
-
     /// Printed type scheme of a well-typed definition.
     pub fn type_of(&self, module: usize, def: usize) -> Option<&str> {
         self.modules

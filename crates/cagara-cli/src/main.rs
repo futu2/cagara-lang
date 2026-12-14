@@ -405,12 +405,10 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
     // at the use, not a definition appended to the file, so it needs no wrapper.
     let needs_wrapper = !opts.values.is_empty() || qualified.contains('.');
     if needs_wrapper {
-        let body = needs_wrapper.then(|| call_with_literals(&qualified, &opts.values));
-        if needs_wrapper {
-            opts.only = Some(ARG_ENTRY.to_string());
-            opts.label = Some(qualified);
-        }
-        let ws = match open_with_body(&opts.file, body.as_deref().unwrap_or_default()) {
+        let body = call_with_literals(&qualified, &opts.values);
+        opts.only = Some(ARG_ENTRY.to_string());
+        opts.label = Some(qualified);
+        let ws = match open_with_body(&opts.file, &body) {
             Ok(ws) => ws,
             Err(e) => {
                 eprint!("{}: {e}", source_name(&opts.file));
@@ -513,7 +511,7 @@ pub(crate) fn open_with_body(path: &Path, body: &str) -> std::io::Result<Workspa
 /// Whether `s` is a definition name: an ASCII letter or `_`, then letters,
 /// digits and `_`. The same rule a `param` name's spelling uses in the checker,
 /// so a name `--param` accepts cannot be one the source cannot declare.
-pub(crate) fn is_identifier(s: &str) -> bool {
+fn is_identifier(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .next()
@@ -567,9 +565,6 @@ fn call_with_literals(selected: &str, values: &[String]) -> String {
     call
 }
 
-/// The printed type of `main` when it exists, is well typed, and is not a
-/// query. `None` means there is nothing to report: no `main`, a query, or a
-/// definition whose own diagnostic already explains the problem.
 /// Why a `main` the file declares is not a query.
 enum EntryPointFailure {
     /// `main` is a function that still takes arguments. That is the shape of a
@@ -581,6 +576,9 @@ enum EntryPointFailure {
     Value(String),
 }
 
+/// The printed type of `main` when it exists, is well typed, and is not a
+/// query. `None` means there is nothing to report: no `main`, a query, or a
+/// definition whose own diagnostic already explains the problem.
 fn main_that_is_not_a_query(ws: &Workspace, tc: &TypeCheck) -> Option<EntryPointFailure> {
     let (def, _) = ws.modules[ws.root]
         .module

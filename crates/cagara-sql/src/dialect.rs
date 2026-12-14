@@ -685,6 +685,50 @@ fn trino_paging_expr(expr: &mut Expr, to: Dialect) {
     });
 }
 
+/// Marks every char that belongs to a quoted run — the delimiters included.
+/// Inside a run `\` escapes the next char and a doubled quote is one quote, so
+/// a caller can skip a literal wholesale instead of re-deriving the rules.
+fn quoted_mask(chars: &[char]) -> Vec<bool> {
+    let mut mask = vec![false; chars.len()];
+    let mut i = 0;
+    while i < chars.len() {
+        let quote = chars[i];
+        if !matches!(quote, '\'' | '"' | '`') {
+            i += 1;
+            continue;
+        }
+        // A quote opens a run; the delimiter itself is part of it.
+        mask[i] = true;
+        i += 1;
+        while i < chars.len() {
+            let c = chars[i];
+            mask[i] = true;
+            if c == '\\' {
+                // The backslash and the char it escapes are inside the run.
+                if chars.get(i + 1).is_some() {
+                    mask[i + 1] = true;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if c == quote {
+                if chars.get(i + 1) == Some(&quote) {
+                    // A doubled quote is one quote, and the run continues.
+                    mask[i + 1] = true;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                break;
+            }
+            i += 1;
+        }
+    }
+    mask
+}
+
 /// The last thing done to a statement, after it is generated.
 ///
 /// One fixup lives here, and it is here rather than in the AST because the AST
@@ -716,30 +760,10 @@ fn native_values_sql(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 16);
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -821,27 +845,15 @@ fn split_top_level_arguments(inner: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut depth = 0usize;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            if c == '\\' {
-                i += 2;
-                continue;
-            }
-            if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
+        if mask.get(i).copied().unwrap_or(false) {
             i += 1;
             continue;
         }
         match c {
-            '\'' | '"' | '`' => quote = Some(c),
             '(' | '[' => depth += 1,
             ')' | ']' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
@@ -947,30 +959,10 @@ fn param_markers(sql: &str, to: Dialect) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -1016,30 +1008,10 @@ fn bigquery_arrays(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 4);
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -1102,27 +1074,15 @@ fn bigquery_arrays(sql: &str) -> String {
 fn split_top_level_comma(inner: &str) -> Option<(&str, &str)> {
     let chars: Vec<char> = inner.chars().collect();
     let mut depth = 0usize;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            if c == '\\' {
-                i += 2;
-                continue;
-            }
-            if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
+        if mask.get(i).copied().unwrap_or(false) {
             i += 1;
             continue;
         }
         match c {
-            '\'' | '"' | '`' => quote = Some(c),
             '(' | '[' => depth += 1,
             ')' | ']' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
@@ -1147,30 +1107,10 @@ fn pg_unnest_ord(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 48);
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -1197,30 +1137,10 @@ fn array_subqueries(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -1254,30 +1174,10 @@ fn ansi_list_unnest(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 32);
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -1371,30 +1271,10 @@ fn duckdb_lambdas(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -1431,28 +1311,17 @@ fn parse_lambda_marker(chars: &[char], start: usize) -> Option<(String, String, 
     }
     let open = i;
     i += 1;
+    let scan_start = i;
     let mut depth = 1usize;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars[scan_start..]);
     let mut comma = None;
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            if c == '\\' {
-                i += 2;
-                continue;
-            }
-            if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
+        if mask.get(i - scan_start).copied().unwrap_or(false) {
             i += 1;
             continue;
         }
         match c {
-            '\'' | '"' | '`' => quote = Some(c),
             '(' => depth += 1,
             ')' => {
                 depth -= 1;
@@ -1482,30 +1351,10 @@ fn trino_unnest(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -1562,26 +1411,14 @@ fn marker_arguments(chars: &[char], start: usize, name: &str) -> Option<(String,
     let inner_start = i + 1;
     i += 1;
     let mut depth = 1usize;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars[inner_start..]);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            if c == '\\' {
-                i += 2;
-                continue;
-            }
-            if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
+        if mask.get(i - inner_start).copied().unwrap_or(false) {
             i += 1;
             continue;
         }
         match c {
-            '\'' | '"' | '`' => quote = Some(c),
             '(' => depth += 1,
             ')' => {
                 depth -= 1;
@@ -1608,30 +1445,10 @@ fn clickhouse_unnest(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -1660,30 +1477,10 @@ fn spark_unnest(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mut quote: Option<char> = None;
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.get(i + 1) {
-                    out.push(*next);
-                    i += 2;
-                    continue;
-                }
-            } else if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(c, '\'' | '"' | '`') {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -1779,26 +1576,12 @@ fn explicit_set_operation_distinct(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 32);
     let mut i = 0;
-    // A quote opens a run that no keyword is looked for in; `''` inside a string is
-    // an escaped quote rather than the end of it.
-    let mut quote: Option<char> = None;
+    // A quoted run is copied as is: no keyword is looked for inside it, and the
+    // mask already knows a `\\` escape or a doubled quote from the end of it.
+    let mask = quoted_mask(&chars);
     while i < chars.len() {
         let c = chars[i];
-        if let Some(q) = quote {
-            out.push(c);
-            if c == q {
-                if chars.get(i + 1) == Some(&q) {
-                    out.push(q);
-                    i += 1;
-                } else {
-                    quote = None;
-                }
-            }
-            i += 1;
-            continue;
-        }
-        if c == '\'' || c == '"' || c == '`' {
-            quote = Some(c);
+        if mask.get(i).copied().unwrap_or(false) {
             out.push(c);
             i += 1;
             continue;
@@ -2560,5 +2343,89 @@ mod tests {
                 assert_eq!(s, Support::Unverified, "{d:?}");
             }
         }
+    }
+
+    /// `quoted_mask` marks a whole literal — delimiters, escapes and doubled
+    /// quotes included — so no scanner has to re-derive the run rules.
+    ///
+    /// The mask is compared as `0`/`1` text: a position is either outside every
+    /// literal or inside one, and the interesting cases are where the run ends.
+    #[test]
+    fn quoted_mask_marks_whole_literals() {
+        let mask = |sql: &str| -> String {
+            quoted_mask(&sql.chars().collect::<Vec<_>>())
+                .into_iter()
+                .map(|quoted| if quoted { '1' } else { '0' })
+                .collect()
+        };
+
+        // Nothing quoted.
+        assert_eq!(mask("SELECT 1"), "00000000");
+        // A literal is the delimiters and everything between them.
+        assert_eq!(mask("'a b'"), "11111");
+        // A backslash escapes the next char, so the quote is not the end.
+        assert_eq!(mask(r"'a\'b'"), "111111");
+        // A doubled quote is one quote and the run continues.
+        assert_eq!(mask("'it''s'"), "1111111");
+        // All three delimiters; the space between two runs is not in either.
+        assert_eq!(mask(r#""a" `b`"#), "1110111");
+        // An unclosed literal runs to the end of the text.
+        assert_eq!(mask("'abc"), "1111");
+        // Outside a literal a backslash is an ordinary char, not an escape.
+        assert_eq!(mask(r"a\'b"), "0011");
+    }
+
+    /// A keyword inside a string is not a set operation, and a backslash-escaped
+    /// quote is exactly the case the shared mask fixed: this scan used to end the
+    /// literal at `\'` and rewrite the keyword inside it.
+    #[test]
+    fn set_operation_distinct_only_rewrites_top_level_keywords() {
+        assert_eq!(
+            explicit_set_operation_distinct("SELECT 'a UNION b' UNION SELECT 1"),
+            "SELECT 'a UNION b' UNION DISTINCT SELECT 1"
+        );
+        assert_eq!(
+            explicit_set_operation_distinct("SELECT 1 UNION SELECT 2"),
+            "SELECT 1 UNION DISTINCT SELECT 2"
+        );
+        // Every top-level operation is rewritten, and the explicit spelling stays.
+        assert_eq!(
+            explicit_set_operation_distinct("SELECT 1 UNION SELECT 2 UNION ALL SELECT 3"),
+            "SELECT 1 UNION DISTINCT SELECT 2 UNION ALL SELECT 3"
+        );
+        // `\'` does not close the literal, so the keyword in it is left alone.
+        assert_eq!(
+            explicit_set_operation_distinct(r"SELECT 'a\' UNION b' UNION SELECT 1"),
+            r"SELECT 'a\' UNION b' UNION DISTINCT SELECT 1"
+        );
+        // A doubled quote does not close it either.
+        assert_eq!(
+            explicit_set_operation_distinct("SELECT 'it''s UNION' UNION SELECT 1"),
+            "SELECT 'it''s UNION' UNION DISTINCT SELECT 1"
+        );
+    }
+
+    /// A marker name spelled inside a string literal is text, not a marker.
+    #[test]
+    fn marker_names_inside_literals_are_left_alone() {
+        // `native_values_sql` and `param_markers` are the two scans that rewrite
+        // named markers; the mask is what tells them a literal from SQL.
+        assert_eq!(
+            native_values_sql(r"SELECT 'CAGARA_VALUES(VALUES_COLUMNS(\'a\'), (1)) AS t1'"),
+            r"SELECT 'CAGARA_VALUES(VALUES_COLUMNS(\'a\'), (1)) AS t1'"
+        );
+        assert_eq!(
+            native_values_sql("CAGARA_VALUES(VALUES_COLUMNS('a', 'b'), (1, 2)) AS t1"),
+            r#"(VALUES (1, 2)) AS t1("a", "b")"#
+        );
+        assert_eq!(
+            param_markers("SELECT 'CAGARA_PARAM_1', CAGARA_PARAM_2", Dialect::Postgres),
+            "SELECT 'CAGARA_PARAM_1', $2"
+        );
+        // A backslash-escaped quote keeps the literal open.
+        assert_eq!(
+            param_markers(r"SELECT 'it\'s CAGARA_PARAM_1'", Dialect::Postgres),
+            r"SELECT 'it\'s CAGARA_PARAM_1'"
+        );
     }
 }

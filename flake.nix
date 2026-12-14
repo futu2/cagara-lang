@@ -31,7 +31,7 @@
 
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "cagara";
-          version = "0.7.2";
+          version = "0.7.3";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           cargoBuildFlags = [ "-p" "cagara-cli" ];

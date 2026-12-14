@@ -3,7 +3,7 @@
 Each release is a summary of what a user can see. The commits are the detailed
 record: the reasoning, the alternatives, and the regression that pins each one.
 
-## Unreleased
+## 0.7.3 — 2026-12-15
 
 - **Diagnostics count characters, not bytes.** `cagara check` copied the
   byte-offset column into its report, so on a line with a multi-byte character

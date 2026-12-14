@@ -11,3 +11,6 @@ cagara-data = { path = "../cagara-data" }
 salsa.workspace = true
 cagara-syntax.workspace = true
 unicode-width.workspace = true
+
+[dev-dependencies]
+cagara-testkit = { path = "../cagara-testkit" }

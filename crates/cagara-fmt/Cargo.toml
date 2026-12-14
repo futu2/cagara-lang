@@ -9,3 +9,6 @@ publish = false
 [dependencies]
 cagara-syntax.workspace = true
 rowan.workspace = true
+
+[dev-dependencies]
+cagara-testkit = { path = "../cagara-testkit" }

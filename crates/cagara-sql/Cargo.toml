@@ -17,3 +17,5 @@ cagara-hir = { path = "../cagara-hir" }
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
+[dev-dependencies]
+cagara-testkit = { path = "../cagara-testkit" }

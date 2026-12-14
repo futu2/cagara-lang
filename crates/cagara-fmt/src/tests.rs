@@ -838,26 +838,7 @@ fn types_break_at_the_width() {
 
 // ── generated programs ─────────────────────────────────────────────────────
 
-/// A small deterministic PRNG (xorshift64*), so failures reproduce.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-    fn chance(&mut self, pct: usize) -> bool {
-        self.below(100) < pct
-    }
-    fn pick<'a>(&mut self, xs: &[&'a str]) -> &'a str {
-        xs[self.below(xs.len())]
-    }
-}
+use cagara_testkit::Rng;
 
 /// Writes tokens with random trivia between them. A line break is always
 /// indented: only an item's first token may be in column 0.
@@ -1078,7 +1059,7 @@ fn comment_texts(src: &str) -> Vec<String> {
 fn generated_programs_format_losslessly_and_stably() {
     for seed in 1..=600u64 {
         let mut g = Gen {
-            rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            rng: Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
             out: String::new(),
             comments: 0,
         };
@@ -1149,7 +1130,7 @@ fn token_soup_never_panics_and_stays_lossless() {
         "\t",
     ];
     for seed in 1..=2000u64 {
-        let mut rng = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+        let mut rng = Rng::new(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
         let mut src = String::new();
         for _ in 0..rng.below(40) {
             src.push_str(rng.pick(SOUP));

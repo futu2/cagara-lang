@@ -36,15 +36,13 @@ fn corpus_dir() -> PathBuf {
 }
 
 /// The repository root, two levels above this crate.
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use cagara_testkit::repo_root;
 
 /// Every program in the corpus: the shipped examples first, then the extra
 /// cases. Sorted within each group for a stable order.
 fn corpus_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
-    let examples = repo_root().join("examples");
+    let examples = repo_root(env!("CARGO_MANIFEST_DIR")).join("examples");
     if let Ok(entries) = std::fs::read_dir(&examples) {
         let mut found: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -68,7 +66,7 @@ fn corpus_files() -> Vec<PathBuf> {
 /// mirroring the source file's directory so examples and corpus cases with the
 /// same name cannot collide.
 fn snapshot_path(source: &Path) -> PathBuf {
-    let root = repo_root();
+    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
     let corpus = corpus_dir();
     // An example strips against the repository root, so it keeps its `examples/`
     // component. A corpus case comes from `corpus_dir()` itself, which is not

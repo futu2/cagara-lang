@@ -10,7 +10,7 @@
 //! programs, and a block whose SQL no longer matches the prose is just as
 //! stale as one that does not compile.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 /// Every ```` ```cagara ```` block in `src`, in document order.
@@ -49,9 +49,7 @@ fn fenced_blocks(src: &str, language: &str) -> Vec<String> {
     blocks
 }
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-}
+use cagara_testkit::repo_root;
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
@@ -137,7 +135,7 @@ fn squash(sql: &str) -> String {
 
 #[test]
 fn every_cagara_block_in_the_agent_reference_compiles() {
-    let path = repo_root().join("CAGARA.md");
+    let path = repo_root(env!("CARGO_MANIFEST_DIR")).join("CAGARA.md");
     let src = read(&path);
     let blocks = cagara_blocks(&src);
     assert!(
@@ -151,7 +149,7 @@ fn every_cagara_block_in_the_agent_reference_compiles() {
 
 #[test]
 fn the_readme_example_compiles_and_matches_its_sql() {
-    let src = read(&repo_root().join("README.md"));
+    let src = read(&repo_root(env!("CARGO_MANIFEST_DIR")).join("README.md"));
     let blocks = cagara_blocks(&src);
     assert_eq!(
         blocks.len(),
@@ -200,7 +198,7 @@ fn the_readme_example_compiles_and_matches_its_sql() {
 #[test]
 fn version_references_agree() {
     let version = env!("CARGO_PKG_VERSION");
-    let root = repo_root();
+    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
 
     let flake = read(&root.join("flake.nix"));
     assert!(
@@ -291,7 +289,7 @@ fn every_name_in_the_catalog_exists_in_the_prelude() {
     assert!(prelude.len() > 100, "the prelude listing looks empty");
 
     // The catalog: every `name :` line inside the `text` blocks of §7.
-    let src = read(&repo_root().join("CAGARA.md"));
+    let src = read(&repo_root(env!("CARGO_MANIFEST_DIR")).join("CAGARA.md"));
     let start = src
         .find("## 7. Prelude catalog")
         .expect("CAGARA.md has the catalog");
@@ -346,7 +344,7 @@ fn every_name_in_the_catalog_exists_in_the_prelude() {
 /// drifting apart.
 #[test]
 fn the_toolchain_pin_agrees_with_every_workflow() {
-    let root = repo_root();
+    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
     let pin = read(&root.join("rust-toolchain.toml"));
     let pin = pin
         .lines()

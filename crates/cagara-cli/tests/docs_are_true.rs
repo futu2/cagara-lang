@@ -25,9 +25,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use cagara_testkit::repo_root;
 
 /// Every ```` ```cagara ```` block in `src`, in document order.
 ///
@@ -74,7 +72,7 @@ fn documents() -> Vec<PathBuf> {
             }
         }
     }
-    let dir = repo_root().join("docs");
+    let dir = repo_root(env!("CARGO_MANIFEST_DIR")).join("docs");
     let mut files = Vec::new();
     walk(&dir, &mut files);
     files.sort();
@@ -84,7 +82,7 @@ fn documents() -> Vec<PathBuf> {
 /// A document's name as `FRAGMENTS` and the failure messages spell it: its path
 /// relative to `docs/`, with `/` separators.
 fn doc_name(path: &Path) -> String {
-    let root = repo_root().join("docs");
+    let root = repo_root(env!("CARGO_MANIFEST_DIR")).join("docs");
     path.strip_prefix(&root)
         .unwrap_or(path)
         .components()
@@ -239,7 +237,7 @@ fn every_doc_example_compiles_or_is_a_known_fragment() {
 /// prelude functions — stage names, types, `main` — but it may not omit one.
 #[test]
 fn every_prelude_name_is_in_the_reference() {
-    let root = repo_root();
+    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
     let doc = std::fs::read_to_string(root.join("CAGARA.md")).expect("CAGARA.md");
     let out = Command::new(env!("CARGO_BIN_EXE_cagara"))
         .args(["doc", "--prelude"])
@@ -295,7 +293,7 @@ fn every_prelude_name_is_in_the_reference() {
 /// shorthands (`same`, `a|b`), but the *sigil* is not one of them.
 #[test]
 fn the_catalog_writes_type_variables_the_way_the_language_does() {
-    let root = repo_root();
+    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
     let doc = std::fs::read_to_string(root.join("CAGARA.md")).expect("CAGARA.md");
     let section: Vec<&str> = doc
         .lines()
@@ -373,7 +371,7 @@ fn the_catalog_writes_type_variables_the_way_the_language_does() {
 /// the records are reachable through it rather than needing seven separate links.
 #[test]
 fn every_document_in_docs_is_reachable() {
-    let root = repo_root();
+    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
     // Everything a reader might start from, including the docs themselves.
     let mut sources: Vec<PathBuf> = ["README.md", "CONTRIBUTING.md", "CAGARA.md"]
         .iter()

@@ -84,6 +84,7 @@ dependencies = [
  "cagara-lsp",
  "cagara-sql",
  "cagara-syntax",
+ "cagara-testkit",
  "ignore",
  "serde_json",
  "tempfile",
@@ -113,6 +114,7 @@ name = "cagara-fmt"
 version = "0.7.2"
 dependencies = [
  "cagara-syntax",
+ "cagara-testkit",
  "rowan",
 ]
 
@@ -122,6 +124,7 @@ version = "0.7.2"
 dependencies = [
  "cagara-data",
  "cagara-syntax",
+ "cagara-testkit",
  "salsa",
  "unicode-width",
 ]
@@ -150,6 +153,7 @@ name = "cagara-sql"
 version = "0.7.2"
 dependencies = [
  "cagara-hir",
+ "cagara-testkit",
  "libc",
  "sqlglot-rust",
 ]
@@ -161,6 +165,10 @@ dependencies = [
  "logos",
  "rowan",
 ]
+
+[[package]]
+name = "cagara-testkit"
+version = "0.7.2"
 
 [[package]]
 name = "cfg-if"

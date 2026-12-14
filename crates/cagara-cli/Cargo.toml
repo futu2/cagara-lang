@@ -21,4 +21,5 @@ cagara-fmt.workspace = true
 cagara-config = { path = "../cagara-config" }
 
 [dev-dependencies]
+cagara-testkit = { path = "../cagara-testkit" }
 tempfile = "3.27.0"

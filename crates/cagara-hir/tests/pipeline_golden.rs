@@ -21,15 +21,13 @@ use cagara_hir::{check, compile_input, CompilerInput, Workspace};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use cagara_testkit::repo_root;
 
 /// Every source file the repository compiles: the shipped examples plus the
 /// HIR corpus, which between them exercise every stage, join, set operation,
 /// window, aggregate, helper and alias spelling the language has.
 fn sources() -> Vec<PathBuf> {
-    let root = repo_root();
+    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for dir in [
         root.join("examples"),
@@ -206,7 +204,7 @@ fn render_program(label: &str, ws: &Workspace) -> String {
 /// path, so the renderer strips the repository prefix and leaves anything
 /// outside it — a temporary import, an editor buffer — as it came.
 fn display_path(path: &str) -> String {
-    let root = repo_root();
+    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
     let canon = root.canonicalize().unwrap_or(root);
     Path::new(path)
         .strip_prefix(&canon)
@@ -233,7 +231,7 @@ fn render_sources() -> String {
         // their alias paths were never exercised here.
         let ws = Workspace::open_with(&path, text);
         let label = path
-            .strip_prefix(repo_root())
+            .strip_prefix(repo_root(env!("CARGO_MANIFEST_DIR")))
             .unwrap_or(&path)
             .display()
             .to_string();

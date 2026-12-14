@@ -27,30 +27,7 @@
 use cagara_hir::{check, root_queries_checked, root_verdicts, Fault, Workspace};
 use cagara_sql::{compile, Dialect, Options};
 
-/// A small deterministic PRNG (xorshift64*), so failures reproduce.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-    fn below(&mut self, n: usize) -> usize {
-        assert!(
-            n > 0,
-            "the generator asked for an index into an empty range"
-        );
-        (self.next() % n as u64) as usize
-    }
-    fn chance(&mut self, pct: usize) -> bool {
-        self.below(100) < pct
-    }
-    fn pick<'a>(&mut self, xs: &[&'a str]) -> &'a str {
-        xs[self.below(xs.len())]
-    }
-}
+use cagara_testkit::Rng;
 
 /// The tables every generated program starts from.
 const SCHEMA: &str = "\
@@ -528,7 +505,7 @@ const DIALECTS: &[&str] = &["ansi", "postgres", "sqlite", "duckdb", "mysql", "ts
 /// Compile the generated query to ANSI SQL, if it type-checks and normalizes.
 ///
 /// The generator names its definitions `q0`, `q1`, …, and `SCHEMA` declares two root
-/// queries of its own *first* — so taking `.next()` from `root_queries_checked`
+/// queries of its own *first* — so taking `.bits()` from `root_queries_checked`
 /// returned `users` on every call, and every caller was asserting that a constant
 /// compiles. The mutation that showed it: a generator emitting only untypeable
 /// garbage passed all four `generated_programs_*_all_reach_sql` tests. The lookup is
@@ -550,7 +527,7 @@ fn compile_one(src: &str) -> Option<String> {
 /// which tenth of the space to look in.
 fn seeds_never_panic(lo: u64, hi: u64) {
     for seed in lo..=hi {
-        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut rng = Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let n = 1 + rng.below(3);
         let mut src = String::new();
         for i in 0..n {
@@ -599,7 +576,7 @@ panic_free_tests! {
 /// particular predecessor is found deterministically rather than by luck.
 #[test]
 fn every_pair_of_stages_is_lowered() {
-    let mut rng = Rng(7 | 1);
+    let mut rng = Rng::new(7 | 1);
     let mut all: Vec<String> = Vec::new();
     for _ in 0..40 {
         if let Some((s, _)) = stage(&mut rng, &Row::users()) {
@@ -663,7 +640,7 @@ fn seeds_all_reach_sql(lo: u64, hi: u64) {
     let mut total = 0;
     let mut examples = Vec::new();
     for seed in lo..=hi {
-        let mut rng = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
+        let mut rng = Rng::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
         let src = program(&mut rng, 0);
         total += 1;
         if compile_one(&src).is_some() {

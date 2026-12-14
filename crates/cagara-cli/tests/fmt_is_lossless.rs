@@ -27,11 +27,9 @@
 
 use cagara_hir::{check, root_queries_checked, root_verdicts, Fault, TypeCheck, Workspace};
 use cagara_sql::{compile, Dialect, Options};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use cagara_testkit::repo_root;
 
 /// Every shipped program: the examples the README links to, and the corpus cases.
 ///
@@ -40,8 +38,8 @@ fn repo_root() -> PathBuf {
 fn every_program() -> Vec<PathBuf> {
     let mut files = Vec::new();
     for dir in [
-        repo_root().join("examples"),
-        repo_root().join("crates/cagara-hir/tests/corpus"),
+        repo_root(env!("CARGO_MANIFEST_DIR")).join("examples"),
+        repo_root(env!("CARGO_MANIFEST_DIR")).join("crates/cagara-hir/tests/corpus"),
     ] {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;

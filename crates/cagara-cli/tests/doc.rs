@@ -55,9 +55,7 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-}
+use cagara_testkit::repo_root;
 
 /// A documented query file: one definition with a doc block, one without.
 const DOCUMENTED: &str = "--! The counting file.\n\
@@ -362,7 +360,7 @@ fn the_prelude_documents_every_definition() {
 /// The same gate for the examples, which are copied from and read as models.
 #[test]
 fn the_examples_document_every_definition() {
-    let root = repo_root().join("examples");
+    let root = repo_root(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
         .expect("examples directory")
         .filter_map(|e| e.ok())
@@ -422,7 +420,10 @@ fn a_directory_is_every_source_under_it() {
 /// command the manual says to run.
 #[test]
 fn check_reads_the_prelude_directory() {
-    let out = doc(&repo_root().join("prelude"), &["--check"]);
+    let out = doc(
+        &repo_root(env!("CARGO_MANIFEST_DIR")).join("prelude"),
+        &["--check"],
+    );
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(
         stderr(&out).is_empty(),

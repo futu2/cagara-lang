@@ -22,12 +22,10 @@
 //! leaving the anchor would still fail on the source, which is the behaviour we
 //! want: the anchor is a locator, not a licence.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use cagara_testkit::repo_root;
 
 /// What the compiler must do with a case's source.
 #[derive(Clone, Copy, PartialEq)]
@@ -233,7 +231,7 @@ const RANK_TWO_APPLIED: &str = "x : query { amt = float, id = int } = table \"s\
 /// record, so both files are searched. The anchor still has to appear
 /// *somewhere* — that is what stops a claim outliving its passage.
 fn definition_doc() -> String {
-    let root = repo_root().join("docs/research");
+    let root = repo_root(env!("CARGO_MANIFEST_DIR")).join("docs/research");
     ["EFFECT-SYSTEM.md", "OVERTURNED.md"]
         .iter()
         .map(|name| {

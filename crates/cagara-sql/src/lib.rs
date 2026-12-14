@@ -210,16 +210,39 @@ fn compile_inner(
     let mut lowerer = lower::Lowerer::for_rel(rel, opts.dialect);
     let st = lowerer.query(rel).map_err(|m| (lowerer.failed_at(), m))?;
     let at = lowerer.failed_at();
+    // The lowerer clears its "last failure" once it succeeds, so every refusal
+    // after this point — the optimizer, the dialect rewrite, the statement
+    // validation — starts with `None`. The dialect pass is where `list`,
+    // `json`, `decimal` and `try*` are refused, and those refusals used to reach
+    // the user as `0:0` even though the construct is written at a known stage.
+    // Ask the relation again, but only on the failure path: the happy path pays
+    // nothing for this.
+    let locate_refusal = || {
+        at.or_else(|| {
+            visit::locate(rel, &|r| {
+                visit::own_exprs(r).into_iter().any(|e| {
+                    e.any(&|x| match x {
+                        cagara_hir::ir::Expr::Tpl(name, _)
+                        | cagara_hir::ir::Expr::Agg(name, ..)
+                        | cagara_hir::ir::Expr::Win(name, ..) => {
+                            intrinsics::refusal_for(name, opts.dialect).is_some()
+                        }
+                        _ => false,
+                    })
+                })
+            })
+        })
+    };
     let mut select = st.into_statement();
     select.ctes = lowerer.take_ctes();
     let mut stmt = sqlglot_rust::Statement::Select(select);
     if opts.optimize {
-        stmt =
-            sqlglot_rust::optimizer::optimize(stmt).map_err(|e| (at, format!("optimizer: {e}")))?;
+        stmt = sqlglot_rust::optimizer::optimize(stmt)
+            .map_err(|e| (locate_refusal(), format!("optimizer: {e}")))?;
     }
-    let stmt = dialect::rewrite(stmt, opts.dialect).map_err(|e| (at, e))?;
+    let stmt = dialect::rewrite(stmt, opts.dialect).map_err(|e| (locate_refusal(), e))?;
     sqlglot_rust::validate_dialect_support(&stmt, opts.dialect)
-        .map_err(|e| (at, format!("{e}")))?;
+        .map_err(|e| (locate_refusal(), format!("{e}")))?;
     let sql = if opts.pretty {
         sqlglot_rust::generate_pretty(&stmt, opts.dialect)
     } else {

@@ -1455,6 +1455,14 @@ pub(crate) struct Fail {
     /// Carrying the span here lets the producer say where it is, and `at` prefer
     /// that over the enclosing node.
     pub(crate) at: Option<Span>,
+    /// The phase a placement failure is about, when the unifier knew it.
+    ///
+    /// A `where` predicate that contains an aggregate and one that contains a
+    /// window function are the same kind of mistake with different advice, and
+    /// the diagnosis is written later, where the message was the only record.
+    /// Carrying the phase keeps the advice from depending on the wording: an
+    /// edit to the sentence cannot silently change which error a reader gets.
+    pub(crate) nested_phase: Option<crate::ir::Phase>,
 }
 
 impl Fail {
@@ -1464,7 +1472,14 @@ impl Fail {
             kind,
             message: message.into(),
             at: None,
+            nested_phase: None,
         }
+    }
+
+    /// Record the phase a placement failure is about.
+    pub(crate) fn about_phase(mut self, phase: crate::ir::Phase) -> Self {
+        self.nested_phase = Some(phase);
+        self
     }
 
     /// The same failure with `prefix` written before its message.
@@ -1492,6 +1507,7 @@ impl From<String> for Fail {
             kind: crate::workspace::DiagKind::Other,
             message,
             at: None,
+            nested_phase: None,
         }
     }
 }
@@ -1519,6 +1535,9 @@ pub(crate) struct TyErr {
     /// wherever the right rewrite is known at that place it is recorded here
     /// rather than left for the editor to guess.
     pub(crate) suggestions: Vec<crate::workspace::Suggestion>,
+    /// The phase a placement failure is about, carried from the [`Fail`] that
+    /// produced it. See [`Fail::nested_phase`].
+    pub(crate) nested_phase: Option<crate::ir::Phase>,
 }
 pub(crate) type R<T> = Result<T, TyErr>;
 pub(crate) type U = Result<(), Fail>;
@@ -1564,6 +1583,7 @@ pub(crate) fn at<S: Into<Fail>>(span: Span) -> impl FnOnce(S) -> TyErr {
             suggestions: nullable_fix(&fail.message, span),
             msg: fail.message,
             kind: fail.kind,
+            nested_phase: fail.nested_phase,
         }
     }
 }

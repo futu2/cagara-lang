@@ -16,7 +16,7 @@
 //! from the source means an undocumented definition still shows its type, and
 //! a documented one cannot disagree with the checker.
 
-use crate::{config, eprint};
+use crate::eprint;
 use cagara_hir::{check, Workspace};
 use cagara_syntax::docs::{item_doc, module_doc, Docs, FieldDoc};
 use std::ffi::OsString;
@@ -81,7 +81,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
     };
     // A project file is still a project file: a broken manifest is reported
     // here rather than ignored, even though documentation needs none of it.
-    if let Err(e) = config::load(opts.no_config) {
+    if let Err(e) = cagara_config::load(opts.no_config) {
         eprint!("{e}");
         return Ok(ExitCode::FAILURE);
     }
@@ -358,7 +358,10 @@ fn groups(defs: &[DocumentedDef]) -> Vec<&[DocumentedDef]> {
 /// source order. `type` is `null` where the checker recorded no type, which is the
 /// same distinction the markdown makes by printing the name alone.
 fn json(modules: &[Documented]) -> String {
-    let mut out = String::from("{\n  \"modules\": [");
+    // The same versioned envelope `cagara build --json` uses: a consumer that
+    // writes against this shape can check the number rather than guess from the
+    // fields, and the two documents cannot drift apart in spirit.
+    let mut out = String::from("{\n  \"version\": 1,\n  \"modules\": [");
     for (i, m) in modules.iter().enumerate() {
         if i > 0 {
             out.push(',');

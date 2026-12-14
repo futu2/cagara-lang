@@ -156,6 +156,33 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// The literal text of a finite `f64`, shaped like Cagara's float token.
+///
+/// The text is the shortest one that round-trips (`Debug` for `f64`), with one
+/// normalisation: an exponent form gets a `.0` before the `e`, because the
+/// language's float token is `[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?` and `1e300`
+/// alone would lex as an integer followed by a name. Writing `1.0e300` keeps
+/// the value fractional and the literal legal.
+///
+/// A data column holds SQL literals, and SQL has no infinity or NaN, so a
+/// non-finite value is a diagnostic rather than text that reaches the query.
+pub(crate) fn float_text(value: f64, row: usize, column: &str) -> Result<Cell, Error> {
+    if !value.is_finite() {
+        return Err(Error::new(format!(
+            "row {row}, column `{column}`: `{value}` is not a finite float, and a data column has \
+             no infinity"
+        )));
+    }
+    let text = format!("{value:?}");
+    let text = match text.find(['e', 'E']) {
+        Some(index) if !text[..index].contains('.') => {
+            format!("{}.0{}", &text[..index], &text[index..])
+        }
+        _ => text,
+    };
+    Ok(Cell::Float(text))
+}
+
 /// Read `text` as `format`.
 ///
 /// The text is a UTF-8 file's content. A leading BOM is transport metadata and
@@ -188,6 +215,63 @@ mod tests {
     fn a_bom_is_not_part_of_the_first_column() {
         let table = parse(Format::Csv, "\u{feff}id\n1\n").unwrap();
         assert_eq!(table.columns, ["id"]);
+    }
+
+    #[test]
+    fn a_float_text_round_trips_and_looks_fractional() {
+        let values = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.1,
+            1e300,
+            -1e300,
+            1e-300,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            1e16,
+            1234567890123456.0,
+        ];
+        for value in values {
+            let Cell::Float(text) = float_text(value, 1, "x").unwrap() else {
+                unreachable!("float_text only builds a float cell")
+            };
+            let parsed: f64 = text
+                .parse()
+                .unwrap_or_else(|e| panic!("{text:?} for {value:?} does not parse: {e}"));
+            if value == 0.0 {
+                assert_eq!(
+                    parsed.is_sign_negative(),
+                    value.is_sign_negative(),
+                    "{text:?}"
+                );
+            } else {
+                assert_eq!(parsed, value, "{text:?}");
+            }
+            assert!(
+                text.contains('.') || text.contains('e') || text.contains('E'),
+                "{text:?} does not look like a float"
+            );
+        }
+        let Cell::Float(negative_zero) = float_text(-0.0, 1, "x").unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(negative_zero, "-0.0");
+    }
+
+    #[test]
+    fn a_non_finite_float_names_the_cell_it_came_from() {
+        for (value, text) in [
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+            (f64::NAN, "NaN"),
+        ] {
+            let error = float_text(value, 3, "x").unwrap_err();
+            assert!(error.message().contains("row 3"), "{error}");
+            assert!(error.message().contains("column `x`"), "{error}");
+            assert!(error.message().contains(text), "{error}");
+        }
     }
 
     #[test]

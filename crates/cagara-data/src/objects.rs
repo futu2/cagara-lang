@@ -10,7 +10,7 @@
 //! absent field rather than writing `null` are the common case, and requiring
 //! every object to name every key would reject them.
 
-use crate::{Cell, Error, Table};
+use crate::{float_text, Cell, Error, Table};
 use serde_json::Value;
 
 /// One parsed object: its keys in document order and their cells.
@@ -59,11 +59,14 @@ fn cell(value: Value, row: usize, column: &str) -> Result<Cell, Error> {
             if let Some(int) = number.as_i64() {
                 Cell::Int(int)
             } else if let Some(uint) = number.as_u64() {
-                // The language has no unsigned literal, and a value that does
-                // not fit `i64` is still exact as a float's text.
-                Cell::Float(uint.to_string())
+                // The language has no unsigned literal, so a value above `i64`
+                // can only be approximated as a float. That approximation is the
+                // current behaviour; what must not leak is the raw integer text,
+                // which would lex as an integer (or not at all). Going through
+                // `float_text` keeps the cell a legal, fractional literal.
+                float_text(uint as f64, row, column)?
             } else if let Some(float) = number.as_f64() {
-                Cell::Float(float.to_string())
+                float_text(float, row, column)?
             } else {
                 return Err(Error::new(format!(
                     "row {row}, column `{column}`: the number `{number}` cannot be represented"
@@ -277,6 +280,31 @@ mod tests {
         assert_eq!(t.rows[0][2], Cell::Str("x".into()));
         assert_eq!(t.rows[0][3], Cell::Bool(true));
         assert_eq!(t.rows[0][4], Cell::Null);
+    }
+
+    #[test]
+    fn a_float_is_written_as_a_fractional_literal() {
+        for (text, expected) in [
+            ("1.0", "1.0"),
+            ("-0.0", "-0.0"),
+            ("1e300", "1.0e300"),
+            ("1e-300", "1.0e-300"),
+            ("0.1", "0.1"),
+        ] {
+            let t = table(&format!(r#"[{{"x": {text}}}]"#));
+            assert_eq!(t.rows[0][0], Cell::Float(expected.into()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_u64_above_i64_is_a_legal_float_literal() {
+        let t = table(r#"[{"x": 18446744073709551615}]"#);
+        let Cell::Float(text) = &t.rows[0][0] else {
+            panic!("expected a float, got {:?}", t.rows[0][0]);
+        };
+        assert!(text.contains('.') && text.len() < 30, "{text}");
+        let parsed: f64 = text.parse().unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(parsed, 18446744073709551615u64 as f64);
     }
 
     #[test]

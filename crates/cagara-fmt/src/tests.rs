@@ -161,7 +161,11 @@ fn repo_sources_are_stable_and_keep_every_comment() {
         let out = fmt(src);
         let comments = |s: &str| {
             s.lines()
-                .filter(|l| l.trim_start().starts_with('#'))
+                // The marker is `--` (and `--!` for the module doc). It was
+                // `#` once, and the count silently became zero when the
+                // language changed the marker, so the assertion passed without
+                // comparing anything.
+                .filter(|l| l.trim_start().starts_with("--"))
                 .count()
         };
         assert_eq!(

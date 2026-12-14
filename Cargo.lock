@@ -78,6 +78,7 @@ dependencies = [
 name = "cagara-cli"
 version = "0.7.2"
 dependencies = [
+ "cagara-config",
  "cagara-fmt",
  "cagara-hir",
  "cagara-lsp",
@@ -86,6 +87,16 @@ dependencies = [
  "ignore",
  "serde",
  "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "cagara-config"
+version = "0.7.2"
+dependencies = [
+ "cagara-sql",
+ "serde",
  "tempfile",
  "toml",
 ]
@@ -121,6 +132,7 @@ dependencies = [
 name = "cagara-lsp"
 version = "0.7.2"
 dependencies = [
+ "cagara-config",
  "cagara-fmt",
  "cagara-hir",
  "cagara-sql",
@@ -131,6 +143,7 @@ dependencies = [
  "lsp-types",
  "serde_json",
  "similar",
+ "tempfile",
  "url",
 ]
 

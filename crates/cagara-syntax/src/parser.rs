@@ -125,9 +125,13 @@ struct Parser<'a> {
     /// Nesting depth of `expr`, so pathological input is rejected instead of
     /// overflowing the stack.
     depth: usize,
-    /// Set once the depth limit has been reported in the current definition.
-    /// The rest of it has been consumed, so every enclosing construct would
-    /// otherwise add its own "expected ..." error while unwinding.
+    /// Set once the current top-level item has bailed (see [`Parser::bail`]).
+    /// The rest of the item has been consumed, so every enclosing construct
+    /// would otherwise add its own "expected ..." error while unwinding.
+    ///
+    /// Cleared for every top-level item in [`Parser::file`], so one item's bail
+    /// cannot silence the next item's diagnostics. A bail is *not* necessarily a
+    /// limit: unparseable input also bails to suppress the cascade.
     bailed: bool,
     /// How many brackets are open inside the expression being parsed.
     ///
@@ -291,7 +295,7 @@ impl<'a> Parser<'a> {
     fn descend(&mut self) -> bool {
         if self.depth >= MAX_DEPTH {
             if !self.at_boundary() {
-                self.bail(LIMIT_NESTING);
+                self.bail_limit(LIMIT_NESTING);
             }
             return false;
         }
@@ -299,20 +303,25 @@ impl<'a> Parser<'a> {
         true
     }
 
-    /// Layout rule: a top-level `name [':' type] '='` in column 0 starts a
-    /// new item.
+    /// Layout rule: a top-level `name [':' type] '='` or `catalog "…"` in
+    /// column 0 starts a new item.
     ///
     /// A column-0 identifier that is not a definition header is a continuation
     /// the author forgot to indent. Treating it as part of the current item lets
     /// the parser recover and report that specifically; [`Parser::def`] does
     /// the reporting, because this method is asked on every type/field/atom
     /// boundary and must stay quiet.
+    ///
+    /// A catalog declaration is recognised here too: it has no `=` after its
+    /// name (`catalog "schema" { … }`), so without this a malformed declaration
+    /// being recovered would swallow the next one instead of stopping in front
+    /// of it.
     fn at_boundary(&self) -> bool {
         match self.peek_lex(0) {
             None => true,
             Some(l) if l.line_start => match l.kind {
                 Token::ImportKw => true,
-                Token::Ident => self.looks_like_definition(),
+                Token::Ident => self.at_catalog() || self.looks_like_definition(),
                 _ => false,
             },
             Some(_) => false,
@@ -418,33 +427,53 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// Consume tokens up to the next item boundary into an error node.
-    /// Always consumes at least one token so callers cannot loop.
+    /// Consume tokens up to the next item boundary into an error node, reporting
+    /// `message` as an ordinary [`ParseErrorKind::Syntax`] error.
     fn recover(&mut self, message: &str) {
-        self.error(message);
-        self.start(K::ErrorNode);
-        self.bump();
-        while !self.at_boundary() {
-            self.bump();
-        }
-        self.finish();
+        self.recover_kinded(message, ParseErrorKind::Syntax);
     }
 
-    /// Report the **nesting limit** and consume the rest of the definition. Later
-    /// errors in it are follow-on noise, so they are held back.
+    /// Report `message`, consume the rest of the current item, and hold back the
+    /// follow-on errors in it.
     ///
-    /// The only caller is [`Parser::descend`], and the failure it reports is the
-    /// one parse error that is not a mistake in the text: the source nests deeper
-    /// than this implementation recurses. Tagged [`ParseErrorKind::Limit`] for that
-    /// reason — see its doc.
-    fn bail(&mut self, message: &str) {
-        self.recover_limited(message);
+    /// `kind` says whose fault the failure is, and it is not the same question as
+    /// whether to bail:
+    ///
+    /// * [`ParseErrorKind::Limit`] — the source is well formed and this
+    ///   implementation declines to go further. Only the budget refusals spelled
+    ///   with the `LIMIT_*` messages use it.
+    /// * [`ParseErrorKind::Syntax`] — the reader can fix the text. Some of these
+    ///   still bail because the rest of the item cannot be parsed without the
+    ///   piece that is missing: a catalog entry with no column list, an
+    ///   unclaimed field name, a `:` where a lambda's `(x : ty)` was meant, or an
+    ///   operator nothing declares.
+    ///
+    /// Either way [`Parser::error_kinded`] drops later errors until
+    /// [`Parser::file`] clears `bailed` for the next item, because a missing `}`
+    /// or an "expected a definition" after the real mistake is noise — and the
+    /// noise is what buries the message that says what to write.
+    fn bail(&mut self, message: &str, kind: ParseErrorKind) {
+        self.recover_kinded(message, kind);
         self.bailed = true;
     }
 
-    /// [`Parser::recover`], tagged as a documented limit rather than a syntax error.
-    fn recover_limited(&mut self, message: &str) {
-        self.error_kinded(message, ParseErrorKind::Limit);
+    /// Report a documented implementation budget being exhausted (a `LIMIT_*`
+    /// message): the text is well formed, so the kind is [`ParseErrorKind::Limit`].
+    fn bail_limit(&mut self, message: &str) {
+        self.bail(message, ParseErrorKind::Limit);
+    }
+
+    /// Report a text mistake that also leaves the rest of the item unparseable,
+    /// and consume that rest instead of piling follow-on errors on top of it.
+    fn bail_syntax(&mut self, message: &str) {
+        self.bail(message, ParseErrorKind::Syntax);
+    }
+
+    /// Consume tokens up to the next item boundary into an error node, reporting
+    /// `message` with the caller's [`ParseErrorKind`]. Always consumes at least
+    /// one token so callers cannot loop.
+    fn recover_kinded(&mut self, message: &str, kind: ParseErrorKind) {
+        self.error_kinded(message, kind);
         self.start(K::ErrorNode);
         self.bump();
         while !self.at_boundary() {
@@ -490,6 +519,12 @@ impl<'a> Parser<'a> {
         self.b
             .start_node(CagaraLanguage::kind_to_raw(K::SourceFile));
         loop {
+            // Every top-level item is its own error domain. An item that bailed
+            // (a budget refusal, or unparseable input that would otherwise
+            // cascade) has had `bailed` set to hold back the rest of *its*
+            // errors; carrying that flag into the next item would silently drop
+            // the next item's own diagnostics.
+            self.bailed = false;
             match self.peek() {
                 None => break,
                 // A top-level `;` is an optional item terminator; a stray one
@@ -509,6 +544,7 @@ impl<'a> Parser<'a> {
     }
 
     fn import(&mut self) {
+        self.bailed = false;
         self.start(K::ImportDecl);
         self.bump();
         self.expect(Token::String, "import path string");
@@ -549,6 +585,7 @@ impl<'a> Parser<'a> {
     /// `name : query { … } = table "schema" "name"`, which is what every consumer
     /// downstream already understands.
     fn catalog(&mut self) {
+        self.bailed = false;
         self.start(K::CatalogDecl);
         self.bump(); // `catalog`
         self.expect(Token::String, "catalog schema string");
@@ -565,7 +602,7 @@ impl<'a> Parser<'a> {
                     // will never close, so the two errors that would follow (a missing
                     // `}`, then "expected a definition") bury the one that says what
                     // to write.
-                    self.bail("expected a table's columns, as `{ name = type, … }`");
+                    self.bail_syntax("expected a table's columns, as `{ name = type, … }`");
                 }
                 self.finish();
                 if self.at(Token::Comma) {
@@ -585,6 +622,9 @@ impl<'a> Parser<'a> {
     }
 
     fn def(&mut self) {
+        // A new item starts a new error domain; the file loop already cleared
+        // this, but a definition must not inherit a previous item's bail however
+        // it is reached.
         self.bailed = false;
         self.start(K::Definition);
         self.bump(); // name
@@ -880,7 +920,7 @@ impl<'a> Parser<'a> {
                 // fall through to a generic "unexpected tokens" error.
                 if l.kind.is_op_symbol() {
                     let msg = unknown_op(l.text, self.ops);
-                    self.bail(&msg);
+                    self.bail_syntax(&msg);
                 }
                 // `x : ty => body` and `(x : ty) 1`: a `:` has no meaning
                 // inside an expression, and the one thing it means next to a
@@ -891,7 +931,7 @@ impl<'a> Parser<'a> {
                     // Inside `( … )` the `:` is an ascription's separator, so the
                     // expression stops and the atom reads the type.
                     if self.paren_atoms == 0 {
-                        self.bail(
+                        self.bail_syntax(
                             "a lambda parameter's type annotation is written \
                              `(x : ty) => body`",
                         );
@@ -906,7 +946,7 @@ impl<'a> Parser<'a> {
             }
             chain += 1;
             if self.depth + chain >= MAX_DEPTH {
-                self.bail(LIMIT_LENGTH);
+                self.bail_limit(LIMIT_LENGTH);
                 break;
             }
             self.bump();
@@ -1035,7 +1075,7 @@ impl<'a> Parser<'a> {
         while self.atom_start() {
             chain += 1;
             if self.depth + chain >= MAX_DEPTH {
-                self.bail(LIMIT_APPLICATION);
+                self.bail_limit(LIMIT_APPLICATION);
                 break;
             }
             self.atom();
@@ -1083,7 +1123,7 @@ impl<'a> Parser<'a> {
                     while self.toks.get(self.pos).map(|l| l.kind) == Some(Token::Field) {
                         chain += 1;
                         if self.depth + chain >= MAX_DEPTH {
-                            self.bail(LIMIT_LENGTH);
+                            self.bail_limit(LIMIT_LENGTH);
                             break;
                         }
                         self.bump();
@@ -1159,7 +1199,7 @@ impl<'a> Parser<'a> {
                 // missing expression.
                 Some(l) if l.kind.is_op_symbol() && self.ops.find(l.text).is_none() => {
                     let msg = unknown_op(l.text, self.ops);
-                    self.bail(&msg);
+                    self.bail_syntax(&msg);
                 }
                 // A character no pattern claims. Names are Unicode XID (see
                 // `Ident`'s pattern), so the interesting case is a character
@@ -1207,7 +1247,7 @@ impl<'a> Parser<'a> {
                 // `bail`, not `error`: the field is unparseable and the brace
                 // will never close, so reporting that too would bury the one
                 // message that says what is wrong.
-                self.bail(&format!(
+                self.bail_syntax(&format!(
                     "`{ch}` cannot name a field: a name begins with a Unicode letter or `_`"
                 ));
             }
@@ -2089,6 +2129,59 @@ mod tests {
             assert_eq!(msgs.len(), 1, "{src:?} should say one thing: {msgs:?}");
             assert!(msgs[0].contains(want), "{src:?}: {msgs:?}");
         }
+    }
+
+    /// A malformed `catalog` entry is a mistake in the text, not a limit.
+    ///
+    /// The entry bails — once its columns are unreadable the declaration's brace
+    /// can never close, so the follow-on errors are held back — but bailing is the
+    /// cascade policy, not the diagnosis. Calling it `Limit` told the reader the
+    /// compiler refused well-formed input and sent them to split a definition
+    /// instead of fixing `a = int`.
+    #[test]
+    fn a_malformed_catalog_entry_is_a_syntax_error_not_a_limit() {
+        let p = parse("catalog \"s\" {\n  a = int\n}\n");
+        assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+        assert_eq!(p.errors[0].kind, ParseErrorKind::Syntax, "{:?}", p.errors);
+        assert!(
+            p.errors[0].message.contains("expected a table's columns"),
+            "{:?}",
+            p.errors
+        );
+    }
+
+    /// One item's bail must not silence the next item.
+    ///
+    /// `bailed` suppresses the cascade within the item that failed; it used to
+    /// stay set across `catalog` and `import`, so the second malformed declaration
+    /// produced no diagnostic at all. Recovery also has to recognise a column-0
+    /// catalog as an item boundary, or the first one's recovery would swallow the
+    /// second before it was ever parsed.
+    #[test]
+    fn a_bailed_item_does_not_swallow_the_next_item() {
+        let p = parse("catalog \"a\" {\n  x = }\ncatalog \"b\" {\n  y = }\n");
+        assert_eq!(p.errors.len(), 2, "{:?}", p.errors);
+        for e in &p.errors {
+            assert_eq!(e.kind, ParseErrorKind::Syntax, "{:?}", p.errors);
+            assert!(
+                e.message.contains("expected a table's columns"),
+                "{:?}",
+                p.errors
+            );
+        }
+    }
+
+    /// A malformed catalog followed by a malformed import and definition: each
+    /// item reports its own error.
+    #[test]
+    fn a_bailed_catalog_does_not_swallow_later_items() {
+        let src = "catalog \"a\" {\n  x = }\nimport \"m\" as\ny = (1\n";
+        let p = parse(src);
+        let msgs = messages(&p);
+        assert_eq!(msgs.len(), 3, "{msgs:?}");
+        assert!(msgs[0].contains("expected a table's columns"), "{msgs:?}");
+        assert!(msgs[1].contains("expected module alias"), "{msgs:?}");
+        assert!(msgs[2].contains("expected `)`"), "{msgs:?}");
     }
 
     /// `catalog` is a definition name like any other.

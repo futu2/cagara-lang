@@ -42,6 +42,22 @@ mod tests {
     }
 
     #[test]
+    fn a_float_is_written_as_a_fractional_literal() {
+        let t = table("- n: 1.0\n");
+        assert_eq!(t.rows[0][0], Cell::Float("1.0".into()));
+    }
+
+    #[test]
+    fn a_yaml_infinity_is_refused() {
+        // Either saphyr refuses to put a non-finite value in the shared value
+        // model, or the float contract refuses it. It must not pass silently.
+        let e = parse("- n: .inf\n").unwrap_err();
+        assert!(e.message().contains("inf"), "{e}");
+        let e = parse("- n: -.inf\n").unwrap_err();
+        assert!(e.message().contains("inf"), "{e}");
+    }
+
+    #[test]
     fn null_and_missing_are_absent() {
         let t = table("- a: null\n  b: 1\n- a: 2\n");
         assert_eq!(t.columns, ["a", "b"]);

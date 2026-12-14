@@ -15,7 +15,6 @@
 
 mod build;
 mod check;
-mod config;
 mod doc;
 mod fmt;
 mod walk;
@@ -382,7 +381,7 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
     // explicit `--dialect` wins, then `cagara.toml`, then ANSI. A manifest that
     // cannot be read or does not parse fails the run rather than falling back,
     // because the fallback would compile for a target the file did not name.
-    let config = match config::load(opts.no_config) {
+    let config = match cagara_config::load(opts.no_config) {
         Ok(config) => config,
         Err(e) => {
             eprint!("{e}");

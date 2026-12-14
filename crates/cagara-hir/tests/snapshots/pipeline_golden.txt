@@ -1,17 +1,14 @@
 == examples/errors.cagara (2 modules, root 1)
-diagnostic <input>:11:33 this argument contains an aggregate; aggregates cannot nest (aggregate in an earlier `agg` stage)
-diagnostic <input>:15:45 field `name` uses a column that is not grouped; wrap it in `group` or aggregate it
-diagnostic <input>:18:26 no column `salary`; available: id, name, age
+diagnostic examples/errors.cagara:11:33 this argument contains an aggregate; aggregates cannot nest (aggregate in an earlier `agg` stage)
+diagnostic examples/errors.cagara:15:45 field `name` uses a column that is not grouped; wrap it in `group` or aggregate it
+diagnostic examples/errors.cagara:18:26 no column `salary`; available: id, name, age
 query users def 0 fault None: At(Loc { module: 1, span: Span { start: 285, end: 307 } }, Table { schema: "public", name: "users", columns: Some(["id", "name", "age"]) })
-query nested def 1 fault Some(Program): ERR <input>:11:33 this argument contains an aggregate; aggregates cannot nest (aggregate in an earlier `agg` stage)
-query ungrouped def 2 fault Some(Program): ERR <input>:15:45 field `name` uses a column that is not grouped; wrap it in `group` or aggregate it
-query missing def 3 fault Some(Program): ERR <input>:18:26 no column `salary`; available: id, name, age
-== examples/public.cagara (2 modules, root 1)
-diagnostic <input>:11:16 unknown name `s`
-diagnostic <input>:15:8 `public_users` has a type error, so this use cannot be checked
-diagnostic <input>:6:1 cannot import `schema.cagara`: No such file or directory (os error 2)
-query public_users def 0 fault Some(Program): ERR <input>:11:16 unknown name `s`
-query main def 1 fault Some(Program): ERR <input>:15:8 `public_users` has a type error, so this use cannot be checked
+query nested def 1 fault Some(Program): ERR examples/errors.cagara:11:33 this argument contains an aggregate; aggregates cannot nest (aggregate in an earlier `agg` stage)
+query ungrouped def 2 fault Some(Program): ERR examples/errors.cagara:15:45 field `name` uses a column that is not grouped; wrap it in `group` or aggregate it
+query missing def 3 fault Some(Program): ERR examples/errors.cagara:18:26 no column `salary`; available: id, name, age
+== examples/public.cagara (3 modules, root 2)
+query public_users def 0 fault None: At(Loc { module: 2, span: Span { start: 508, end: 544 } }, Select(At(Loc { module: 1, span: Span { start: 680, end: 702 } }, Table { schema: "public", name: "users", columns: Some(["id", "name", "password_hash"]) }), [("id", Col(Single, "id")), ("display_name", Col(Single, "name"))]))
+query main def 1 fault None: At(Loc { module: 2, span: Span { start: 508, end: 544 } }, Select(At(Loc { module: 1, span: Span { start: 680, end: 702 } }, Table { schema: "public", name: "users", columns: Some(["id", "name", "password_hash"]) }), [("id", Col(Single, "id")), ("display_name", Col(Single, "name"))]))
 == examples/report.cagara (2 modules, root 1)
 query users def 0 fault None: At(Loc { module: 1, span: Span { start: 790, end: 812 } }, Table { schema: "public", name: "users", columns: Some(["id", "name", "age", "active"]) })
 query orders def 1 fault None: At(Loc { module: 1, span: Span { start: 1370, end: 1393 } }, Table { schema: "public", name: "orders", columns: Some(["id", "user_id", "amount", "status", "created_at"]) })
@@ -40,12 +37,10 @@ query full def 5 fault None: At(Loc { module: 1, span: Span { start: 715, end: 7
 query semi def 6 fault None: At(Loc { module: 0, span: Span { start: 22348, end: 22361 } }, Omit(At(Loc { module: 0, span: Span { start: 22332, end: 22345 } }, Where(At(Loc { module: 0, span: Span { start: 2090, end: 2093 } }, MarkExists { input: At(Loc { module: 1, span: Span { start: 427, end: 449 } }, Table { schema: "public", name: "users", columns: Some(["id", "name"]) }), right: At(Loc { module: 1, span: Span { start: 511, end: 534 } }, Table { schema: "public", name: "orders", columns: Some(["id", "user_id", "amount"]) }), on: Tpl("$1 = $2", [Col(Left, "id"), Col(Right, "user_id")]) }), Col(Single, "exists"))), "exists"))
 query anti def 7 fault None: At(Loc { module: 0, span: Span { start: 22775, end: 22788 } }, Omit(At(Loc { module: 0, span: Span { start: 22753, end: 22772 } }, Where(At(Loc { module: 0, span: Span { start: 2090, end: 2093 } }, MarkExists { input: At(Loc { module: 1, span: Span { start: 427, end: 449 } }, Table { schema: "public", name: "users", columns: Some(["id", "name"]) }), right: At(Loc { module: 1, span: Span { start: 511, end: 534 } }, Table { schema: "public", name: "orders", columns: Some(["id", "user_id", "amount"]) }), on: Tpl("$1 = $2", [Col(Left, "id"), Col(Right, "user_id")]) }), Tpl("NOT $1", [Col(Single, "exists")]))), "exists"))
 query joined_then_filtered def 8 fault None: At(Loc { module: 1, span: Span { start: 983, end: 1005 } }, Where(At(Loc { module: 1, span: Span { start: 942, end: 978 } }, Join { kind: Inner, left: At(Loc { module: 1, span: Span { start: 427, end: 449 } }, Table { schema: "public", name: "users", columns: Some(["id", "name"]) }), right: At(Loc { module: 1, span: Span { start: 511, end: 534 } }, Table { schema: "public", name: "orders", columns: Some(["id", "user_id", "amount"]) }), on: Tpl("$1 = $2", [Col(Left, "id"), Col(Right, "user_id")]) }), Tpl("$1 > $2", [Col(Single, "amount"), Lit(Float("10.0"))])))
-== crates/cagara-hir/tests/corpus/qual.cagara (2 modules, root 1)
-diagnostic <input>:13:1 cannot import `lib/qual_lib.cagara`: No such file or directory (os error 2)
-diagnostic <input>:20:30 unknown name `lib`
-query t def 0 fault None: At(Loc { module: 1, span: Span { start: 840, end: 853 } }, Table { schema: "s", name: "t", columns: Some(["id", "name"]) })
-query via_alias def 3 fault Some(Program): ERR <input>:20:30 unknown name `lib`
-query via_local def 4 fault None: At(Loc { module: 1, span: Span { start: 985, end: 1029 } }, Select(At(Loc { module: 1, span: Span { start: 840, end: 853 } }, Table { schema: "s", name: "t", columns: Some(["id", "name"]) }), [("s", Tpl("UPPER($1)", [Col(Single, "name")])), ("i", Tpl("$1 + $2", [Col(Single, "id"), Lit(Int(1))]))]))
+== crates/cagara-hir/tests/corpus/qual.cagara (3 modules, root 2)
+query t def 0 fault None: At(Loc { module: 2, span: Span { start: 840, end: 853 } }, Table { schema: "s", name: "t", columns: Some(["id", "name"]) })
+query via_alias def 3 fault None: At(Loc { module: 2, span: Span { start: 918, end: 968 } }, Select(At(Loc { module: 2, span: Span { start: 840, end: 853 } }, Table { schema: "s", name: "t", columns: Some(["id", "name"]) }), [("s", Tpl("UPPER($1)", [Col(Single, "name")])), ("i", Tpl("$1 + $2", [Col(Single, "id"), Lit(Int(1))]))]))
+query via_local def 4 fault None: At(Loc { module: 2, span: Span { start: 985, end: 1029 } }, Select(At(Loc { module: 2, span: Span { start: 840, end: 853 } }, Table { schema: "s", name: "t", columns: Some(["id", "name"]) }), [("s", Tpl("UPPER($1)", [Col(Single, "name")])), ("i", Tpl("$1 + $2", [Col(Single, "id"), Lit(Int(1))]))]))
 == crates/cagara-hir/tests/corpus/rows.cagara (2 modules, root 1)
 query users def 0 fault None: At(Loc { module: 1, span: Span { start: 645, end: 667 } }, Table { schema: "public", name: "users", columns: Some(["id", "name", "age", "active"]) })
 query updated def 1 fault None: At(Loc { module: 1, span: Span { start: 803, end: 824 } }, Where(At(Loc { module: 1, span: Span { start: 768, end: 800 } }, Update(At(Loc { module: 1, span: Span { start: 645, end: 667 } }, Table { schema: "public", name: "users", columns: Some(["id", "name", "age", "active"]) }), [("doubled", Tpl("$1 + $2", [Col(Single, "age"), Col(Single, "age")]))])), Tpl("$1 > $2", [Col(Single, "doubled"), Lit(Int(10))])))

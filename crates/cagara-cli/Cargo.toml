@@ -20,6 +20,7 @@ cagara-syntax.workspace = true
 cagara-sql.workspace = true
 cagara-lsp.workspace = true
 cagara-fmt.workspace = true
+cagara-config = { path = "../cagara-config" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

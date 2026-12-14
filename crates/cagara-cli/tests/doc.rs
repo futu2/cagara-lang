@@ -93,6 +93,7 @@ fn json_carries_the_same_words() {
     let out = doc(&f, &["--json"]);
     let text = stdout(&out);
     assert!(out.status.success(), "{}", stderr(&out));
+    assert!(text.contains(r#""version": 1"#), "{text}");
     assert!(text.contains(r#""path""#), "{text}");
     assert!(text.contains(r#""doc": "The counting file.""#), "{text}");
     assert!(text.contains(r#""name": "rows""#), "{text}");

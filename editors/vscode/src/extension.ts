@@ -352,7 +352,15 @@ export async function deactivate(): Promise<void> {
 
 async function start(context: vscode.ExtensionContext): Promise<void> {
   const server = serverFor(context);
-  const run = { command: server.command, args: ["lsp"] };
+  // Start the server in the project root, so its search for `cagara.toml`
+  // starts where the CLI's would: a target the project states applies to the
+  // editor's diagnostics as well as to a command-line build.
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  const run = {
+    command: server.command,
+    args: ["lsp"],
+    options: folder ? { cwd: folder.uri.fsPath } : undefined,
+  };
   const serverOptions: ServerOptions = { run, debug: run };
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: "file", language: "cagara" }],
@@ -365,9 +373,9 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
       // disagreeing with the next save until the window is reloaded.
       configurationSection: "cagara",
     },
-    // The starting value. Without it the server falls back to `ansi`, which is the
-    // permissive target: it reports only what is wrong with the program and nothing
-    // about a target the user did state.
+    // The starting value. Empty means "not chosen", and the server then reads the
+    // project's `cagara.toml` — the same default `cagara file.cagara` uses — and falls
+    // back to `ansi`, the permissive target, when the project names none.
     //
     // Read at the window scope, not per document: an LSP session has one dialect, and
     // `cagara.dialect` is `resource`-scoped for the compile command. In a multi-root

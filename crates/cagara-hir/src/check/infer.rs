@@ -413,13 +413,17 @@ impl<'w> Checker<'w> {
                     .iter()
                     .any(|sp| e.span.start <= sp.end && sp.start <= e.span.end)
                     && e.kind == crate::workspace::DiagKind::AggregatePlacement;
-                let message = if filter_phase_error && e.msg.contains("contains an aggregate") {
-                    rules::place(Place::Where, crate::ir::Phase::Agg)
-                        .expect_err("aggregates are not valid in where predicates")
-                } else if filter_phase_error && e.msg.contains("contains a window function") {
-                    rules::place(Place::Where, crate::ir::Phase::Win)
-                        .expect_err("windows are not valid in where predicates")
-                } else if e.msg.contains("type mismatch")
+                let message = if filter_phase_error {
+                    // The unifier recorded which phase the placement failure is
+                    // about. Reading it from the message made the wording the
+                    // classifier: rewording the sentence would have silently
+                    // changed which advice a reader got.
+                    match e.nested_phase {
+                        Some(phase) => rules::place(Place::Where, phase)
+                            .expect_err("aggregates and windows are not valid in where predicates"),
+                        None => e.msg,
+                    }
+                } else if e.kind == crate::workspace::DiagKind::TypeMismatch
                     && self
                         .unnest_args
                         .iter()
@@ -846,6 +850,7 @@ impl<'w> Checker<'w> {
             {
                 let msg = self.no_overload_at(module, &name, &cands, &target, sp);
                 return Err(TyErr {
+                    nested_phase: msg.nested_phase,
                     span: sp,
                     kind: msg.kind,
                     msg: msg.message,
@@ -874,6 +879,7 @@ impl<'w> Checker<'w> {
                     if ranked.len() == 1 {
                         self.choose(module, ranked[0], &target, &origin, &name, sp)
                             .map_err(|fail| TyErr {
+                                nested_phase: fail.nested_phase,
                                 span: sp,
                                 kind: fail.kind,
                                 msg: fail.message,
@@ -937,6 +943,7 @@ impl<'w> Checker<'w> {
             if let [winner] = ranked.as_slice() {
                 self.choose(module, *winner, &target, &origin, &name, sp)
                     .map_err(|fail| TyErr {
+                        nested_phase: fail.nested_phase,
                         span: sp,
                         kind: fail.kind,
                         msg: fail.message,
@@ -955,6 +962,7 @@ impl<'w> Checker<'w> {
                 shown.join(", ")
             );
             return Err(TyErr {
+                nested_phase: None,
                 span: sp,
                 kind: crate::workspace::DiagKind::Overload,
                 msg,
@@ -2029,6 +2037,7 @@ impl<'w> Checker<'w> {
             // way the type flowed.
             if typed.iter().any(|(n, _)| n == name) {
                 return Err(TyErr {
+                    nested_phase: None,
                     suggestions: Vec::new(),
                     span: e.span,
                     kind: crate::workspace::DiagKind::Other,
@@ -2263,6 +2272,7 @@ impl<'w> Checker<'w> {
                         }
                         _ => {
                             return Err(TyErr {
+                                nested_phase: None,
                                 span: sp,
                                 kind: crate::workspace::DiagKind::Other,
                                 msg: format!("module `{n}` has no definition `{f}`"),
@@ -2435,6 +2445,7 @@ impl<'w> Checker<'w> {
                     };
                     if !ok {
                         return Err(TyErr {
+                            nested_phase: None,
                             suggestions: Vec::new(),
                             span: arg.span,
                             kind: crate::workspace::DiagKind::Other,
@@ -2556,6 +2567,7 @@ impl<'w> Checker<'w> {
                         if !known {
                             if let Some(what) = crate::suggest::from_another_language(unknown) {
                                 return Err(TyErr {
+                                    nested_phase: None,
                                     suggestions: Vec::new(),
                                     span: arg.span,
                                     kind: crate::workspace::DiagKind::Other,
@@ -2569,6 +2581,7 @@ impl<'w> Checker<'w> {
                         self.show(&o)
                     );
                     return Err(TyErr {
+                        nested_phase: None,
                         suggestions: Vec::new(),
                         span: arg.span,
                         kind: crate::workspace::DiagKind::Other,
@@ -2739,6 +2752,7 @@ impl<'w> Checker<'w> {
         for (k, v) in fs {
             if out.iter().any(|(o, _)| o == k) {
                 return Err(TyErr {
+                    nested_phase: None,
                     suggestions: Vec::new(),
                     span: sp,
                     kind: crate::workspace::DiagKind::Other,
@@ -2800,6 +2814,7 @@ impl<'w> Checker<'w> {
             unreachable!("dispatched on ExprKind::Sql")
         };
         Err(TyErr {
+            nested_phase: None,
             span: sp,
             kind: crate::workspace::DiagKind::Other,
             msg: "`sql \"...\"` must be the whole body of a definition with a type signature"
@@ -2828,6 +2843,7 @@ impl<'w> Checker<'w> {
         // that it cannot be typed.
         if arms.is_empty() {
             return Err(TyErr {
+                nested_phase: None,
                 span: sp,
                 kind: crate::workspace::DiagKind::Other,
                 msg: "`case` needs at least one arm: write `cond => value`, and end with \
@@ -2846,6 +2862,7 @@ impl<'w> Checker<'w> {
             Some((cond, _)) if matches!(cond.kind, ExprKind::Lit(ast::Lit::Bool(true))) => {}
             _ => {
                 return Err(TyErr {
+                    nested_phase: None,
                     span: sp,
                     kind: crate::workspace::DiagKind::Other,
                     msg: "a `case` must end with a default arm, written `true => value`, so \
@@ -2889,6 +2906,7 @@ impl<'w> Checker<'w> {
             unreachable!("dispatched on ExprKind::Primitive")
         };
         Err(TyErr {
+            nested_phase: None,
             span: sp,
             kind: crate::workspace::DiagKind::Other,
             msg: "`primitive \"...\"` must be the whole body of a definition with a type signature"
@@ -3967,6 +3985,7 @@ impl<'w> Checker<'w> {
                         // expression — and that beats the constraint's span, which
                         // names the stage.
                         return Err(TyErr {
+                            nested_phase: msg.nested_phase,
                             span: msg.at.unwrap_or(*sp),
                             kind: msg.kind,
                             msg: msg.message,

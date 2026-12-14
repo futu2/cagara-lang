@@ -14,7 +14,7 @@
 //! other's rows.
 
 use crate::objects::{table_from_rows, Row};
-use crate::{Cell, Error, Table};
+use crate::{float_text, Cell, Error, Table};
 use toml::Value;
 
 pub(crate) fn parse(text: &str) -> Result<Table, Error> {
@@ -81,7 +81,7 @@ fn cell(value: &Value, row: usize, column: &str) -> Result<Cell, Error> {
     Ok(match value {
         Value::String(text) => Cell::Str(text.clone()),
         Value::Integer(int) => Cell::Int(*int),
-        Value::Float(float) => Cell::Float(format!("{float:?}")),
+        Value::Float(float) => float_text(*float, row, column)?,
         Value::Boolean(boolean) => Cell::Bool(*boolean),
         // A TOML datetime is text as far as SQL is concerned; `toDate` and
         // `toTimestamp` decide which type the query wants it to be.
@@ -133,6 +133,22 @@ mod tests {
             t.rows[1],
             [Cell::Str("2".into()), Cell::Float("2.5".into())]
         );
+    }
+
+    #[test]
+    fn a_float_is_written_as_a_fractional_literal() {
+        let t = table("[[row]]\nx = 1.0\n");
+        assert_eq!(t.rows[0][0], Cell::Float("1.0".into()));
+    }
+
+    #[test]
+    fn non_finite_floats_are_refused_by_row_and_column() {
+        for text in ["inf", "-inf", "nan", "+inf"] {
+            let e = parse(&format!("[[row]]\nx = {text}\n")).unwrap_err();
+            assert!(e.message().contains("row 1"), "{text}: {e}");
+            assert!(e.message().contains("column `x`"), "{text}: {e}");
+            assert!(e.message().contains("not a finite float"), "{text}: {e}");
+        }
     }
 
     #[test]

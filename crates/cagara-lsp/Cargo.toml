@@ -13,6 +13,8 @@ cagara-hir = { path = "../cagara-hir" }
 cagara-sql = { path = "../cagara-sql" }
 cagara-syntax.workspace = true
 cagara-fmt.workspace = true
+# The project manifest, so the editor compiles for the same target as the CLI.
+cagara-config = { path = "../cagara-config" }
 crossbeam-channel = "=0.5.17"
 lsp-server = "=0.10.0"
 lsp-types = "=0.97.0"
@@ -20,3 +22,6 @@ serde_json.workspace = true
 similar.workspace = true
 url = "=2.5.9"
 line-index = "0.1.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"

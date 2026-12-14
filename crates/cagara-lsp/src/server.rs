@@ -39,7 +39,7 @@ use lsp_types::{
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -61,14 +61,21 @@ struct State {
     /// All open buffers share one module graph. The selected root is changed
     /// for each request so imported unsaved files are visible everywhere.
     ws: Workspace,
-    /// The target the documents are written for, from `cagara.dialect`.
+    /// The target the documents are written for, from `cagara.dialect` or,
+    /// when the editor names none, from the project's `cagara.toml`.
     ///
-    /// [`Dialect::Ansi`] until the client says otherwise, which is the right fallback:
-    /// ANSI is the permissive target, so a document whose target nobody stated gets
-    /// only the refusals that are about the program. Once it is set, the diagnostics
-    /// here are the ones `cagara --dialect <that>` reports — see
+    /// [`Dialect::Ansi`] until one of those says otherwise, which is the right
+    /// fallback: ANSI is the permissive target, so a document whose target nobody
+    /// stated gets only the refusals that are about the program. Once it is set,
+    /// the diagnostics here are the ones `cagara --dialect <that>` reports — see
     /// `analysis::diagnostics_with`.
     dialect: Dialect,
+    /// Where `cagara.toml` is looked for when the editor names no dialect.
+    ///
+    /// The process's working directory, which the editor spawns the server in.
+    /// The CLI starts its search there too, so both tools find the same manifest
+    /// in a project opened at its root.
+    cwd: PathBuf,
 }
 
 impl State {
@@ -77,6 +84,7 @@ impl State {
             docs: HashMap::new(),
             ws: Workspace::from_source(""),
             dialect: Dialect::Ansi,
+            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
     }
 
@@ -304,7 +312,15 @@ fn serve(conn: &Connection, build: &str) -> Res<()> {
     // configured dialect arrives. `Connection::initialize` builds the reply itself,
     // so this is the one place the request is visible without re-implementing it.
     let init_params = conn.initialize(serde_json::to_value(caps)?)?;
-    let dialect = dialect_from_initialize(&init_params);
+    // The editor's setting wins; when it names none, the project's manifest is
+    // the same default the CLI would use. Reading it here is what makes the
+    // editor and `cagara file.cagara` agree on a project that states its
+    // dialect, instead of the editor always compiling for ANSI.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let (dialect, notes) = resolve_start_dialect(init_params.get("initializationOptions"), &cwd);
+    for note in notes {
+        note.send(&conn.sender)?;
+    }
     if dialect != Dialect::Ansi {
         conn.sender.send(Message::Notification(Notification::new(
             LogMessage::METHOD.to_string(),
@@ -1329,23 +1345,11 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
             let _: lsp_types::DidChangeConfigurationParams =
                 serde_json::from_value(n.params.clone())?;
             let settings = n.params.get("settings").cloned().unwrap_or_default();
-            let Some((dialect, unknown)) = dialect_from_settings(&settings) else {
-                return Ok(());
-            };
-            if let Some(name) = unknown {
-                // Reported, not fatal: a misspelled dialect must not take the session
-                // down, and the fallback keeps the diagnostics coming.
-                sender.send(Message::Notification(Notification::new(
-                    ShowMessage::METHOD.to_string(),
-                    serde_json::to_value(ShowMessageParams {
-                        typ: MessageType::WARNING,
-                        message: format!(
-                            "cagara: unknown dialect `{name}`; using `ansi`. Known: \
-                             ansi, postgres, duckdb, sqlite, mysql, trino, spark, bigquery, \
-                             snowflake, tsql, and the aliases each of those accepts"
-                        ),
-                    })?,
-                )))?;
+            // Clearing the setting is a decision too: the project's manifest
+            // becomes the answer again, exactly as it is at startup.
+            let (dialect, notes) = resolve_start_dialect(Some(&settings), &state.cwd);
+            for note in notes {
+                note.send(sender)?;
             }
             if dialect == state.dialect {
                 return Ok(());
@@ -1498,20 +1502,102 @@ fn dialect_from_settings(value: &serde_json::Value) -> Option<(Dialect, Option<S
         .and_then(|c| c.get("dialect"))
         .or_else(|| value.get("dialect"))
         .and_then(|d| d.as_str())?;
+    // An empty setting is how a client says "not chosen": VS Code sends its
+    // default, which is now the empty string, and the manifest has to win.
+    if name.trim().is_empty() {
+        return None;
+    }
     match cagara_sql::dialect(name) {
         Some(d) => Some((d, None)),
         None => Some((Dialect::Ansi, Some(name.to_string()))),
     }
 }
 
-/// `initialize` params → the configured dialect, ANSI when none is set.
-fn dialect_from_initialize(params: &serde_json::Value) -> Dialect {
-    let Some(options) = params.get("initializationOptions") else {
-        return Dialect::Ansi;
-    };
-    match dialect_from_settings(options) {
-        Some((d, _)) => d,
-        None => Dialect::Ansi,
+/// Something the server has to tell the user about how the target was chosen.
+///
+/// A note is not an error: an unknown dialect falls back to ANSI and an
+/// unreadable manifest falls back to the compiler's default, because taking the
+/// session down would leave the editor with no diagnostics at all.
+#[derive(Debug)]
+enum Note {
+    Info(String),
+    Warning(String),
+}
+
+impl Note {
+    fn send(&self, sender: &Sender<Message>) -> Res<()> {
+        let (method, params) = match self {
+            Note::Info(message) => (
+                LogMessage::METHOD,
+                serde_json::to_value(LogMessageParams {
+                    typ: MessageType::INFO,
+                    message: message.clone(),
+                })?,
+            ),
+            Note::Warning(message) => (
+                ShowMessage::METHOD,
+                serde_json::to_value(ShowMessageParams {
+                    typ: MessageType::WARNING,
+                    message: message.clone(),
+                })?,
+            ),
+        };
+        sender.send(Message::Notification(Notification::new(
+            method.to_string(),
+            params,
+        )))?;
+        Ok(())
+    }
+}
+
+/// The target the session starts on, and what to tell the user about it.
+///
+/// The editor's `cagara.dialect` when it names one, otherwise the nearest
+/// `cagara.toml` at or above `cwd`, otherwise ANSI. An unknown name and a
+/// broken manifest are both warnings with the same fallback rather than a
+/// failed start: a project whose manifest has a typo still gets diagnostics,
+/// and the message says which file and which value to fix.
+fn resolve_start_dialect(settings: Option<&serde_json::Value>, cwd: &Path) -> (Dialect, Vec<Note>) {
+    if let Some(settings) = settings {
+        if let Some((dialect, unknown)) = dialect_from_settings(settings) {
+            return match unknown {
+                // Reported, not fatal: a misspelled dialect must not take the
+                // session down, and the fallback keeps the diagnostics coming.
+                Some(name) => (
+                    Dialect::Ansi,
+                    vec![Note::Warning(format!(
+                        "cagara: unknown dialect `{name}`; using `ansi`. Known: ansi, \
+                         postgres, duckdb, sqlite, mysql, trino, spark, bigquery, snowflake, \
+                         tsql, and the aliases each of those accepts"
+                    ))],
+                ),
+                None => (dialect, Vec::new()),
+            };
+        }
+    }
+    match cagara_config::load_from(cwd, false) {
+        Ok(loaded) => match loaded.dialect {
+            Some(dialect) => {
+                let from = loaded.path.as_ref().map_or_else(
+                    || cwd.display().to_string(),
+                    |path| path.display().to_string(),
+                );
+                (
+                    dialect,
+                    vec![Note::Info(format!(
+                        "cagara: dialect `{}` from `{from}`",
+                        cagara_sql::dialect::name(dialect)
+                    ))],
+                )
+            }
+            None => (Dialect::Ansi, Vec::new()),
+        },
+        Err(error) => (
+            Dialect::Ansi,
+            vec![Note::Warning(format!(
+                "cagara: {error}; using `ansi` for this session"
+            ))],
+        ),
     }
 }
 
@@ -3669,5 +3755,103 @@ mod incremental_tests {
         // Inside the emoji: column 6 is the low half of the surrogate pair.
         let text = "s = \"🎉\"\n";
         assert_eq!(apply_change(text, range(0, 6, 0, 7), "x"), None);
+    }
+}
+
+/// The session's starting dialect: the editor's setting, else the project's
+/// manifest, else ANSI.
+///
+/// These are unit tests of the resolution, not protocol tests: the
+/// initialization path sends its notes before it spawns the analysis thread,
+/// and the decision is a pure function of the settings and a directory, so it
+/// can be asked directly. Manifest failures are warnings rather than a failed
+/// start on purpose — an editor with no diagnostics is worse than an editor
+/// with ANSI ones.
+#[cfg(test)]
+mod dialect_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use serde_json::json;
+
+    fn manifest(dir: &Path, body: &str) {
+        std::fs::write(dir.join(cagara_config::FILE_NAME), body).expect("manifest");
+    }
+
+    /// The editor names a target: the manifest does not get a vote.
+    #[test]
+    fn an_editor_setting_wins_over_the_manifest() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        manifest(dir.path(), "[defaults]\ndialect = \"duckdb\"\n");
+        let settings = json!({ "cagara": { "dialect": "mysql" } });
+        let (dialect, notes) = resolve_start_dialect(Some(&settings), dir.path());
+        assert_eq!(dialect, Dialect::Mysql);
+        assert!(notes.is_empty(), "an explicit target needs no explanation");
+    }
+
+    /// No setting: the project's manifest is the same answer the CLI gives.
+    #[test]
+    fn the_manifest_is_the_fallback_the_cli_would_use() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        manifest(dir.path(), "[defaults]\ndialect = \"postgres\"\n");
+        // An empty string is how the VS Code client says "not chosen".
+        let settings = json!({ "cagara": { "dialect": "" } });
+        let (dialect, notes) = resolve_start_dialect(Some(&settings), dir.path());
+        assert_eq!(dialect, Dialect::Postgres);
+        assert!(
+            matches!(&notes[..], [Note::Info(message)] if message.contains("cagara.toml")),
+            "the log says where the target came from"
+        );
+    }
+
+    /// The search goes up, so a document opened in a subdirectory finds the
+    /// project's manifest the way `cagara` run there does.
+    #[test]
+    fn the_manifest_is_found_above_the_working_directory() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        manifest(dir.path(), "[defaults]\ndialect = \"trino\"\n");
+        let nested = dir.path().join("queries");
+        std::fs::create_dir_all(&nested).expect("nested");
+        let (dialect, _) = resolve_start_dialect(None, &nested);
+        assert_eq!(dialect, Dialect::Trino);
+    }
+
+    /// Nothing states a target: ANSI, which is the permissive one.
+    #[test]
+    fn no_setting_and_no_manifest_is_ansi() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (dialect, notes) = resolve_start_dialect(None, dir.path());
+        assert_eq!(dialect, Dialect::Ansi);
+        assert!(notes.is_empty(), "the default needs no warning");
+    }
+
+    /// A misspelled setting is reported and falls back, as it always was.
+    #[test]
+    fn an_unknown_editor_dialect_is_a_warning_not_a_failed_start() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        manifest(dir.path(), "[defaults]\ndialect = \"postgres\"\n");
+        let settings = json!({ "cagara": { "dialect": "postgress" } });
+        let (dialect, notes) = resolve_start_dialect(Some(&settings), dir.path());
+        // The *editor* said something it does not know. The manifest is not a
+        // fallback here: the editor's intent was to override it, and a
+        // misspelling should be visible rather than silently replaced.
+        assert_eq!(dialect, Dialect::Ansi);
+        assert!(
+            matches!(&notes[..], [Note::Warning(message)] if message.contains("postgress")),
+            "the warning names the value"
+        );
+    }
+
+    /// A broken manifest does not take the session down.
+    #[test]
+    fn a_broken_manifest_is_a_warning_and_ansi() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        manifest(dir.path(), "[defaults]\ndialect = \"nope\"\n");
+        let (dialect, notes) = resolve_start_dialect(None, dir.path());
+        assert_eq!(dialect, Dialect::Ansi);
+        assert!(
+            matches!(&notes[..], [Note::Warning(message)] if message.contains("unknown dialect")),
+            "{notes:?}"
+        );
     }
 }

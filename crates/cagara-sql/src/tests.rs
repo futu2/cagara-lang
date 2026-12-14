@@ -139,6 +139,42 @@ fn dialect(src: &str, name: &str, d: &str) -> Result<String, String> {
     r.map_err(|d| d.message).and_then(|rel| compile(&rel, opts))
 }
 
+/// A refusal from the *dialect* pass names the stage too.
+///
+/// The lowerer reports where it failed and clears that once it succeeds, so a
+/// refusal raised afterwards — `listLength` on a target with no array type is
+/// one — had no location and reached the CLI as `0:0`. The construct is written
+/// in a stage, and the stage is what the reader has to change.
+#[test]
+fn a_refusal_after_lowering_names_the_stage_it_is_written_in() {
+    let full = format!("{USERS}q = users & select {{ n = listLength [1, 2, 3] }}\n");
+    let ws = Workspace::from_source(&full);
+    let (_, r) = root_queries(&ws)
+        .into_iter()
+        .find(|(n, _)| n == "q")
+        .expect("q");
+    let rel = r.expect("q type-checks");
+    let (loc, message) = compile_located(
+        &rel,
+        Options {
+            dialect: Dialect::Sqlite,
+            ..Options::default()
+        },
+    )
+    .expect_err("SQLite has no array type");
+    assert!(
+        message.contains("array type") && message.contains("sqlite"),
+        "{message}"
+    );
+    let loc = loc.expect("the refusal carries a location");
+    let text = &full[loc.span.start as usize..loc.span.end as usize];
+    assert!(
+        text.contains("listLength"),
+        "the span covers the stage that wrote the construct: {text:?}"
+    );
+    assert!(loc.span.start > 0, "not the top of the file");
+}
+
 fn sql(src: &str, name: &str) -> String {
     let out = run(src);
     let r = out

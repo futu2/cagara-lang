@@ -35,7 +35,7 @@
 //! `--out` and `--no-config` are the per-run exceptions.
 
 use crate::check::Found;
-use crate::{config, display, done, eprint, out, usage, USAGE};
+use crate::{display, done, eprint, out, usage, USAGE};
 use cagara_hir::{check, compile_checked_with, Workspace};
 use cagara_sql::Dialect;
 use std::collections::{BTreeMap, HashSet};
@@ -105,7 +105,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> 
         Parsed::Usage(message) => return Ok(usage(&message)),
     };
     // The project's defaults sit between a flag and the built-in default.
-    let config = match config::load(opts.no_config) {
+    let config = match cagara_config::load(opts.no_config) {
         Ok(config) => config,
         Err(e) => {
             eprint!("{e}");

@@ -6,7 +6,7 @@
 //! mode need. It compiles nothing to SQL: a file is checked as a *library*, so a
 //! directory of table declarations is reportable without one of them being `main`.
 
-use crate::{config, display, done, eprint, out, usage, USAGE};
+use crate::{display, done, eprint, out, usage, USAGE};
 use cagara_hir::{check, Workspace};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -210,7 +210,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
     }
     // The manifest is not a source of definitions any more, but it is still a
     // project file: a broken one is an error here, the same as everywhere else.
-    if let Err(e) = config::load(no_config) {
+    if let Err(e) = cagara_config::load(no_config) {
         eprint!("{e}");
         return Ok(ExitCode::FAILURE);
     }

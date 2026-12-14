@@ -56,6 +56,24 @@ pub fn lower(e: Expr, to: Dialect) -> Result<Expr, String> {
     crate::stage::try_transform_deep(e, &|e| node(e, to))
 }
 
+/// The refusal a template's name earns on `d`, if any.
+///
+/// The same four checks [`node`] runs before lowering, exposed for the one
+/// caller that has only the relation and has to say *where* a refusal came
+/// from: the dialect pass reports a message without a span, and a diagnostic at
+/// `0:0` sends the reader to the top of the file instead of the stage that
+/// asked for the construct.
+pub(crate) fn refusal_for(name: &str, d: Dialect) -> Option<String> {
+    // A relation's template carries its whole text — `CAGARA_LIST_LENGTH($1)` —
+    // while the checks below are keyed by the call's name alone.
+    let head = name.split_once('(').map_or(name, |(head, _)| head).trim();
+    let upper = head.to_ascii_uppercase();
+    list_refusal(&upper, d)
+        .or_else(|| json_refusal(&upper, d))
+        .or_else(|| decimal_refusal(&upper, d))
+        .or_else(|| decimal_cast_refusal(&upper, d))
+}
+
 fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     let f = fam(to);
     let Expr::Function {
@@ -102,16 +120,12 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
         };
         return exact_decimal_avg(to, scale, aggregate("SUM"), aggregate("COUNT")).map(atomic);
     }
-    if let Some(msg) = list_refusal(&upper, to) {
-        return Err(msg);
-    }
-    if let Some(msg) = json_refusal(&upper, to) {
-        return Err(msg);
-    }
-    if let Some(msg) = decimal_refusal(&upper, to) {
-        return Err(msg);
-    }
-    if let Some(msg) = decimal_cast_refusal(&upper, to) {
+    // The four capability refusals live in one place because a second caller
+    // needs to ask the same question about a name it has not lowered: the
+    // located-error path in `compile_located`, which finds the stage a refusal
+    // points at by asking [`refusal_for`]. One implementation means the two can
+    // never disagree about which names this target refuses.
+    if let Some(msg) = refusal_for(&upper, to) {
         return Err(msg);
     }
     // BigQuery has no `FILTER (WHERE …)`, and a portable `CASE` argument would

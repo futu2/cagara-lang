@@ -67,9 +67,10 @@
         },
         "cagara.dialect": {
           "type": "string",
-          "default": "ansi",
+          "default": "",
           "scope": "resource",
           "enum": [
+            "",
             "ansi",
             "postgres",
             "mysql",
@@ -90,7 +91,8 @@
             "clickhouse"
           ],
           "enumDescriptions": [
-            "The compiler's default. Standard SQL.",
+            "Use the project's `cagara.toml` (`[defaults] dialect`), or ANSI when the project names none. This is the default so the editor and `cagara` agree.",
+            "Standard SQL.",
             "PostgreSQL",
             "MySQL",
             "SQLite. No TRY_CAST and no LPAD, and CAST of a bad value yields 0 rather than NULL.",
@@ -109,7 +111,7 @@
             "Apache Hive",
             "ClickHouse"
           ],
-          "markdownDescription": "SQL dialect to compile to when copying SQL. The names are the 18 dialects `cagara --dialect` accepts (upstream sqlglot-rust's Official set); dialects differ in how Cagara's date, string and integer operations are rewritten, and a few cannot express some operations at all."
+          "markdownDescription": "SQL dialect to compile to when copying SQL and the target the language server reports refusals for. Empty means the project's `cagara.toml` decides, and ANSI when it names none — the same rule `cagara` follows, so the editor and a command-line build cannot disagree. The names are the 18 dialects `cagara --dialect` accepts (upstream sqlglot-rust's Official set); dialects differ in how Cagara's date, string and integer operations are rewritten, and a few cannot express some operations at all."
         },
         "cagara.formatOnSave": {
           "type": "boolean",

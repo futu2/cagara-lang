@@ -1114,7 +1114,7 @@ impl<'w> Checker<'w> {
             // An `agg` / `win` where a row expression is expected is an
             // argument that nests one (a plain `expr` parameter, or the
             // argument of an aggregate or window function).
-            return Fail::kinded(
+            let fail = Fail::kinded(
                 crate::workspace::DiagKind::AggregatePlacement,
                 match (y, x) {
                     (Phase::Col, Phase::Agg | Phase::Win) => {
@@ -1123,6 +1123,15 @@ impl<'w> Checker<'w> {
                     _ => rules::clash(x, y),
                 },
             );
+            // The phase is the part of a placement failure that decides the
+            // advice, and a later pass reports it. Carrying it here is what keeps
+            // that pass from having to read the sentence it just built.
+            return match x {
+                Phase::Agg | Phase::Win => fail.about_phase(x),
+                // `clash` already names both sides; there is no single phase to
+                // attach.
+                _ => fail,
+            };
         }
         // A signature's universal phase meeting a concrete one is the same
         // story however it arrives. The subsumption path reports it with the

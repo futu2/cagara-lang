@@ -3,7 +3,7 @@
 //! A project has facts a single source file cannot carry: which target the tree
 //! is for, and where its build's artifacts go. Passing them on every invocation
 //! (`--dialect postgres --out build/sql`) makes a Makefile the only record of
-//! them; the manifest puts them where a reader of the repository finds them.
+//! them; the manifest puts them where a reader of the repository finds it.
 //!
 //! The file is small on purpose. It holds the two things a flag would otherwise
 //! repeat — a default dialect and the directory `cagara build` writes to — and
@@ -21,22 +21,28 @@
 //! out = "build/sql"
 //! ```
 //!
-//! The name is `cagara.toml`, looked for in the working directory and then in
-//! each directory above it. The search starts at the working directory rather
-//! than at each source because one run has one dialect: a tree whose files live
-//! in several directories still builds to one target. A relative `[build] out` is
+//! The name is `cagara.toml`, looked for in the starting directory and then in
+//! each directory above it. The CLI starts at the working directory rather than
+//! at each source because one run has one dialect: a tree whose files live in
+//! several directories still builds to one target. A relative `[build] out` is
 //! resolved against the manifest's own directory, so a command run deeper in the
 //! tree writes to the same place.
 //!
-//! Nothing here is read by `cagara fmt` or by the language server (it reads the
-//! workspace, not the command line). That is a boundary, not an oversight: a
-//! formatting pass has no run to take a dialect from.
+//! The language server reads the same manifest when the editor did not name a
+//! dialect, so a project's `dialect` is one fact rather than two: the CLI and
+//! the editor's diagnostics compile for the same target. `cagara fmt` still does
+//! not read it — a formatting pass has no run to take a dialect from.
+//!
+//! This crate owns the discovery, the parse, and the validation so those answers
+//! cannot drift between the two callers. It is not part of the compiler: nothing
+//! below `cagara-cli`/`cagara-lsp` depends on it.
 
+use cagara_sql::Dialect;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 /// The file a project states its defaults in.
-pub(crate) const FILE_NAME: &str = "cagara.toml";
+pub const FILE_NAME: &str = "cagara.toml";
 
 /// The manifest as it is written.
 ///
@@ -68,26 +74,35 @@ struct Build {
 }
 
 /// The configuration a run uses, reduced to the facts a command asks for.
-pub(crate) struct Loaded {
+#[derive(Debug, Default)]
+pub struct Loaded {
+    /// The manifest that was read, when there was one.
+    pub path: Option<PathBuf>,
     /// The dialect the file names, already validated.
-    pub(crate) dialect: Option<cagara_sql::Dialect>,
+    pub dialect: Option<Dialect>,
     /// `[build] out`, already resolved against the manifest's directory.
-    pub(crate) build_out: Option<PathBuf>,
+    pub build_out: Option<PathBuf>,
 }
 
-/// Read the manifest a run should use, or the empty one when there is none.
+/// Read the manifest a run should use, starting at the working directory.
+pub fn load(no_config: bool) -> Result<Loaded, String> {
+    let cwd =
+        std::env::current_dir().map_err(|e| format!("cannot read the working directory: {e}"))?;
+    load_from(&cwd, no_config)
+}
+
+/// Read the manifest a run should use, starting at `start` and walking up.
+///
+/// `start` is a directory, not a file: the search is the same one a tool run in
+/// that directory would do, which is what makes the language server's answer
+/// agree with the CLI's when both start in the project root.
 ///
 /// A file that exists and does not parse is an error, not a silent fallback:
 /// the user wrote it, and a wrong dialect is a wrong compile.
-pub(crate) fn load(no_config: bool) -> Result<Loaded, String> {
-    let cwd =
-        std::env::current_dir().map_err(|e| format!("cannot read the working directory: {e}"))?;
-    let path = if no_config { None } else { find(&cwd) };
+pub fn load_from(start: &Path, no_config: bool) -> Result<Loaded, String> {
+    let path = if no_config { None } else { find(start) };
     let Some(path) = path else {
-        return Ok(Loaded {
-            dialect: None,
-            build_out: None,
-        });
+        return Ok(Loaded::default());
     };
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -97,10 +112,14 @@ pub(crate) fn load(no_config: bool) -> Result<Loaded, String> {
         .dialect
         .as_deref()
         .and_then(cagara_sql::dialect);
-    let base = path.parent().map_or_else(|| cwd.clone(), Path::to_path_buf);
+    let base = path
+        .parent()
+        .map_or_else(|| start.to_path_buf(), Path::to_path_buf);
+    let build_out = config.build.out.as_ref().map(|out| base.join(out));
     Ok(Loaded {
+        path: Some(path),
         dialect,
-        build_out: config.build.out.as_ref().map(|out| base.join(out)),
+        build_out,
     })
 }
 
@@ -142,7 +161,7 @@ mod tests {
 
     /// The search starts at the named directory and goes up, not down.
     #[test]
-    fn the_manifest_is_found_above_the_working_directory() {
+    fn the_manifest_is_found_above_the_starting_directory() {
         let dir = tempfile::tempdir().expect("temp dir");
         let nested = dir.path().join("a/b");
         std::fs::create_dir_all(&nested).expect("nested");
@@ -159,5 +178,65 @@ mod tests {
         // test meaningless, so the assertion is the count relative to the tree.
         let found = find(dir.path());
         assert!(found.is_none() || !found.unwrap().starts_with(dir.path()));
+    }
+
+    #[test]
+    fn a_manifest_is_reduced_to_the_facts_a_run_asks_for() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let manifest = dir.path().join(FILE_NAME);
+        std::fs::write(
+            &manifest,
+            "[defaults]\ndialect = \"duckdb\"\n[build]\nout = \"sql\"\n",
+        )
+        .expect("manifest");
+        let loaded = load_from(dir.path(), false).expect("the manifest parses");
+        assert_eq!(loaded.dialect, Some(Dialect::DuckDb));
+        assert_eq!(loaded.path.as_deref(), Some(manifest.as_path()));
+        // `out` is relative to the manifest's own directory, not the process's.
+        assert_eq!(loaded.build_out, Some(dir.path().join("sql")));
+    }
+
+    /// `--no-config` is one run without the file, not an error about it.
+    #[test]
+    fn no_config_ignores_a_broken_manifest() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join(FILE_NAME), "not toml").expect("manifest");
+        let loaded = load_from(dir.path(), true).expect("ignored");
+        assert!(loaded.path.is_none());
+        assert!(loaded.dialect.is_none());
+    }
+
+    /// The same validation the CLI performs runs here, so the language server
+    /// cannot accept a target the CLI refuses.
+    #[test]
+    fn an_unknown_dialect_is_an_error_and_not_a_fallback() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join(FILE_NAME),
+            "[defaults]\ndialect = \"postgress\"\n",
+        )
+        .expect("manifest");
+        let error = load_from(dir.path(), false).expect_err("unknown dialect");
+        assert!(error.contains("unknown dialect `postgress`"), "{error}");
+        assert!(
+            error.contains("postgres"),
+            "the targets are listed: {error}"
+        );
+    }
+
+    /// A misspelled section is refused rather than silently ignored.
+    #[test]
+    fn an_unknown_key_is_an_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join(FILE_NAME),
+            "[defualts]\ndialect = \"postgres\"\n",
+        )
+        .expect("manifest");
+        let error = load_from(dir.path(), false).expect_err("unknown section");
+        assert!(
+            error.contains("defualts") || error.contains("unknown field"),
+            "{error}"
+        );
     }
 }

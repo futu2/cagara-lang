@@ -157,7 +157,15 @@ fn render_program(label: &str, ws: &Workspace) -> String {
     let mut diags: Vec<String> = compiled
         .diagnostics
         .iter()
-        .map(|diag| format!("{}:{}:{} {}", diag.path, diag.line, diag.col, diag.message))
+        .map(|diag| {
+            format!(
+                "{}:{}:{} {}",
+                display_path(&diag.path),
+                diag.line,
+                diag.col,
+                diag.message
+            )
+        })
         .collect();
     diags.sort();
     for diag in diags {
@@ -179,12 +187,31 @@ fn render_program(label: &str, ws: &Workspace) -> String {
                 let _ = writeln!(
                     out,
                     "ERR {}:{}:{} {}",
-                    diag.path, diag.line, diag.col, diag.message
+                    display_path(&diag.path),
+                    diag.line,
+                    diag.col,
+                    diag.message
                 );
             }
         }
     }
     out
+}
+
+/// A diagnostic's path, relative to the repository when it is inside it.
+///
+/// The snapshot is checked in, so it cannot record an absolute path: the same
+/// program has to produce the same bytes on every checkout. Opening a file as a
+/// file (rather than as in-memory text) is what gives a diagnostic its real
+/// path, so the renderer strips the repository prefix and leaves anything
+/// outside it — a temporary import, an editor buffer — as it came.
+fn display_path(path: &str) -> String {
+    let root = repo_root();
+    let canon = root.canonicalize().unwrap_or(root);
+    Path::new(path)
+        .strip_prefix(&canon)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| path.to_string())
 }
 
 fn render_inline(label: &str, body: &str) -> String {
@@ -199,7 +226,12 @@ fn render_sources() -> String {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let ws = Workspace::from_source(&text);
+        // Open the file *as a file*: an in-memory root resolves imports
+        // against the process's working directory, so the two modules in this
+        // repository that import a sibling (`examples/public.cagara`,
+        // `corpus/qual.cagara`) recorded `cannot import` in the snapshot and
+        // their alias paths were never exercised here.
+        let ws = Workspace::open_with(&path, text);
         let label = path
             .strip_prefix(repo_root())
             .unwrap_or(&path)

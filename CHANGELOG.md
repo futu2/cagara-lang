@@ -3,6 +3,36 @@
 Each release is a summary of what a user can see. The commits are the detailed
 record: the reasoning, the alternatives, and the regression that pins each one.
 
+## Unreleased
+
+- **ClickHouse string literals keep their backslashes.** A value with one `\`
+  was compiled to four: the backend doubled it and sqlglot's ClickHouse
+  generator doubled it again. A `values` cell is now compared by its decoded
+  value on every target, so an escaping difference is a wrong row rather than a
+  spelling nobody read.
+- **A refusal after lowering names the stage it is about.** A `list`, `json`,
+  `decimal` or `try*` construct a target cannot express was reported at `0:0`;
+  the relation is asked again on the failure path, so the diagnostic points at
+  the stage that wrote it.
+- **A syntax error is reported as a syntax error.** A malformed `catalog` entry,
+  a lambda's annotation and an unnameable field used to be tagged as a
+  documented *limit*; they are ordinary syntax errors now. Each top-level item
+  is its own error domain, so one item's recovery no longer silences the next
+  item's diagnostics.
+- **A data file's float is written as a float.** `1.0` used to become the SQL
+  literal `1`, `-0.0` became `-0`, and `1e300` became a 300-digit integer.
+  A `float` cell now carries a finite, fractional, shortest-round-trip literal;
+  a TOML/YAML infinity or NaN is refused with the row and column that held it.
+- **The editor and `cagara` agree on a project's dialect.** The language server
+  reads `cagara.toml` when the editor's `cagara.dialect` setting is empty (the
+  new default), and the VS Code extension starts the server in the workspace
+  root so both searches start in the same place. `cagara-config` owns the
+  discovery, parsing and validation for both.
+- **The pipeline snapshot's import cases compile.** The golden test opened
+  sources as in-memory text, so its two import cases recorded `cannot import`
+  and the module/alias path was never exercised there; it now opens each file as
+  a file and records the queries it actually produces.
+
 ## 0.7.2 — 2026-12-14
 
 - **Dependencies are current.** serde is 1.0.230 (with `serde_core` and

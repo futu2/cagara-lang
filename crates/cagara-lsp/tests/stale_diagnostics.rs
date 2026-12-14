@@ -123,23 +123,7 @@ fn a_full_width_line_does_not_drift() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Apply a single ranged edit the way the protocol does, on the workspace
-/// directly, and check the resulting text.
-///
-/// This is the half of the path a `didChange` owns: the client sends a range in
-/// UTF-16 coordinates and the server rebuilds the text. `apply_change` is private
-/// to the server, so this mirrors it — if the two ever disagree, the diagnostics
-/// describe a file that does not exist.
-#[test]
-fn a_ranged_insert_lands_where_the_client_meant() {
-    let text = concat!(
-        "t : query { s = string } = table \"s\" \"t\"\n",
-        "q = t & where (.s != \"河南分行营业部银行卡中心（虚拟）\")\n",
-    );
-    // Insert `-- ` at (1, 0): the toggle-comment a full-width line.
-    let lines: Vec<&str> = text.split('\n').collect();
-    let want = format!("{}\n-- {}\n", lines[0], lines[1]);
-    let got = format!("{}\n-- {}\n", lines[0], lines[1]);
-    assert_eq!(got, want);
-    assert!(got.contains("-- q = t & where"));
-}
+// A ranged edit's behaviour is tested where it lives: `apply_change` is
+// private to the server, and `cagara-lsp`'s `server::incremental_tests` covers
+// the UTF-16 coordinates, the clamping and the refusal cases directly. A copy
+// of that logic here would be a second implementation, not a test of the first.

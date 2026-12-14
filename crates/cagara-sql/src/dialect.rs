@@ -432,6 +432,11 @@ fn concat_as_function(d: Dialect) -> bool {
 ///
 /// This cuts across [`Fam`] (Hive has no family of its own), so it is its own
 /// list rather than a family test.
+///
+/// ClickHouse belongs to the same class in the language, but not in this pass:
+/// sqlglot's generator already doubles a backslash for ClickHouse, and it is
+/// the one generator that does. Doubling here too produced four backslashes
+/// for a source value with one, so ClickHouse is deliberately absent.
 fn backslash_escapes(d: Dialect) -> bool {
     mysql(d)
         || matches!(
@@ -441,7 +446,6 @@ fn backslash_escapes(d: Dialect) -> bool {
                 | Dialect::Hive
                 | Dialect::Spark
                 | Dialect::Databricks
-                | Dialect::ClickHouse
         )
 }
 

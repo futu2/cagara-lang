@@ -8,55 +8,15 @@ pub mod rewrite;
 pub mod stage;
 mod visit;
 
-pub use sqlglot_rust::Dialect;
+// The accepted-target vocabulary lives below both shells in `cagara-dialect`;
+// re-export it here so the SQL backend remains the one import a SQL caller
+// needs while `cagara-config` can validate a manifest without this crate.
+pub use cagara_dialect::{dialect, Dialect, DIALECT_NAMES};
 
 use cagara_hir::core::ScalarType;
 use cagara_hir::ir::Rel;
 use dialect::{support, Cap, Support};
 use visit::{any_expr, any_rel, locate};
-
-/// Look up a dialect by name (`ansi`, `postgres`, `duckdb`, ...).
-///
-/// Upstream recognizes 30 dialects but calls 12 of them *Community*; Cagara
-/// exposes the 18 **Official** ones only. An alias still resolves to its listed
-/// spelling (`postgresql` → `postgres`, `mssql` → `tsql`), while a Community
-/// name (`doris`, `materialize`, `prql`, `tableau`, …) is refused like any other
-/// unknown target. The surface stays one list a reader can hold in their head,
-/// and a Community dialect cannot become a target by accident through a parser
-/// that happens to know its spelling.
-pub fn dialect(name: &str) -> Option<Dialect> {
-    let d = Dialect::from_str(name)?;
-    let canonical = dialect::name(d);
-    DIALECT_NAMES.contains(&canonical).then_some(d)
-}
-
-/// Every dialect name [`dialect()`] accepts: the upstream **Official** dialects,
-/// in the order the upstream enum lists them.
-///
-/// `sqlglot_rust::Dialect` has no iterator, so a caller that has to *list* the
-/// targets — the `--dialect` usage error, the engine-verification table in
-/// [`crates/cagara-sql/tests/engines.rs`](../tests/engines.rs) — needs one. This
-/// is that one, and it is deliberately smaller than the enum: see [`dialect()`].
-pub const DIALECT_NAMES: &[&str] = &[
-    "ansi",
-    "athena",
-    "bigquery",
-    "clickhouse",
-    "databricks",
-    "duckdb",
-    "hive",
-    "mysql",
-    "oracle",
-    "postgres",
-    "presto",
-    "redshift",
-    "snowflake",
-    "spark",
-    "sqlite",
-    "starrocks",
-    "trino",
-    "tsql",
-];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Options {

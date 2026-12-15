@@ -29,8 +29,9 @@ suite can rerun on a push, so T-SQL stays `Emulated`, and ClickHouse and Spark s
 
 The first three rows are the `VERIFIED` table in
 [`crates/cagara-sql/tests/engines.rs`](../crates/cagara-sql/tests/engines.rs), which a
-test keeps in step with [`cagara_sql::DIALECT_NAMES`](../crates/cagara-sql/src/lib.rs):
-a new target has to be added to that list and say which of the three rows it is. The distinction matters — an emulation proves the SQL *means* the same
+test keeps in step with [`cagara_dialect::DIALECT_NAMES`](../crates/cagara-dialect/src/lib.rs)
+(re-exported by `cagara_sql`): a new target has to be added to that list and say which of
+the three rows it is. The distinction matters — an emulation proves the SQL *means* the same
 thing, not that the target *accepts* it. MariaDB rejects a `GROUPS` frame outright and
 refuses a `range` frame with two sort keys, and no amount of translation could have shown
 either; see [`ENGINE-TESTS.md`](ENGINE-TESTS.md).

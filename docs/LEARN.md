@@ -1590,28 +1590,13 @@ byId : expr col { id = int | ?r } int -> query { id = int | ?r } -> query { id =
 
 ### The prelude at a glance
 
-This is orientation, not the catalog. `cagara doc --prelude` prints every name with
-its signature and doc comment, generated from the prelude itself — that is the list to
-trust, and the one that cannot drift. What follows is the shape of it, so you know
-what to look up.
-
-| group | the names worth knowing |
-|---|---|
-| logic | `==` `!=` `<` `<=` `>` `>=` `&&` `\|\|` `not` |
-| arithmetic | `+` `-` `*` `/` `%` `negate`, `<>`/`concat`; `safeDiv` `safeMod` for a quotient that can be undefined, `between` `ratio` `percentOf` |
-| strings | `upper` `lower` `trim` `ltrim` `rtrim` `length` `substring` `left` `right` `lpad` `rpad` `replaceAll` `strpos` `contains` `startsWith` `endsWith` `like` `ilike` |
-| dates | `currentDate` `now` `yesterday` `toDate` `toTimestamp` `parseDate` `formatDate`; `add*` and `trunc*` by unit; the field readers `yearOfDate` `monthOfYear` `dayOfMonth` `dayOfWeek` `dayOfYear` `weekOfYear` `hour` `minute`; the name forms `monthName` `dayName`; elapsed counts `daysBetween` `monthsBetween` `secondsBetween` and friends |
-| math | `abs` `round` `roundTo` `floor` `ceil` `sqrt` `cbrt` `exp` `ln` `log2` `log10` `logBase` `power` `sign` `greatest` `least` |
-| aggregates | `count` `countOf` `countDistinct` `sum` `avg` `min` `max` `arrayAgg` `arrayAggBy`, modified by `filtered` `distinctAgg` `over` |
-| nulls | `nothing` (literal) `just` `coalesce` `??` `nullIf` `isNull` `isNotNull` `isTrue` `eqMaybe` |
-| casts | `toInt` `toFloat` `toBool` `toString` `toDecimal` and the `try*` forms that answer `maybe` |
-| windows | `rowNumber` `rank` `denseRank` `lag` `lead` `firstValue` `lastValue` `ntile` `percentRank` `cumeDist`, and any aggregate under `over` |
-| conditionals | `ifThenElse` (alias `caseWhen`), and `case { … }` |
-
-Two things the table cannot show. Every aggregate also accepts a `maybe` column —
-`countOfMaybe` and `countDistinctMaybe` are aliases kept for older queries. And
-`arrayAgg` has no order of its own, so its list is whatever the engine produced; use
-`arrayAggBy [asc .ts] .id` when the order matters.
+`cagara doc --prelude` prints every name with its signature and doc comment,
+generated from the prelude itself — that is the list to trust, and the one that
+cannot drift. [CAGARA.md §7](../CAGARA.md#7-prelude-catalog-exact-names-and-argument-order)
+carries the same catalog for copying. Every aggregate also accepts a `maybe`
+column (`countOfMaybe` and `countDistinctMaybe` remain as older aliases), and
+`arrayAgg` has no order of its own: use `arrayAggBy [asc .ts] .id` when the
+order matters.
 
 Positions are 1-based, as in SQL. `addWeeks` and `addQuarters` are defined in Cagara
 as 7 days and 3 months, so the date units the prelude spells are `DAY`, `MONTH` and
@@ -2042,7 +2027,7 @@ to a helper — it is an ordinary value, so nothing special applies to it.
 Every date operation above, and every string operation whose spelling or *meaning*
 differs across engines, calls a `CAGARA_*` intrinsic rather than spelling ANSI SQL
 directly, so that
-[`crates/cagara-sql/src/intrinsics.rs`](../crates/cagara-sql/src/intrinsics.rs) can
+[`crates/cagara-sql/src/intrinsics/`](../crates/cagara-sql/src/intrinsics) can
 emit the right thing per dialect. That set is larger than it looks, because a name
 is not safe to pass through just because every engine has it: `like` is
 case-insensitive on SQLite and case-sensitive everywhere else, so it is an intrinsic
@@ -2240,43 +2225,16 @@ and `LIMIT` boundaries.
 
 ## 17. Command line
 
-```
-cagara <file.cagara> [--dialect NAME] [--only DEF] [--arg VALUE]…
-                     [--param NAME=VALUE]… [--bind] [--pretty] [--optimize]
-                     [--types] [--list] [--no-config]
-cagara fmt [--check] <files...>
-cagara doc <path...|-> [--json]
-cagara doc --prelude
-cagara doc <path...> --check
-cagara check [--json] [path]...   # default: the working directory
-cagara build [--json] [--out DIR] [--param NAME=VALUE]… [--bind] <path>...
-cagara lsp
-cagara --version
-```
+The full flag reference is in [CAGARA.md §8.6](../CAGARA.md#86-tooling) and the
+usage summary in the [README](../README.md#usage); this section covers what the
+guide needs.
 
-| Flag | Effect |
-|---|---|
-| `--dialect NAME` | target a SQL dialect (`postgres`, `mysql`, `sqlite`, `duckdb`, `tsql`, `bigquery`, `snowflake`, `trino`, `spark`, ...) |
-| `--only DEF` | compile the named definition instead of `main`; `alias.DEF` reads one through an import alias |
-| `--arg VALUE` | supply a definition's argument, repeatable and applied in order |
-| `--param NAME=VALUE` | supply the value for a `(param "NAME" : t)` use, as a literal |
-| `--bind` | emit the target's placeholders instead of the values, and report the parameter list |
-| `--no-config` | ignore `cagara.toml` for this run |
-| `--types` | print inferred types instead of SQL |
-| `--pretty` | pretty-print the generated SQL |
-| `--optimize` | run the SQL optimizer |
-| `--list` | print every root query instead of only the entry point |
-
-The full description of each flag — the literal forms `--arg` and `--param`
-accept, what `--only alias.DEF` reaches, and the exit codes of `check` — is in
-[the reference](../CAGARA.md#86-tooling).
-
-A file is compiled for its **entry point**, the definition named `main`:
-that is the one statement printed, so helpers do not bury the answer, and a
-module of table declarations does not dump its whole schema. `main` must be a
-query; a scalar definition named `main` is an error rather than a silent
-no-output success. `--only DEF` reads a different definition, which must be a
-query: only queries compile. `--types` is the report for a definition's type.
+A file is compiled for its **entry point**, the definition named `main`: that is
+the one statement printed, so helpers do not bury the answer, and a module of
+table declarations does not dump its whole schema. `main` must be a query; a
+scalar definition named `main` is an error rather than a silent no-output
+success. `--only DEF` reads a different definition (which must also be a query),
+and `--types` prints a definition's inferred type.
 
 ### Parameters
 
@@ -2306,109 +2264,21 @@ cagara q.cagara --bind --dialect postgres
 -- params: $1 since : date, $2 floor : float
 ```
 
-A parameter's type is the ascription at the use, so `--param` carries only a
-value and a value that does not fit is a compile error. One name takes one type.
-A literal can spell `int`, `float`, `bool`, `string`, `date` and `timestamp`;
-`list`, `json`, `maybe` and `decimal` need `--bind`. A target whose only
-placeholder spelling is positional `?` refuses `--bind`, and a parameter cannot
-be the `limit`/`offset` count under `--bind` because SQL needs a literal
-there.
+The type is the ascription at the use, so `--param` carries only a value, and a
+value that does not fit is a compile error. A literal can spell `int`, `float`,
+`bool`, `string`, `date` and `timestamp`; `list`, `json`, `maybe` and `decimal`
+need `--bind`. A target whose only placeholder spelling is positional `?`
+refuses `--bind`.
 
 A file with no `main` is a library: it prints nothing and exits 0, because
 compiling it succeeded. It is still checked as a whole — a broken helper in a
-library is still a broken file, and is reported with a non-zero exit even
-though nothing was printed.
+library is still a broken file, and is reported with a non-zero exit.
 
 Diagnostics are printed as `file:line:col` with the offending source line
 underlined, and the process exits non-zero when there are errors.
-
-Dialect support varies in *depth*, and the distinction matters. Some dialects
-have Cagara's date, string, and integer-arithmetic operations rewritten and are
-executed against real engines in CI (SQLite, DuckDB, PostgreSQL through PGlite); others can be targeted but
-their intrinsic spellings use the ANSI/Postgres fallback. Comparing `int`
-division is instructive:
-
-```sql
--- ansi / postgres / sqlite
-(amount / 2)
--- mysql: exact integer division, and NULLs-last emulated with a CASE key
-CAST(((amount - (amount % 2)) / 2) AS SIGNED)
--- duckdb
-DIVIDE(amount, 2)
--- bigquery
-DIV(amount, 2)
-```
-
-Check the [dialect reference](SQL-DIALECTS.md) before trusting an untested
-engine, especially around dates, string functions, integer division, and null
-ordering.
-
-`cagara fmt` formats source in place (`-` reads stdin and writes stdout).
-`--check` reports whether files are already formatted without rewriting them,
-and an unparseable file is left alone.
-
-`cagara doc` prints the documentation a file carries. Given a file whose
-definitions are documented like this:
-
-    --! The reporting file.
-    --- Adults only, with `name` relabelled for display.
-    adults = users & where (.age >= 18) & select { id = .id, label = upper .name }
-
-`cagara doc q.cagara` prints:
-
-    -- q.cagara
-
-    The reporting file.
-
-    --- `adults`
-
-    ```text
-    adults : query { id = int, label = string }
-    ```
-
-    Adults only, with `name` relabelled for display.
-
-The signature is the inferred one, so documenting a definition cannot disagree
-with the checker, and an undocumented one still shows its type. A file's
-definitions are grouped by name, so an overload set is one section with one
-explanation and every signature.
-
-A table's columns are fields of one definition, so each is documented one level
-down — a `---` block above the field inside the signature that names it:
-
-    users : query {
-        --- The primary key.
-        id = int,
-        --- Display name; two people may share one.
-        name = string
-      } = table "public" "users"
-
-`cagara doc` then prints those notes under the table, as a `Fields:` list. The
-field has to be on a line of its own to carry a block, so a record type written
-on one line documents no fields; `cagara doc --check` points at the ones a
-partly documented record leaves out.
-
-Hovering a column (`age` in `.age >= 18`, `.<id` in a join predicate) shows that
-text as well: the language server follows the row back to the signature that
-named it, through the stages that keep their columns and through aliases that
-declare no row of their own (`t = aam.users`). A column that a `select`
-computed, that `prefix` renamed, or that a join merged has no declaration to
-point at, and the hover shows only the type.
-
-`cagara doc --check` lists the top-level definitions that have no `---` block and
-exits **0** — a missing doc comment is not a compile error, and this is the
-report that says what is left to write rather than a gate that stops a build.
-`--json` prints the same content for a tool, `--prelude` documents the built-in
-prelude, and `-` reads stdin.
-
-The language server, `cagara lsp`, provides diagnostics, hover with inferred
-types, go-to-definition, find-references, document symbols, and completion
-(including column completion after `.`, `.<`, and `.>`). Hovering a column shows
-the expression type it has there — `expr ?g ?r string`, or `expr ?g (join r s) int` for
-a side-qualified one — because that is the shape a parameter of type `expr ?g ?r a`
-accepts; `r` stands for the input row of the enclosing stage. Editor
-integrations are in [`editors/vscode`](../editors/vscode) and
-[`editors/nvim`](../editors/nvim).
+[SQL-DIALECTS.md](SQL-DIALECTS.md) lists what each target guarantees, and the
+other commands (`fmt`, `doc`, `check`, `build`, `lsp`) are summarized in the
+README.
 
 ---
 

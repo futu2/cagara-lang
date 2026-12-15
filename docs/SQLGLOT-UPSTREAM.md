@@ -8,7 +8,7 @@ empty, delete it.
 ## The rule
 
 `CAGARA_*` is a downstream FFI vocabulary: prelude templates name an operation,
-and `crates/cagara-sql/src/intrinsics.rs` spells it per dialect. Nothing with that
+and `crates/cagara-sql/src/intrinsics/` spells it per dialect. Nothing with that
 name should ever be proposed upstream. What *can* be proposed is the **general
 translation** underneath it — "this ANSI construct must become this SQL on
 dialect D" — as a parser/generator fix with engine-verified tests.

@@ -34,6 +34,7 @@ toml = "=1.2.1"
 unicode-width = "=0.2.3"
 cagara-syntax = { path = "crates/cagara-syntax" }
 cagara-hir = { path = "crates/cagara-hir" }
+cagara-dialect = { path = "crates/cagara-dialect" }
 cagara-sql = { path = "crates/cagara-sql" }
 cagara-lsp = { path = "crates/cagara-lsp" }
 cagara-fmt = { path = "crates/cagara-fmt" }

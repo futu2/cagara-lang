@@ -42,26 +42,17 @@ example, `cagara examples/report.cagara --only adults`.
 
 ## Features
 
-- Pipelines with `&`: `where`, `select`, `agg`, `order`, `limit`, joins, window functions.
-- Literal tables: `values [{ id = 1, name = "ada" }, …]` is a query whose rows are written out, with its row inferred from the records and lowered to portable `SELECT … UNION ALL`.
-- Data files as literal tables: `values (csv "ids.csv")` (also `json`, `toml` and `yaml`) reads the file at compile time, infers the columns and embeds its rows in the SQL, so a list too large for the source can live beside it.
-- Aggregates as values, modified by three combinators: `filtered p (sum .amount)`, `distinctAgg (count .id)` and `over spec (sum .amount)`. A filtered aggregate uses SQL's `FILTER (WHERE ...)` where the target has it and a portable `SUM(CASE ...)` equivalent where it does not.
-- Nullable aggregates: `sum`/`avg`/`min`/`max` accept a `maybe` column under the same name and pass it to SQL's null-skipping aggregate without a semantics-changing `coalesce`; `countOfMaybe` is `COUNT(x)`.
-- Math helpers: `abs`, `round`, `roundTo`, `floor`, `ceil`, `sqrt`, `power`, `sign`, `greatest`, `least`.
-- Hindley–Milner type inference with extensible records, so column types flow through the pipeline.
-- Local `let name = value in body` bindings for intermediate expressions.
-- Explicit nulls: `nothing` is SQL NULL, `just` lifts a non-null value, and the right side of a left join and aggregates like `sum` are `maybe`.
-- Multi-way conditionals: `case { cond => value; ...; true => default }`, which compiles to one searched `CASE`.
-- `json` as an opaque value type, with `listToJson` and `jsonToList` bridging it to `list`.
-- `list a` as a column type: `arrayAgg` collects a group's values, `[1, 2, 3]` is a literal, and `<>` concatenates two — on ANSI, PostgreSQL, DuckDB, Trino/Presto/Athena, Spark/Databricks, ClickHouse and BigQuery. `listMap f xs`, `listFilter p xs` and `listFlatMap f xs` apply an ordinary Cagara lambda to every element; DuckDB, Trino and Spark compile the lambda, ClickHouse spells it `arrayMap`/`arrayFilter`/`arrayFlatten`, PostgreSQL spells it as an ordered subquery over the list's indexes (and the flat map as ordered `UNNEST` plus `array_agg`); ANSI uses standard ordered `UNNEST` and `ARRAY_AGG`, with two ordinalities for the flat map; and BigQuery — which has no lambda — uses correlated `ARRAY(SELECT …)` subqueries.
-- Modules via `import "file.cagara"`, plus a Cagara prelude written by topic and compiled as one module: a small functional base ([`prelude/core.cagara`](prelude/core.cagara)) followed by the SQL/query library ([`prelude/query.cagara`](prelude/query.cagara), [`join.cagara`](prelude/join.cagara), [`aggregate.cagara`](prelude/aggregate.cagara), [`scalar.cagara`](prelude/scalar.cagara), [`text.cagara`](prelude/text.cagara), [`math.cagara`](prelude/math.cagara), [`cast.cagara`](prelude/cast.cagara) and [`date.cagara`](prelude/date.cagara)).
-- ANSI SQL by default, with dialect support and test coverage described in [`docs/SQL-DIALECTS.md`](docs/SQL-DIALECTS.md).
-- A file's entry point is the definition named `main`, which must be a query and is the one statement `cagara` prints; a file without one is a library and prints nothing.
-- A formatter (`cagara fmt`) and a language server (`cagara lsp`) with diagnostics, hover, go-to-definition, references, highlights, symbols, completion, formatting, quick fixes for the two diagnostic kinds that are mechanical to fix (a bare sort key, a name a "did you mean" resolved) and inlay hints for the inferred type of a definition that does not write one.
-- Documentation carried by the source: `---` above a definition and `--!` above the file, printed by `cagara doc` as markdown or JSON — and shown on hover, so the words are written once. `cagara doc --prelude` prints the whole prelude reference, and `cagara doc --check` lists what is not documented yet.
-- A build mode for a tree of sources: `cagara build` compiles **every** root query under a path, where `cagara file.cagara` compiles one file's `main`. The default prints a `-- path: name` block per query, `--json` is one document for the whole run (diagnostics included) so a build system needs no second parser, and `--out DIR` writes one `<source stem>.<definition>.sql` per definition.
-- A project manifest: `cagara.toml` at or above the working directory supplies the default dialect and `build`'s output directory. A flag wins over it and `--no-config` ignores it; the language server reads the same dialect when the editor setting does not name one, so the squiggles match the next build.
-- Typed parameters: `(param "name" : t)` is a value the run supplies, as a literal (`--param name=value`) or as a host placeholder (`--bind`, with the parameter list reported for the host). The type is the source's ascription, so a value that does not fit is a compile error, not a surprise at the server.
+- Pipelines with `&`: `where`, `select`, `update`, `agg`, `order`, `limit`, `offset`, joins and window functions.
+- Literal tables `values [...]` and data files (`values (csv "ids.csv")`, also `json`, `toml`, `yaml`) embedded at compile time, with columns and types inferred.
+- Aggregates as values, composed with `filtered`, `distinctAgg` and `over`; nullable aggregates (`sum`, `avg`, `min`, `max`) return `maybe`.
+- Hindley–Milner type inference with extensible records; explicit `nothing`/`just` nulls; `case { ... }` conditionals; local `let` bindings.
+- `list a` and opaque `json` value types, with `arrayAgg`, list literals, `listMap`/`listFilter`/`listFlatMap` and `unnest`.
+- Modules via `import "file.cagara"`, plus a Cagara prelude written by topic in [`prelude/`](prelude).
+- ANSI SQL by default; dialect support and verification levels are described in [`docs/SQL-DIALECTS.md`](docs/SQL-DIALECTS.md).
+- Entry points: a definition named `main` must be a query; a file without one is a library and prints nothing.
+- Source documentation (`---` above a definition, `--!` above a file) printed by `cagara doc` and shown on hover.
+- Tooling and editor support: `cagara fmt`, `cagara lsp` (diagnostics, hover, navigation, completion, formatting, quick fixes and inlay hints), `cagara check` and `cagara build`.
+- A project manifest (`cagara.toml`) for the default dialect and build output directory; typed `(param "name" : t)` values via `--param` or `--bind`.
 
 Cagara is intentionally a query language rather than a general-purpose
 language: its types are built in, and users cannot declare new types.

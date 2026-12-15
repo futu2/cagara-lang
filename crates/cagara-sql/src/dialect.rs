@@ -119,45 +119,7 @@ pub(crate) fn support(cap: Cap, d: Dialect) -> Support {
     }
 }
 
-/// The dialect's own name, for a message that has to name the target.
-///
-/// `sqlglot-rust`'s `Dialect` has no `Display` or `name()`, so this is the one
-/// place the spelling lives. Exhaustive for the same reason the table is.
-pub fn name(d: Dialect) -> &'static str {
-    use Dialect::*;
-    match d {
-        Ansi => "ansi",
-        Athena => "athena",
-        BigQuery => "bigquery",
-        ClickHouse => "clickhouse",
-        Databricks => "databricks",
-        Doris => "doris",
-        Dremio => "dremio",
-        Drill => "drill",
-        Druid => "druid",
-        DuckDb => "duckdb",
-        Exasol => "exasol",
-        Fabric => "fabric",
-        Hive => "hive",
-        Materialize => "materialize",
-        Mysql => "mysql",
-        Oracle => "oracle",
-        Postgres => "postgres",
-        Presto => "presto",
-        Prql => "prql",
-        Redshift => "redshift",
-        RisingWave => "risingwave",
-        SingleStore => "singlestore",
-        Snowflake => "snowflake",
-        Spark => "spark",
-        Sqlite => "sqlite",
-        StarRocks => "starrocks",
-        Tableau => "tableau",
-        Teradata => "teradata",
-        Trino => "trino",
-        Tsql => "tsql",
-    }
-}
+pub use cagara_dialect::name;
 
 /// `FULL [OUTER] JOIN`.
 ///

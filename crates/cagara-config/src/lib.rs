@@ -37,7 +37,7 @@
 //! cannot drift between the two callers. It is not part of the compiler: nothing
 //! below `cagara-cli`/`cagara-lsp` depends on it.
 
-use cagara_sql::Dialect;
+use cagara_dialect::Dialect;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -111,7 +111,7 @@ pub fn load_from(start: &Path, no_config: bool) -> Result<Loaded, String> {
         .defaults
         .dialect
         .as_deref()
-        .and_then(cagara_sql::dialect);
+        .and_then(cagara_dialect::dialect);
     let base = path
         .parent()
         .map_or_else(|| start.to_path_buf(), Path::to_path_buf);
@@ -134,11 +134,11 @@ fn find(start: &Path) -> Option<PathBuf> {
 /// Refuse a manifest whose values a run could not honour.
 fn validate(config: &Config, path: &Path) -> Result<(), String> {
     if let Some(name) = &config.defaults.dialect {
-        if cagara_sql::dialect(name).is_none() {
+        if cagara_dialect::dialect(name).is_none() {
             return Err(format!(
                 "{}: unknown dialect `{name}`; the targets are {}",
                 path.display(),
-                cagara_sql::DIALECT_NAMES.join(", ")
+                cagara_dialect::DIALECT_NAMES.join(", ")
             ));
         }
     }

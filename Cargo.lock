@@ -94,7 +94,7 @@ dependencies = [
 name = "cagara-config"
 version = "0.7.3"
 dependencies = [
- "cagara-sql",
+ "cagara-dialect",
  "serde",
  "tempfile",
  "toml",
@@ -107,6 +107,13 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "cagara-dialect"
+version = "0.7.3"
+dependencies = [
+ "sqlglot-rust",
 ]
 
 [[package]]
@@ -152,6 +159,7 @@ dependencies = [
 name = "cagara-sql"
 version = "0.7.3"
 dependencies = [
+ "cagara-dialect",
  "cagara-hir",
  "cagara-testkit",
  "libc",

@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 sqlglot-rust.workspace = true
+cagara-dialect.workspace = true
 cagara-hir = { path = "../cagara-hir" }
 
 # `tests/perf.rs` measures CPU time rather than wall time, so its budget means the

@@ -62,7 +62,7 @@ dialect decision, and a regression. Every row is a promise.
 ## What is deliberately not here
 
 **Spelling and dialect.** A dialect rule lives in `cagara-sql` — `dialect.rs`
-for capabilities and rewrites, `intrinsics.rs` for the operations whose SQL
+for capabilities and rewrites, `intrinsics/` (by family) for the operations whose SQL
 shape differs per target, `emulate.rs` for a construct a target cannot express
 directly. A prelude template writes ANSI; the backend spells it for the target.
 The `CAGARA_*` names are an internal vocabulary, never user-facing.

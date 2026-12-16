@@ -140,13 +140,16 @@ fn full_join(left: &Rel, right: &Rel, on: &Expr) -> Rel {
     // A name in `lc` comes from the left input, which is absent in this branch;
     // a name that is only in `rc` is the right row's own column. A name in both
     // is the left's — `join_columns` keeps the left one — so it is NULL here too.
+    // A shared right name was renamed `right_<name>` in `joined`; its expression
+    // still names the right input's own column, not the output alias.
     let fields = joined
         .into_iter()
-        .map(|n| {
-            let e = if lc.contains(&n) {
+        .enumerate()
+        .map(|(i, n)| {
+            let e = if i < lc.len() {
                 null()
             } else {
-                Expr::Col(Side::Single, n.clone())
+                Expr::Col(Side::Single, rc[i - lc.len()].clone())
             };
             (n, e)
         })

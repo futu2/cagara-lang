@@ -235,6 +235,10 @@ fn every_doc_example_compiles_or_is_a_known_fragment() {
 ///
 /// The check is one-way on purpose. The manual may name things that are not
 /// prelude functions — stage names, types, `main` — but it may not omit one.
+/// Query stages and their expression constructors live in §5, not §7; everything
+/// else must appear in the catalog itself. Searching only §5 and §7 is what
+/// catches a name that happens to appear somewhere else in the manual (the old
+/// check searched the whole file, so `negate` passed through an example).
 #[test]
 fn every_prelude_name_is_in_the_reference() {
     let root = repo_root(env!("CARGO_MANIFEST_DIR"));
@@ -249,6 +253,22 @@ fn every_prelude_name_is_in_the_reference() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
+
+    let slice = |start: &str, end: &str| -> &str {
+        let i = doc
+            .find(start)
+            .unwrap_or_else(|| panic!("CAGARA.md has `{start}`"));
+        let j = doc[i..]
+            .find(end)
+            .map(|k| i + k)
+            .unwrap_or_else(|| panic!("CAGARA.md has `{end}` after `{start}`"));
+        &doc[i..j]
+    };
+    let reference = format!(
+        "{}\n{}",
+        slice("## 5. Query stages", "\n## 6."),
+        slice("## 7. Prelude catalog", "\n## 8.")
+    );
 
     // The catalog prints one `## `name`` heading per entry.
     let mut missing: Vec<String> = Vec::new();
@@ -265,11 +285,11 @@ fn every_prelude_name_is_in_the_reference() {
         // A table cell escapes the pipe (`&\|`), and an operator's spelling in
         // prose has no underscores, so both spellings are tried.
         let escaped = spelled.replace('|', "\\|");
-        let found = doc.contains(name)
+        let found = reference.contains(name)
             || (!spelled.is_empty()
-                && (doc.contains(&format!("`{spelled}`"))
-                    || doc.contains(&format!("`{escaped}`"))
-                    || doc.contains(&escaped)));
+                && (reference.contains(&format!("`{spelled}`"))
+                    || reference.contains(&format!("`{escaped}`"))
+                    || reference.contains(&escaped)));
         if !found {
             missing.push(name.to_string());
         }
@@ -278,8 +298,53 @@ fn every_prelude_name_is_in_the_reference() {
     missing.dedup();
     assert!(
         missing.is_empty(),
-        "these prelude names are absent from CAGARA.md §7, which tells a reader \
+        "these prelude names are absent from CAGARA.md §5/§7, which tell a reader \
          only those names exist: {missing:?}"
+    );
+}
+
+/// Every operator in the compiler's fixed table is in §4.2's precedence table.
+///
+/// `++` shipped in the prelude and the operator table while §4.2 omitted it, so
+/// an agent had no stated precedence for it. The table is the grammar; a missing
+/// row is a missing rule.
+#[test]
+fn every_operator_is_in_the_precedence_table() {
+    let root = repo_root(env!("CARGO_MANIFEST_DIR"));
+    let ops =
+        std::fs::read_to_string(root.join("crates/cagara-syntax/src/ops.rs")).expect("read ops.rs");
+    let start = ops.find("const FIXITY").expect("ops.rs has FIXITY");
+    let end = ops[start..].find("];").expect("FIXITY ends") + start;
+    let mut operators: Vec<String> = Vec::new();
+    let mut rest = &ops[start..end];
+    while let Some(i) = rest.find("(\"") {
+        let after = &rest[i + 2..];
+        let Some(j) = after.find('"') else { break };
+        let op = &after[..j];
+        if !op.is_empty() && !operators.iter().any(|o| o == op) {
+            operators.push(op.to_string());
+        }
+        rest = &after[j + 1..];
+    }
+    assert!(operators.len() >= 15, "ops.rs lookup found {operators:?}");
+
+    let doc = std::fs::read_to_string(root.join("CAGARA.md")).expect("CAGARA.md");
+    let i = doc.find("### 4.2").expect("CAGARA.md has §4.2");
+    let j = doc[i..]
+        .find("### 4.3")
+        .map(|k| i + k)
+        .expect("§4.2 ends at §4.3");
+    let table = &doc[i..j];
+    let missing: Vec<&String> = operators
+        .iter()
+        .filter(|op| {
+            let escaped = op.replace('|', "\\|");
+            !table.contains(&format!("`{op}`")) && !table.contains(&format!("`{escaped}`"))
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "these operators are in ops.rs's fixed table but not in CAGARA.md §4.2: {missing:?}"
     );
 }
 

@@ -3,6 +3,42 @@
 Each release is a summary of what a user can see. The commits are the detailed
 record: the reasoning, the alternatives, and the regression that pins each one.
 
+## 0.8.0 — 2026-12-17
+
+A minor bump because the `catalog` declaration is removed. The release also
+fixes the emulated full join on the MySQL family, stops publishing bare
+binaries, drops the Nightly workflow, and brings the agent reference and its
+checked catalog in line with the compiler.
+
+- **The `catalog` declaration is removed.** `catalog "schema" { … }` was a second
+  way to write what `table "schema" "name"` already says, so the compiler no
+  longer parses it: declare each table with `table`. `catalog` remains an
+  ordinary definition name like any other, and the formatter, language server and
+  documentation no longer have a case for the removed form.
+- **An emulated full join keeps shared right columns.** `fullJoin` on the MySQL
+  family projected its anti-join branch under the output alias `right_<name>`
+  instead of the right input's own column, so joining two inputs that shared a
+  column name failed with `internal: stage has no column right_id` on MySQL and
+  StarRocks. The branch now selects the input column and keeps it under
+  `right_<name>`, matching the native `FULL JOIN` output.
+- **The agent reference is reorganized and corrected.** `CAGARA.md` gains a
+  Start here card, task index, complete prelude catalog (including list/JSON,
+  `rename`, `join`, `unnest`, `rollup`/`cube`, `++`, and the cast overloads), and
+  recipes for latest-row dedupe, running windows, existence joins, pivots and
+  typed parameters; stale claims about comparisons, `just`, `== nothing`,
+  semicolon layout, `join` symbols, decimal literals, casts, frames and dialect
+  limits are fixed. The catalog is now checked against §5/§7 rather than the
+  whole file, and §4.2 is checked against the compiler's operator table.
+- **Releases publish only platform archives and VSIXs.** The bare `cagara` and
+  `cagara.exe` files staged for the VS Code packaging job are no longer copied
+  into the GitHub release; the assets are the six `cagara-<tag>-<platform>.tar.gz`
+  archives, their checksums, and the VSIX packages.
+- **The Nightly workflow is removed.** PGlite, the Python-sqlglot emulation and
+  the long fuzz sweep are local runs (`docs/ENGINE-TESTS.md`); CI keeps the
+  SQLite/DuckDB differential job. The long sweep remains available by hand as
+  `CAGARA_FUZZ_SEEDS=20000 cargo nextest run -p cagara-sql --test fuzz
+  --run-ignored=only --locked --no-capture`.
+
 ## 0.7.3 — 2026-12-15
 
 - **Diagnostics count characters, not bytes.** `cagara check` copied the

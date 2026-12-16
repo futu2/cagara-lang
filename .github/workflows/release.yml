@@ -261,8 +261,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The bare server binaries downloaded into `dist/` are staging inputs
+          # for the VS Code packaging job only. The release publishes the
+          # arch-specific tarballs and the VSIX packages; a bare `cagara` or
+          # `cagara.exe` is never an asset (the extension bundles its server).
+          rm -f dist/cagara dist/cagara.exe
+          assets=(
+            dist/cagara-"${GITHUB_REF_NAME}"-*.tar.gz
+            dist/cagara-"${GITHUB_REF_NAME}"-*.tar.gz.sha256
+            dist/cagara-vscode-*.vsix
+            dist/cagara-vscode-*.sha256
+          )
+          for f in "${assets[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::missing release asset: $f"
+              exit 1
+            fi
+          done
           ls -l dist
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
             --generate-notes \

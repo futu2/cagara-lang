@@ -99,9 +99,11 @@ CAGARA_ENGINES=sqlite,duckdb CAGARA_REQUIRE_ENGINES=1 \
 ```
 
 The other engines still need downloads and servers, so the `rust` job stays
-engine-free and sets `CAGARA_NO_ENGINES=1`. PGlite and the Python-sqlglot emulation
-run nightly (`.github/workflows/nightly.yml`), together with a long fuzz sweep; the
-full five-engine matrix including Trino and MariaDB is the local run above. See
+engine-free and sets `CAGARA_NO_ENGINES=1`. PGlite, the Python-sqlglot emulation and
+the long fuzz sweep are not run by CI: run them locally with the setups in
+`docs/ENGINE-TESTS.md` (and `CAGARA_FUZZ_SEEDS=20000 cargo nextest run -p cagara-sql
+--test fuzz --run-ignored=only --locked --no-capture` for the sweep). The full
+five-engine matrix including Trino and MariaDB is the local run above. See
 "What CI runs" in `docs/ENGINE-TESTS.md`.
 
 The pipeline snapshot is updated deliberately:

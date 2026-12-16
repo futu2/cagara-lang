@@ -701,6 +701,22 @@ fn full_join_is_emulated_for_the_mysql_family() {
     assert!(!p.contains("UNION ALL"), "{p}");
 }
 
+/// An emulated full join keeps a shared right column under its `right_<name>`.
+///
+/// The anti-join branch is projected over the right input, whose own column is
+/// still `id`; emitting the output alias `right_id` there was an internal
+/// "stage has no column" error on MySQL and StarRocks.
+#[test]
+fn an_emulated_full_join_projects_a_shared_right_column() {
+    let src = "q = orders & fullJoin users (.<user_id == .>id)\n";
+    let m = dialect(src, "q", "mysql").expect("MySQL can express a full join with a shared name");
+    assert!(m.contains("right_id"), "{m}");
+    assert!(m.contains("UNION ALL"), "{m}");
+    assert!(!m.contains("FULL JOIN"), "{m}");
+    let s = dialect(src, "q", "starrocks").expect("StarRocks can express it too");
+    assert!(s.contains("right_id"), "{s}");
+}
+
 #[test]
 fn math_helpers_are_available() {
     let s = sql(

@@ -163,8 +163,9 @@ markExists : query ?s
 -- order is observable; `union` and `unionAll` are symmetric.
 
 --- Union, deduplicated: `users & union vips`, or `union vips users`. Both
---- queries must have the same row; the columns and their order come from the
---- subject — the last argument, which is the query the pipeline supplies.
+--- queries must have the same row; the columns and their **column order** come
+--- from the subject — the last argument, which is the query the pipeline
+--- supplies. Row order is not promised; add an `order` stage if it matters.
 ---
 --- The two rows are spelled `?b` and `?a` rather than one `?r` because the
 --- *answer* is the subject's row and nothing else. Written `?r -> ?r -> ?r` the
@@ -175,10 +176,10 @@ markExists : query ?s
 --- order while the SQL emitted `a`'s.
 union : query ?b -> query ?a -> query ?a = primitive "__set:union"
 
---- Union keeping duplicates: `users &! vips`, SQL `UNION ALL`.
+--- Union keeping duplicates: `users & unionAll vips`, SQL `UNION ALL`.
 unionAll : query ?b -> query ?a -> query ?a = primitive "__set:unionAll"
 
---- Rows in both queries: `users &^ vips`, SQL `INTERSECT`.
+--- Rows in both queries: `users & intersect vips`, SQL `INTERSECT`.
 intersect : query ?b -> query ?a -> query ?a = primitive "__set:intersect"
 
 --- The rows of the subject that the argument does not have: `users & except

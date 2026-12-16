@@ -91,13 +91,13 @@ countOfMaybe : expr col ?r (maybe ?a) -> expr agg ?r int = countOf
 --- `countDistinct` for a nullable column; an alias, like `countOfMaybe`.
 countDistinctMaybe : expr col ?r (maybe ?a) -> expr agg ?r int = countDistinct
 
--- Filtered aggregates apply a predicate to the aggregate's *input* rows, the
--- portable spelling of SQL's `agg(x) FILTER (WHERE p)`. The predicate is a
--- non-null row-phase `bool` and cannot contain an aggregate or window. The
--- `CASE` omits `ELSE`, so a group with no matching row is NULL for the value
--- aggregates and 0 for the counts, exactly as `FILTER` gives. When every
--- aggregate in a stage shares one predicate, prefer `where` before `agg`: it
--- filters the rows once instead of once per aggregate.
+-- Filtered aggregates apply a predicate to the aggregate's *input* rows. The
+-- predicate is a non-null row-phase `bool` and cannot contain an aggregate or
+-- window. Targets with `FILTER` get `agg(x) FILTER (WHERE p)`; the others get a
+-- portable `CASE` inside the argument, omitting `ELSE`, so a group with no
+-- matching row is NULL for the value aggregates and 0 for the counts, exactly as
+-- `FILTER` gives. When every aggregate in a stage shares one predicate, prefer
+-- `where` before `agg`: it filters the rows once instead of once per aggregate.
 --
 -- The count forms use `COUNT(...)`, not `SUM(1)`: `SUM` is NULL when nothing
 -- matches, while `COUNT(*) FILTER` is 0.
@@ -105,10 +105,12 @@ countDistinctMaybe : expr col ?r (maybe ?a) -> expr agg ?r int = countDistinct
 --- `filtered p a`: the aggregate `a` over only the rows `p` keeps.
 ---
 --- `agg { paid = filtered (.status == "paid") (sum .amount) }` is
---- `SUM(CASE WHEN status = 'paid' THEN amount END)`. A combinator rather than a
---- name per aggregate: `sumFilter`, `avgFilter`, `countFilter` and their
---- siblings were seven spellings of one idea, and they could not compose —
---- `filtered p (distinctAgg (sum .x))` has no name and needs none.
+--- `SUM(amount) FILTER (WHERE status = 'paid')` where the target has `FILTER`
+--- and `SUM(CASE WHEN status = 'paid' THEN amount END)` where it does not. A
+--- combinator rather than a name per aggregate: `sumFilter`, `avgFilter`,
+--- `countFilter` and their siblings were seven spellings of one idea, and they
+--- could not compose — `filtered p (distinctAgg (sum .x))` has no name and
+--- needs none.
 filtered : expr col ?r bool -> expr agg ?r ?a -> expr agg ?r ?a = primitive "__filtered"
 
 filtered : expr col ?r bool -> expr agg ?r (maybe ?a) -> expr agg ?r (maybe ?a) =

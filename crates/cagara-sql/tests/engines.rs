@@ -1202,10 +1202,10 @@ const ENGINES: &[Engine] = &[
 /// Rows from a shell engine, or `None` when this invocation must not run it.
 ///
 /// **This is the only place an engine's absence is decided.** A test that calls
-/// [`run_setup`] directly has to repeat that decision itself, and the two tests that
-/// forgot to are how this function came to exist: `a_catalog_declaration_is_a_table`
-/// panicked with "duckdb is not installed" in the job that sets `CAGARA_NO_ENGINES`,
-/// and `a_lifted_value_keeps_its_nulls_on_the_engines` tried Postgres in the job whose
+/// [`run_setup`] directly has to repeat that decision itself, and two tests that
+/// forgot to are how this function came to exist: a table test panicked with
+/// "duckdb is not installed" in the job that sets `CAGARA_NO_ENGINES`, and
+/// `a_lifted_value_keeps_its_nulls_on_the_engines` tried Postgres in the job whose
 /// `CAGARA_ENGINES=sqlite,duckdb` had excluded it. Both are skips, and a test cannot
 /// silently get them wrong if it goes through here.
 ///
@@ -3926,62 +3926,6 @@ g = f & select { s = over { order = [asc .k], frame = groups (preceding 1) curre
         // And only that unit: `ROWS` is a substring of nothing here, but `RANGE` is
         // not a substring of `GROUPS`, so the check above is already specific.
     }
-}
-
-/// A `catalog` declaration is a table definition, on a real engine.
-///
-/// The shorthand lowers to `name : query { … } = table "schema" "name"` before
-/// anything else sees it, so the claim to check is that the *lowered* form is what
-/// the whole pipeline already handles — not that the parser accepted some new
-/// syntax. Running it is the only way to know the schema and table name reached the
-/// SQL.
-#[test]
-fn a_catalog_declaration_is_a_table() {
-    const DEFS: &str = "\
-catalog \"main\" {\
-  nums = { id = int, a = int, b = int, v = maybe int }\
-}\
-q = nums & select { id = .id, m = .a % .b } & order [asc .id]\
-";
-    let ws = Workspace::from_source(DEFS);
-    assert!(ws.diags.is_empty(), "{:?}", ws.diags);
-    // The table is a definition, so it has a type like any other.
-    let tc = cagara_hir::check(&ws);
-    let i = ws.modules[ws.root]
-        .module
-        .defs
-        .iter()
-        .position(|d| d.name == "nums")
-        .expect("the catalog entry is a definition");
-    assert_eq!(
-        tc.type_of(ws.root, i).map(|t| t.to_string()).as_deref(),
-        Some("query { id = int, a = int, b = int, v = maybe int }")
-    );
-    let (_, rel) = root_queries(&ws)
-        .into_iter()
-        .find(|(n, _)| n == "q")
-        .expect("q");
-    let rel = rel.unwrap_or_else(|d| panic!("q: {}", d.message));
-    let sql = compile(&rel, Options::default()).expect("duckdb");
-    assert!(sql.contains("FROM main.nums"), "{sql}");
-
-    // And the rows are the rows: `nums` is the shared table.
-    let engine = Engine {
-        shell: "duckdb",
-        args: &["-batch", "-list", "-noheader", "-nullvalue", "NULL"],
-        dialect: "duckdb",
-    };
-    // `%` keeps the dividend's sign, so the rows are the ones the shared `div` case
-    // already pins — the point here is that the *table* came from the catalog.
-    let want = ["1|1", "2|-1", "3|1", "4|-2"];
-    let Some(rows) = rows_or_skip(&engine, SETUP, &sql) else {
-        return;
-    };
-    assert_eq!(rows.len(), want.len(), "{rows:?} vs {want:?}");
-    assert!(
-        rows.iter().zip(&want).all(|(a, b)| same_row(a, b)),
-        "{rows:?} vs {want:?}\n  {sql}"
-    );
 }
 
 /// The targets that cannot read a frame unit refuse it — and the two lists differ.

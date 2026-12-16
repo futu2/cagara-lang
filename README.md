@@ -65,10 +65,11 @@ VSIX for your platform from
 [Releases](https://github.com/futu2/cagara-lang/releases) and
 `code --install-extension` it.
 
-For the command line, download a static binary for Linux (amd64 / arm64),
-macOS, or Windows from
-[Releases](https://github.com/futu2/cagara-lang/releases), or build from
-source:
+For the command line, download the archive for your platform from
+[Releases](https://github.com/futu2/cagara-lang/releases): the assets are
+`cagara-<tag>-<platform>.tar.gz` for `linux-amd64`, `linux-arm64`, `darwin-amd64`,
+`darwin-arm64`, `windows-amd64`, and `windows-arm64`, each carrying `cagara` or
+`cagara.exe`. There is no bare binary asset; build from source if you prefer:
 
 ```sh
 cargo build --release    # -> target/release/cagara

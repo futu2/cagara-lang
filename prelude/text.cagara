@@ -59,7 +59,7 @@ rtrim : expr ?g ?r string -> expr ?g ?r string = sql "RTRIM($1)"
 --- It is the reverse of SQL's own `LPAD(s, 12, '0')`, which is what the
 --- template below rearranges.
 ---
---- A value already at least `n` wide is returned whole, not truncated.
+--- A value longer than `n` is truncated, as SQL's `LPAD` does.
 ---
 --- SQLite has neither `LPAD` nor `REPEAT`, so `CAGARA_LPAD` builds the padding from
 --- `HEX(ZEROBLOB(n))` — the character `0` repeated `2n` times, with each `0` replaced by

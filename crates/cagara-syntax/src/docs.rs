@@ -186,8 +186,8 @@ impl<'a> Docs<'a> {
                                 // line. `item_doc` reads the block above the *line*,
                                 // and a field sharing a line with others has no line
                                 // of its own — so it would take whatever documents
-                                // the thing that line belongs to. A table declared
-                                // inside a `catalog` is exactly that case: the entry
+                                // the thing that line belongs to. A one-line table
+                                // declaration is exactly that case: the definition
                                 // owns the block, its inline columns must not claim it.
                                 doc: starts_its_line(self.src, at)
                                     .then(|| item_doc(self.src, at))
@@ -464,20 +464,18 @@ mod tests {
     ///
     /// The rule used to be "read the block above the field's line", which is right
     /// for a field on its own line and wrong for one that is not: a table declared
-    /// inside a `catalog` puts its columns on the entry's line, and every column
-    /// claimed the entry's own `---` block. `cagara doc` then printed the entry's
-    /// prose under every column — visible, and wrong.
+    /// on one line puts its columns on the definition's line, and every column
+    /// claimed the definition's own `---` block. `cagara doc` then printed the
+    /// definition's prose under every column — visible, and wrong.
     ///
     /// The condition is that the field *starts its line*: a `---` block belongs to an
     /// item that begins one, which is what makes it a block above the item rather
     /// than a trailing comment on the line before.
     #[test]
-    fn an_inline_field_does_not_take_the_entrys_block() {
+    fn an_inline_field_does_not_take_the_definitions_block() {
         let (src, module) = lower(
-            "catalog \"s\" {\n\
-             \x20 --- The users.\n\
-             \x20 users = { id = int, name = string }\n\
-             }\n",
+            "--- The users.\n\
+             users : query { id = int, name = string } = table \"s\" \"users\"\n",
         );
         let docs = Docs::new(&src);
         let ty = module.defs[0].ty.as_ref().expect("a declared type");
@@ -485,9 +483,9 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert!(
             records[0].iter().all(|f| f.doc.is_none()),
-            "the entry's block is not the columns': {records:?}"
+            "the definition's block is not the columns': {records:?}"
         );
-        // And the entry still gets it, which is the half that has to keep working.
+        // And the definition still gets it, which is the half that has to keep working.
         assert_eq!(
             item_doc(&src, module.defs[0].span.start as usize).as_deref(),
             Some("The users.")

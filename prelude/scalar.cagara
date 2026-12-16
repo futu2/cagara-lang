@@ -330,8 +330,9 @@ listFilter : (expr ?g ?r ?a -> expr ?g ?r bool) -> expr ?g ?r (list ?a) -> expr 
 --- One symbolic element is still enough: `f` returns a `list ?b`, and the
 --- target's own flatten (`flatten`, `arrayFlatten`, …) concatenates the results.
 --- PostgreSQL has no flatten function either, but an ordered `UNNEST ... WITH
---- ORDINALITY` plus `array_agg` does the same job. BigQuery has no lambda and
---- refuses.
+--- ORDINALITY` plus `array_agg` does the same job. BigQuery has no lambda either;
+--- it expands the inner list with a second correlated `UNNEST` inside
+--- `ARRAY(SELECT …)`.
 listFlatMap : (expr ?g ?r ?a -> expr ?g ?r (list ?b))
     -> expr ?g ?r (list ?a)
     -> expr ?g ?r (list ?b) = primitive "__list:flatMap"

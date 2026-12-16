@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-cli"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "cagara-config",
  "cagara-fmt",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-config"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "cagara-dialect",
  "serde",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-data"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "serde-saphyr",
  "serde_json",
@@ -111,14 +111,14 @@ dependencies = [
 
 [[package]]
 name = "cagara-dialect"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "sqlglot-rust",
 ]
 
 [[package]]
 name = "cagara-fmt"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "cagara-syntax",
  "cagara-testkit",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-hir"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "cagara-data",
  "cagara-syntax",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-lsp"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "cagara-config",
  "cagara-fmt",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-sql"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "cagara-dialect",
  "cagara-hir",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-syntax"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "logos",
  "rowan",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "cagara-testkit"
-version = "0.7.3"
+version = "0.8.0"
 
 [[package]]
 name = "cfg-if"

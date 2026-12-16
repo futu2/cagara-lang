@@ -1226,26 +1226,6 @@ fn folding_covers_definitions_and_doc_blocks() {
     );
 }
 
-/// A `catalog` block folds as one unit, even though it lowers to many definitions.
-///
-/// This is the case the AST cannot answer: `catalog "s" { a = {…} b = {…} }` becomes
-/// one table definition per entry, so the block no longer exists after lowering. The
-/// parse tree still has it.
-#[test]
-fn folding_covers_a_catalog_block() {
-    let src = "catalog \"s\" {\n\
-                   \x20 users = { id = int },\n\
-                   \x20 orders = { id = int },\n\
-                   }\n";
-    let ws = Workspace::from_source(src);
-    assert!(ws.diags.is_empty(), "{:?}", ws.diags);
-    let fs = folding_ranges(&ws);
-    assert!(
-        fs.iter().any(|f| f.start_line == 0 && f.end_line == 3),
-        "the whole catalog block: {fs:?}"
-    );
-}
-
 #[test]
 fn references_respect_shadowing() {
     let ws = ws();

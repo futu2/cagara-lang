@@ -675,19 +675,24 @@ reaches_sql_tests! {
     generated_programs_151_to_200_all_reach_sql: 151..=200,
 }
 
-/// A long sweep, run by the nightly workflow rather than by a push.
+/// A long sweep, run by hand rather than by a push or a workflow.
 ///
-/// The two hundred and fifty seeds above are a floor that a change can afford on
+/// The two hundred reachable seeds above are a floor that a change can afford on
 /// every push; they cannot find the shapes that need thousands of programs. This
-/// test takes its size from the environment so the nightly job picks the cost,
-/// and it is `#[ignore]`d so the ordinary run leaves it alone (the workflow runs
-/// it with `--run-ignored=only`).
+/// test takes its size from the environment so the run picks the cost, and it is
+/// `#[ignore]`d so the ordinary run leaves it alone (run it with
+/// `--run-ignored=only`). Start with `CAGARA_FUZZ_SEEDS=20000`:
+///
+/// ```sh
+/// CAGARA_FUZZ_SEEDS=20000 cargo nextest run -p cagara-sql --test fuzz \
+///   --run-ignored=only --locked --no-capture
+/// ```
 ///
 /// The seeds are split across the machine the way the fixed ranges are: a failure
 /// still names its own seed, and the ranges are the unit of parallelism.
 #[test]
-#[ignore = "long sweep: the nightly workflow sets CAGARA_FUZZ_SEEDS"]
-fn nightly_sweep() {
+#[ignore = "long sweep: set CAGARA_FUZZ_SEEDS and run with --run-ignored=only"]
+fn long_sweep() {
     let Ok(n) = std::env::var("CAGARA_FUZZ_SEEDS") else {
         return;
     };

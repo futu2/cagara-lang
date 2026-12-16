@@ -303,25 +303,20 @@ impl<'a> Parser<'a> {
         true
     }
 
-    /// Layout rule: a top-level `name [':' type] '='` or `catalog "…"` in
-    /// column 0 starts a new item.
+    /// Layout rule: a top-level `name [':' type] '='` in column 0 starts a new
+    /// item.
     ///
     /// A column-0 identifier that is not a definition header is a continuation
     /// the author forgot to indent. Treating it as part of the current item lets
     /// the parser recover and report that specifically; [`Parser::def`] does
     /// the reporting, because this method is asked on every type/field/atom
     /// boundary and must stay quiet.
-    ///
-    /// A catalog declaration is recognised here too: it has no `=` after its
-    /// name (`catalog "schema" { … }`), so without this a malformed declaration
-    /// being recovered would swallow the next one instead of stopping in front
-    /// of it.
     fn at_boundary(&self) -> bool {
         match self.peek_lex(0) {
             None => true,
             Some(l) if l.line_start => match l.kind {
                 Token::ImportKw => true,
-                Token::Ident => self.at_catalog() || self.looks_like_definition(),
+                Token::Ident => self.looks_like_definition(),
                 _ => false,
             },
             Some(_) => false,
@@ -444,9 +439,8 @@ impl<'a> Parser<'a> {
     ///   with the `LIMIT_*` messages use it.
     /// * [`ParseErrorKind::Syntax`] — the reader can fix the text. Some of these
     ///   still bail because the rest of the item cannot be parsed without the
-    ///   piece that is missing: a catalog entry with no column list, an
-    ///   unclaimed field name, a `:` where a lambda's `(x : ty)` was meant, or an
-    ///   operator nothing declares.
+    ///   piece that is missing: an unclaimed field name, a `:` where a lambda's
+    ///   `(x : ty)` was meant, or an operator nothing declares.
     ///
     /// Either way [`Parser::error_kinded`] drops later errors until
     /// [`Parser::file`] clears `bailed` for the next item, because a missing `}`
@@ -531,7 +525,6 @@ impl<'a> Parser<'a> {
                 // between items is harmless.
                 Some(Token::Semicolon) => self.bump(),
                 Some(Token::ImportKw) => self.import(),
-                Some(Token::Ident) if self.at_catalog() => self.catalog(),
                 Some(Token::Ident) if self.looks_like_definition() => self.def(),
                 Some(Token::Ident) => {
                     self.recover("expected a definition (`name = ...`) or `import` at column 0")
@@ -555,65 +548,6 @@ impl<'a> Parser<'a> {
             } else {
                 self.error("expected module alias");
             }
-        }
-        if self.at(Token::Semicolon) {
-            self.bump();
-        }
-        self.finish();
-    }
-
-    /// The contextual `catalog` that starts a table declaration.
-    ///
-    /// Contextual rather than a keyword, so a definition may still be named
-    /// `catalog`. It is a declaration and not a definition because a definition
-    /// has one name, and the point of this one is to name a *schema* once and give
-    /// it several tables.
-    fn at_catalog(&self) -> bool {
-        self.peek_lex(0)
-            .is_some_and(|l| l.kind == Token::Ident && l.text == "catalog")
-            && matches!(
-                self.peek_lex(1).map(|l| l.kind),
-                Some(Token::String | Token::LBrace)
-            )
-    }
-
-    /// `catalog "schema" { name = { columns } … }`
-    ///
-    /// The columns are a record *type*, the same shape a `query { … }` signature
-    /// uses, so the declaration says what the table's row is and nothing else. The
-    /// lowering turns each entry into an ordinary
-    /// `name : query { … } = table "schema" "name"`, which is what every consumer
-    /// downstream already understands.
-    fn catalog(&mut self) {
-        self.bailed = false;
-        self.start(K::CatalogDecl);
-        self.bump(); // `catalog`
-        self.expect(Token::String, "catalog schema string");
-        if self.at(Token::LBrace) {
-            self.bump();
-            while self.at_inner(Token::Ident) {
-                self.start(K::CatalogEntry);
-                self.bump(); // the table's name
-                self.expect(Token::Eq, "`=` before a table's columns");
-                if self.at(Token::LBrace) {
-                    self.ty_atom();
-                } else {
-                    // `bail`: the entry is unparseable and the declaration's brace
-                    // will never close, so the two errors that would follow (a missing
-                    // `}`, then "expected a definition") bury the one that says what
-                    // to write.
-                    self.bail_syntax("expected a table's columns, as `{ name = type, … }`");
-                }
-                self.finish();
-                if self.at(Token::Comma) {
-                    self.bump();
-                } else {
-                    break;
-                }
-            }
-            self.expect(Token::RBrace, "`}` closing `catalog`");
-        } else {
-            self.error("expected `{` after a catalog's schema");
         }
         if self.at(Token::Semicolon) {
             self.bump();
@@ -2076,120 +2010,95 @@ mod tests {
         p.errors.iter().map(|e| e.message.as_str()).collect()
     }
 
-    /// A `catalog` declaration parses, and its columns are a record type.
+    /// One item's bail must not silence the next item.
     ///
-    /// `catalog` is a *contextual* identifier, not a keyword: a program may still
-    /// have a definition called `catalog`, which is why the dispatch looks at the
-    /// token after it rather than reserving the word.
+    /// `bailed` suppresses the cascade within the item that failed; it used to
+    /// stay set across items, so the second malformed definition produced no
+    /// diagnostic at all. Recovery also has to recognise a column-0 definition
+    /// header as an item boundary, or the first one's recovery would swallow the
+    /// second before it was ever parsed.
     #[test]
-    fn a_catalog_declaration_parses() {
-        let src = "catalog \"public\" {\n  users = { id = int, name = string },\n  \
-                   orders = { id = int }\n}\nq = 1\n";
-        let p = parse(src);
-        assert!(p.errors.is_empty(), "{:?}", p.errors);
-        // The declaration and the definition after it: the catalog is one item, not
-        // one item per entry, because the lowering is what splits it.
-        let items: Vec<String> = p
-            .syntax()
-            .children()
-            .map(|n| format!("{:?}", n.kind()))
-            .collect();
-        assert_eq!(items, ["CatalogDecl", "Definition"], "{items:?}");
-        // Its entries, and each entry's record type.
-        let decl = p
-            .syntax()
-            .children()
-            .find(|n| n.kind() == K::CatalogDecl)
-            .expect("a CatalogDecl");
-        let entries: Vec<String> = decl
-            .children()
-            .filter(|n| n.kind() == K::CatalogEntry)
-            .filter_map(|n| n.first_token().map(|t| t.text().to_string()))
-            .collect();
-        assert_eq!(entries, ["users", "orders"], "{entries:?}");
-        assert!(decl.descendants().any(|n| n.kind() == K::TyRecord));
-        assert_eq!(p.syntax().text().to_string(), src, "not lossless");
-    }
-
-    /// A malformed `catalog` says what is missing, once.
-    ///
-    /// Three shapes, three messages — and each is a single error. Without `bail` on
-    /// the entry, an unparseable column list produced three: the entry's own error,
-    /// a missing `}`, and then "expected a definition", which buries the one that
-    /// says what to write.
-    #[test]
-    fn a_malformed_catalog_says_what_is_missing() {
-        for (src, want) in [
-            ("catalog {\n  a = { x = int }\n}\n", "schema string"),
-            ("catalog \"s\" {\n  a = int\n}\n", "a table's columns"),
-            ("catalog \"s\" {\n  a = { x = int }\n", "closing `catalog`"),
-        ] {
-            let p = parse(src);
-            let msgs = messages(&p);
-            assert_eq!(msgs.len(), 1, "{src:?} should say one thing: {msgs:?}");
-            assert!(msgs[0].contains(want), "{src:?}: {msgs:?}");
+    fn a_bailed_item_does_not_swallow_the_next_item() {
+        let p = parse("x = a &%% 5\ny = b ~= 6\n");
+        assert_eq!(p.errors.len(), 2, "{:?}", p.errors);
+        assert!(
+            p.errors[0].message.contains("unknown operator `&%%`"),
+            "{:?}",
+            p.errors
+        );
+        assert!(
+            p.errors[1].message.contains("unknown operator `~=`"),
+            "{:?}",
+            p.errors
+        );
+        for e in &p.errors {
+            assert_eq!(e.kind, ParseErrorKind::Syntax, "{:?}", p.errors);
         }
     }
 
-    /// A malformed `catalog` entry is a mistake in the text, not a limit.
-    ///
-    /// The entry bails — once its columns are unreadable the declaration's brace
-    /// can never close, so the follow-on errors are held back — but bailing is the
-    /// cascade policy, not the diagnosis. Calling it `Limit` told the reader the
-    /// compiler refused well-formed input and sent them to split a definition
-    /// instead of fixing `a = int`.
+    /// A malformed definition followed by a malformed import and definition: each
+    /// item reports its own error.
     #[test]
-    fn a_malformed_catalog_entry_is_a_syntax_error_not_a_limit() {
-        let p = parse("catalog \"s\" {\n  a = int\n}\n");
+    fn a_bailed_item_does_not_swallow_later_items() {
+        let src = "a = x &%% 5\nimport \"m\" as\ny = (1\n";
+        let p = parse(src);
+        let msgs = messages(&p);
+        assert_eq!(msgs.len(), 3, "{msgs:?}");
+        assert!(msgs[0].contains("unknown operator `&%%`"), "{msgs:?}");
+        assert!(msgs[1].contains("expected module alias"), "{msgs:?}");
+        assert!(msgs[2].contains("expected `)`"), "{msgs:?}");
+    }
+
+    /// A bailing syntax error is a mistake in the text, not a limit.
+    ///
+    /// An unknown operator bails — once it cannot be parsed, the rest of the
+    /// expression would only bury the one message that says what is wrong — but
+    /// bailing is the cascade policy, not the diagnosis. Calling it `Limit` told
+    /// the reader the compiler refused well-formed input and sent them to split a
+    /// definition instead of fixing the spelling.
+    #[test]
+    fn a_bailing_syntax_error_is_not_a_limit() {
+        let p = parse("q = a &%% 5\n");
         assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
         assert_eq!(p.errors[0].kind, ParseErrorKind::Syntax, "{:?}", p.errors);
         assert!(
-            p.errors[0].message.contains("expected a table's columns"),
+            p.errors[0].message.contains("unknown operator `&%%`"),
             "{:?}",
             p.errors
         );
     }
 
-    /// One item's bail must not silence the next item.
+    /// `catalog` is a definition name like any other, and no longer introduces
+    /// the removed `catalog "schema" { … }` declaration.
     ///
-    /// `bailed` suppresses the cascade within the item that failed; it used to
-    /// stay set across `catalog` and `import`, so the second malformed declaration
-    /// produced no diagnostic at all. Recovery also has to recognise a column-0
-    /// catalog as an item boundary, or the first one's recovery would swallow the
-    /// second before it was ever parsed.
+    /// The declaration was contextual, not a keyword, so removing it leaves the
+    /// word an ordinary identifier: a definition may still be called `catalog`
+    /// and used as a name. The old form is now an ordinary bad item; a table is
+    /// declared with `table "schema" "name"`.
     #[test]
-    fn a_bailed_item_does_not_swallow_the_next_item() {
-        let p = parse("catalog \"a\" {\n  x = }\ncatalog \"b\" {\n  y = }\n");
-        assert_eq!(p.errors.len(), 2, "{:?}", p.errors);
-        for e in &p.errors {
-            assert_eq!(e.kind, ParseErrorKind::Syntax, "{:?}", p.errors);
-            assert!(
-                e.message.contains("expected a table's columns"),
-                "{:?}",
-                p.errors
-            );
-        }
-    }
-
-    /// A malformed catalog followed by a malformed import and definition: each
-    /// item reports its own error.
-    #[test]
-    fn a_bailed_catalog_does_not_swallow_later_items() {
-        let src = "catalog \"a\" {\n  x = }\nimport \"m\" as\ny = (1\n";
-        let p = parse(src);
-        let msgs = messages(&p);
-        assert_eq!(msgs.len(), 3, "{msgs:?}");
-        assert!(msgs[0].contains("expected a table's columns"), "{msgs:?}");
-        assert!(msgs[1].contains("expected module alias"), "{msgs:?}");
-        assert!(msgs[2].contains("expected `)`"), "{msgs:?}");
-    }
-
-    /// `catalog` is a definition name like any other.
-    #[test]
-    fn catalog_is_not_a_reserved_word() {
+    fn catalog_is_an_ordinary_definition_name() {
         let p = parse("catalog = 1\nq = catalog + 1\n");
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(defs(&p), ["catalog", "q"]);
+
+        // The old form is an ordinary bad item, and recovering from it stops at
+        // the next definition instead of swallowing it.
+        let p = parse("catalog \"s\" {\n  users = { id = int }\n}\nq = 1\n");
+        assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+        assert!(
+            p.errors[0]
+                .message
+                .contains("expected a definition (`name = ...`) or `import`"),
+            "{:?}",
+            p.errors
+        );
+        let items: Vec<String> = p
+            .syntax()
+            .children()
+            .map(|n| format!("{:?}", n.kind()))
+            .collect();
+        assert_eq!(items, ["ErrorNode", "Definition"], "{}", sexp(&p.syntax()));
+        assert_eq!(defs(&p), ["q"]);
     }
 
     /// A Unicode name is a name: `名字 = .id` parses.

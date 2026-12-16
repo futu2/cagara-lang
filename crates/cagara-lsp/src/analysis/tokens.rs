@@ -115,7 +115,7 @@ pub fn encode_tokens(tokens: &[Token]) -> Vec<[u32; 5]> {
 
 /// The regions of the root file an editor should be able to fold.
 ///
-/// Three kinds, because they are the three things a reader collapses for different
+/// Two kinds, because they are the two things a reader collapses for different
 /// reasons:
 ///
 /// - a **definition** whose body runs over more than one line. The range starts at the
@@ -124,7 +124,6 @@ pub fn encode_tokens(tokens: &[Token]) -> Vec<[u32; 5]> {
 /// - a **`---` doc block**, which is prose and usually the longest thing in the file.
 ///   `FoldingRangeKind::Comment` is what lets an editor offer "fold all comments"
 ///   separately from "fold all definitions".
-/// - a **`catalog` declaration**, which is a schema's worth of tables in one block.
 ///
 /// A one-line definition gets no range. An editor given a range whose start and end are
 /// the same line either ignores it or folds a line into itself, and neither is a fold
@@ -149,31 +148,6 @@ pub fn folding_ranges(ws: &Workspace) -> Vec<FoldingRange> {
                 kind: None,
                 collapsed_text: None,
             });
-        }
-    }
-    // A `catalog "schema" { … }` block. It does not survive lowering as one node —
-    // each entry becomes its own table definition — so the *parse tree* is where the
-    // block still exists as a block. Re-parsing here is cheap (the file was parsed to
-    // open it) and keeps this function independent of how the AST is shaped.
-    {
-        let parse = cagara_syntax::parse(text);
-        for node in parse.syntax().descendants() {
-            if node.kind() != cagara_syntax::SyntaxKind::CatalogDecl {
-                continue;
-            }
-            let r = node.text_range();
-            let start = p.position(u32::from(r.start()) as usize);
-            let end = p.position(u32::from(r.end()) as usize);
-            if end.line > start.line {
-                out.push(FoldingRange {
-                    start_line: start.line,
-                    start_character: Some(start.character),
-                    end_line: end.line,
-                    end_character: Some(end.character),
-                    kind: None,
-                    collapsed_text: None,
-                });
-            }
         }
     }
     // The `---` blocks. A block is a run of lines each starting with `---` after

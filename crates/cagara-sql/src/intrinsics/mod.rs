@@ -114,6 +114,22 @@ fn is_finalize_marker(upper: &str) -> bool {
 
 fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     let f = fam(to);
+    // The lowerer marks each bind parameter with `CAGARA_PARAM_<n>` so the
+    // number survives the trip through sqlglot. Resolve it here, at the AST
+    // node, rather than by scanning generated SQL text: the same spelling in a
+    // user's column name or `sql` template is then ordinary text and cannot be
+    // mistaken for a placeholder.
+    if let Expr::Parameter(name) = &e {
+        if let Some(index) = name
+            .strip_prefix("CAGARA_PARAM_")
+            .and_then(|digits| digits.parse::<u32>().ok())
+        {
+            if let Some(placeholder) = crate::dialect::placeholder(to, index) {
+                return Ok(Expr::Parameter(placeholder));
+            }
+        }
+        return Ok(e);
+    }
     let Expr::Function {
         name,
         args,
@@ -746,7 +762,10 @@ fn intrinsic(name: &str, a: &[Expr], f: Fam, to: Dialect) -> Option<Expr> {
         ("CAGARA_IDIV", 2) => idiv(a[0].clone(), a[1].clone(), f, to),
         ("CAGARA_MOD", 2) => {
             let b = guarded_divisor(a[1].clone(), f);
-            if f == Fam::BigQuery {
+            // Oracle has no `%` operator: the remainder is the MOD function.
+            // NULLIF keeps the language's "zero divisor is NULL" rule (Oracle
+            // MOD by NULL is NULL; MOD by 0 would return the dividend).
+            if to == Dialect::Oracle || f == Fam::BigQuery {
                 func("MOD", vec![a[0].clone(), b])
             } else {
                 bin(atomic(a[0].clone()), BinaryOperator::Modulo, atomic(b))

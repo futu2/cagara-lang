@@ -371,3 +371,65 @@ fn build_carries_parameter_values_or_placeholders() {
     );
     assert!(artifact.contains("(a > ($1))"), "{artifact}");
 }
+
+/// Output-layer failures belong in the JSON document too: a name collision, an
+/// output directory that cannot be created, or a file that cannot be written is
+/// a diagnostic like any compile error, not a stderr-only line `--json` drops.
+#[test]
+fn json_includes_output_layer_failures() {
+    let dir = TempDir::new("json-out-fail");
+    dir.write("a/report.cagara", "main = values [{ id = 1 }]\n");
+    dir.write("b/report.cagara", "main = values [{ id = 2 }]\n");
+    let out_dir = dir.path().join("sql");
+    let out = cagara([
+        std::ffi::OsStr::new("build"),
+        dir.path().as_os_str(),
+        std::ffi::OsStr::new("--out"),
+        out_dir.as_os_str(),
+        std::ffi::OsStr::new("--json"),
+    ]);
+    assert!(!out.status.success(), "a collision fails the build");
+    let doc = document(&out);
+    let diagnostics = doc["diagnostics"].as_array().expect("diagnostics");
+    assert!(
+        diagnostics.iter().any(|d| {
+            d["severity"] == "error"
+                && d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("wanted by"))
+                && d["path"]
+                    .as_str()
+                    .is_some_and(|p| p.contains("report.main.sql"))
+        }),
+        "the collision must be in the document: {doc:#}"
+    );
+    assert!(!stderr(&out).contains("wanted by"), "{}", stderr(&out));
+    assert!(!out_dir.join("report.main.sql").exists());
+
+    // A file standing where the output directory should be is the other
+    // output-layer failure: creating the directory fails before any write.
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, "not a directory").expect("blocker");
+    let source = dir.path().join("a/report.cagara");
+    let out = cagara([
+        std::ffi::OsStr::new("build"),
+        source.as_os_str(),
+        std::ffi::OsStr::new("--out"),
+        blocker.as_os_str(),
+        std::ffi::OsStr::new("--json"),
+    ]);
+    assert!(!out.status.success(), "an unusable --out fails the build");
+    let doc = document(&out);
+    assert!(
+        doc["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .any(|d| {
+                d["severity"] == "error"
+                    && d["path"] == blocker.display().to_string()
+                    && d["message"].is_string()
+            }),
+        "{doc:#}"
+    );
+}

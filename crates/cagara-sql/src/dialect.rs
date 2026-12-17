@@ -876,7 +876,7 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
         Dialect::Materialize | Dialect::RisingWave => array_subqueries(&ansi_list_unnest(&sql)),
         _ => sql,
     };
-    param_markers(&sql, to)
+    sql
 }
 
 /// The placeholder text for parameter `index` on `to`, or `None` when the target
@@ -906,54 +906,6 @@ pub(crate) fn bind_refusal(to: Dialect) -> String {
          placeholders (postgres, redshift, duckdb, sqlite, oracle, tsql, bigquery)",
         name(to)
     )
-}
-
-/// Replace the lowerer's parameter markers with the target's placeholders.
-///
-/// The lowerer writes `CAGARA_PARAM_<n>` where a parameter belongs, because a
-/// `Parameter` node carries whatever text it is given and the number is not a
-/// spelling the generator knows. The scan is quote-aware, so a string literal
-/// that happens to spell a marker is left alone; the lowerer is the only
-/// producer, so a marker that cannot be read back is left as written rather
-/// than guessed at.
-fn param_markers(sql: &str, to: Dialect) -> String {
-    const PREFIX: &str = "CAGARA_PARAM_";
-    let chars: Vec<char> = sql.chars().collect();
-    let mut out = String::with_capacity(sql.len());
-    let mut i = 0;
-    let mask = quoted_mask(&chars);
-    while i < chars.len() {
-        let c = chars[i];
-        if mask.get(i).copied().unwrap_or(false) {
-            out.push(c);
-            i += 1;
-            continue;
-        }
-        if starts_with(&chars, i, PREFIX) {
-            let mut j = i + PREFIX.chars().count();
-            let start = j;
-            while chars.get(j).is_some_and(|c| c.is_ascii_digit()) {
-                j += 1;
-            }
-            let digits: String = chars[start..j].iter().collect();
-            match digits.parse::<u32>().ok().and_then(|n| placeholder(to, n)) {
-                Some(text) => out.push_str(&text),
-                None => out.extend(chars[i..j].iter()),
-            }
-            i = j;
-            continue;
-        }
-        out.push(c);
-        i += 1;
-    }
-    out
-}
-
-fn starts_with(chars: &[char], at: usize, prefix: &str) -> bool {
-    prefix
-        .chars()
-        .enumerate()
-        .all(|(k, p)| chars.get(at + k) == Some(&p))
 }
 
 /// Rewrite BigQuery's list markers: `CAGARA_BQ_ARRAY(…)` to `[…]` literals,
@@ -2382,8 +2334,8 @@ mod tests {
     /// A marker name spelled inside a string literal is text, not a marker.
     #[test]
     fn marker_names_inside_literals_are_left_alone() {
-        // `native_values_sql` and `param_markers` are the two scans that rewrite
-        // named markers; the mask is what tells them a literal from SQL.
+        // `native_values_sql` is the scan that rewrites a named marker; the
+        // mask is what tells it a literal from SQL.
         assert_eq!(
             native_values_sql(r"SELECT 'CAGARA_VALUES(VALUES_COLUMNS(\'a\'), (1)) AS t1'"),
             r"SELECT 'CAGARA_VALUES(VALUES_COLUMNS(\'a\'), (1)) AS t1'"
@@ -2391,15 +2343,6 @@ mod tests {
         assert_eq!(
             native_values_sql("CAGARA_VALUES(VALUES_COLUMNS('a', 'b'), (1, 2)) AS t1"),
             r#"(VALUES (1, 2)) AS t1("a", "b")"#
-        );
-        assert_eq!(
-            param_markers("SELECT 'CAGARA_PARAM_1', CAGARA_PARAM_2", Dialect::Postgres),
-            "SELECT 'CAGARA_PARAM_1', $2"
-        );
-        // A backslash-escaped quote keeps the literal open.
-        assert_eq!(
-            param_markers(r"SELECT 'it\'s CAGARA_PARAM_1'", Dialect::Postgres),
-            r"SELECT 'it\'s CAGARA_PARAM_1'"
         );
     }
 }

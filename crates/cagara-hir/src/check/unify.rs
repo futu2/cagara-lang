@@ -16,6 +16,23 @@ enum Relation {
 impl<'w> Checker<'w> {
     // ── variables and substitution ─────────────────────────────────────────
 
+    /// Commit a variable's kind through the trail.
+    ///
+    /// Kind adoption is a mutation like binding: a trial unification that
+    /// adopts a kind must be undone by [`Checker::rollback`] just as its
+    /// bindings are, or an overload candidate that merely *considered* a row or
+    /// phase leaves the variable committed to that kind for the later real
+    /// choice. The version bump is part of the change too: the fingerprint used
+    /// to cache overload fitting includes it.
+    fn set_kind(&mut self, v: u32, kind: Kind) {
+        if self.vars[v as usize].kind == kind {
+            return;
+        }
+        self.trail.push((v, self.vars[v as usize].clone()));
+        self.vars[v as usize].kind = kind;
+        self.vars[v as usize].version = self.vars[v as usize].version.wrapping_add(1);
+    }
+
     pub(crate) fn fresh_with(&mut self, row_or_win: bool, nonnull: bool, kind: Kind) -> u32 {
         self.vars.push(VarInfo {
             bound: None,
@@ -537,14 +554,14 @@ impl<'w> Checker<'w> {
                 // an inferred lambda parameter is later used as a row.
                 (Ty::Var(v), Ty::Var(w)) => {
                     let kind = if kind_a == Kind::Type { kind_e } else { kind_a };
-                    self.vars[*v as usize].kind = kind;
-                    self.vars[*w as usize].kind = kind;
+                    self.set_kind(*v, kind);
+                    self.set_kind(*w, kind);
                 }
                 (Ty::Var(v), _) => {
-                    self.vars[*v as usize].kind = kind_e;
+                    self.set_kind(*v, kind_e);
                 }
                 (_, Ty::Var(v)) => {
-                    self.vars[*v as usize].kind = kind_a;
+                    self.set_kind(*v, kind_a);
                 }
                 // A row of one kind where a row of the other is expected has a
                 // message of its own, and a much better one than naming two kinds:

@@ -179,7 +179,12 @@ pub(crate) fn run(args: BuildArgs) -> io::Result<ExitCode> {
     }
 
     if let Some(dir) = &out_dir {
-        failed |= write_artifacts(&mut built, dir)?;
+        // Output failures (a name collision, a directory that cannot be
+        // created, a file that cannot be written) are diagnostics like every
+        // other failure. Keeping them in the same vector is what puts them in
+        // the JSON document as well as on stderr; printing them in
+        // `write_artifacts` dropped them from `--json`.
+        failed |= write_artifacts(&mut built, dir, &mut diagnostics);
     }
 
     if opts.json {
@@ -292,7 +297,7 @@ fn push_diag(
 /// than a last-writer-wins overwrite: two sources called `report.cagara` in
 /// different directories are two different reports, and picking one silently is
 /// the kind of answer a build must not give. Returns whether the run failed.
-fn write_artifacts(built: &mut [Built], dir: &Path) -> io::Result<bool> {
+fn write_artifacts(built: &mut [Built], dir: &Path, diagnostics: &mut Vec<Found>) -> bool {
     // Every planned file name, with the source that wants it, in walk order.
     let mut plan: Vec<(String, usize, usize)> = Vec::new();
     // Ordered by name so two runs report collisions in the same order.
@@ -315,13 +320,17 @@ fn write_artifacts(built: &mut [Built], dir: &Path) -> io::Result<bool> {
         }
         failed = true;
         collided.insert(name.clone());
-        eprint!(
-            "error: `{name}` is wanted by {}; build them separately or rename one source",
-            sources.join(", ")
-        );
+        diagnostics.push(Found::path_error(
+            &dir.join(name).display().to_string(),
+            format!(
+                "`{name}` is wanted by {}; build them separately or rename one source",
+                sources.join(", ")
+            ),
+        ));
     }
     if let Err(e) = std::fs::create_dir_all(dir) {
-        return Err(io::Error::new(e.kind(), format!("{}: {e}", dir.display())));
+        diagnostics.push(Found::path_error(&dir.display().to_string(), e.to_string()));
+        return true;
     }
     for (name, fi, qi) in plan {
         if collided.contains(&name) {
@@ -337,12 +346,15 @@ fn write_artifacts(built: &mut [Built], dir: &Path) -> io::Result<bool> {
         match std::fs::write(&path, text) {
             Ok(()) => built[fi].queries[qi].output = Some(path.display().to_string()),
             Err(e) => {
-                eprint!("{}: {e}", path.display());
+                diagnostics.push(Found::path_error(
+                    &path.display().to_string(),
+                    e.to_string(),
+                ));
                 failed = true;
             }
         }
     }
-    Ok(failed)
+    failed
 }
 
 /// The file name `--out` gives one definition: `<source stem>.<name>.sql`.

@@ -191,7 +191,18 @@ pub(super) fn atom_hover(ws: &Workspace, occs: &[Occ], offset: usize) -> Option<
         atom_at(&md.text, &d.body, offset, &mut found);
     }
     let (span, (start, end), atom) = found?;
-    let ty = check_reachable(ws).use_type(ws.root, span)?.to_string();
+    let tc = check_reachable(ws);
+    let node = tc.typed_node_at(ws.root, span)?;
+    // A label in a `symbol` position is now recorded (so span-keyed type
+    // queries can see it), but it is still not a value: hover on `omit "a"` or
+    // `prefix "u_"` keeps saying nothing rather than showing the label type as
+    // if it were a value. The open view whose printed form is a quoted symbol
+    // is exactly that case.
+    if matches!(node.view, Some(cagara_hir::check::SchemeView::Open)) && node.shown.starts_with('"')
+    {
+        return None;
+    }
+    let ty = node.shown.clone();
     let shown = match atom {
         Atom::Column(side) => format!("expr ?g {} {}", row_of(side), value_arg(&ty)),
         Atom::Literal => ty,

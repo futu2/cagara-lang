@@ -267,6 +267,13 @@ impl<'w> Checker<'w> {
         let saved_combines = std::mem::take(&mut self.combines);
         let saved_combine_partials = std::mem::take(&mut self.combine_partials);
         let saved_filter_args = std::mem::take(&mut self.filter_args);
+        // A forward-referenced definition checked inline here is checked again
+        // as its own `def_check`, which is where its warnings are reported.
+        // Keeping this copy would report each warning twice — once attributed
+        // to the caller's definition and once to the inline target — so save
+        // the caller's list and discard everything this inline check warned.
+        // The root definition (`i == self.current`) keeps its own warnings.
+        let saved_warnings = (i != self.current).then(|| std::mem::take(&mut self.warnings));
         let r = self.check_def(i);
         self.depth -= 1;
         // Use types as far as checking got, even if it failed later on. The
@@ -507,6 +514,9 @@ impl<'w> Checker<'w> {
         self.combines = saved_combines;
         self.combine_partials = saved_combine_partials;
         self.filter_args = saved_filter_args;
+        if let Some(warnings) = saved_warnings {
+            self.warnings = warnings;
+        }
         self.schemes.insert((m, i), scheme.clone());
         self.fit_cache.clear();
         Some(scheme)
@@ -1846,6 +1856,10 @@ impl<'w> Checker<'w> {
                     },
                     e.span,
                 ));
+                // The ascription node itself is an expression with a type: the
+                // type it ascribes. Recording it keeps hover/elaboration from
+                // finding the inner literal's type and nothing for the wrapper.
+                self.uses.push((e.id, e.span, self.resolve(&want), None));
                 Ok(want)
             }
             ExprKind::Name(..) => self.infer_name(env, e),
@@ -1899,6 +1913,10 @@ impl<'w> Checker<'w> {
                 let want = self.annotation(ty).map_err(at(e.span))?;
                 let inner = self.check(env, expr, expected)?;
                 self.pending.push((Cons::Ascribe { inner, want }, e.span));
+                // The ascription node is checked in one pass over its child;
+                // record its own type here, since it never goes through
+                // `infer` to have it recorded there.
+                self.uses.push((e.id, e.span, self.resolve(expected), None));
                 Ok(expected.clone())
             }
             // A `columnLabel ?k ?a` position reads its label from the field
@@ -1967,6 +1985,11 @@ impl<'w> Checker<'w> {
                 };
                 self.unify(&inner[0], &Ty::Sym(s.clone()))
                     .map_err(at(e.span))?;
+                // A string in symbol position has the symbol type, not the
+                // default string type an ordinary literal would record. Keep a
+                // record for this node so the symbol is reachable by its span.
+                self.uses
+                    .push((e.id, e.span, Ty::Sym(s.clone()), Some("string")));
                 Ok(Ty::Sym(s.clone()))
             }
             _ => {

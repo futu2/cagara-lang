@@ -23,6 +23,15 @@ struct Field {
     quoted: bool,
 }
 
+/// One source record, with the one fact the field list cannot express: whether
+/// it was written as a blank line. A blank line is a one-field record whose
+/// cell is the absent value; for a multi-column header it is still ignored, as
+/// arbitrary blank lines between records are not data.
+struct Record {
+    fields: Vec<Field>,
+    blank: bool,
+}
+
 pub(crate) fn parse(text: &str) -> Result<Table, Error> {
     let records = records(text)?;
     let Some(header) = records.first() else {
@@ -30,8 +39,8 @@ pub(crate) fn parse(text: &str) -> Result<Table, Error> {
             "the CSV file is empty: it has no header row to name its columns",
         ));
     };
-    let mut columns: Vec<String> = Vec::with_capacity(header.len());
-    for (index, field) in header.iter().enumerate() {
+    let mut columns: Vec<String> = Vec::with_capacity(header.fields.len());
+    for (index, field) in header.fields.iter().enumerate() {
         if field.text.is_empty() {
             return Err(Error::new(format!(
                 "the CSV header has no name for column {}",
@@ -50,20 +59,29 @@ pub(crate) fn parse(text: &str) -> Result<Table, Error> {
     let mut rows = Vec::with_capacity(records.len().saturating_sub(1));
     for (index, record) in records.iter().enumerate().skip(1) {
         let row = index + 1;
-        if record.len() != width {
+        // A blank line is a one-column NULL row; with several columns there is
+        // no width for it to match, and blank lines between records stay
+        // ignored as before.
+        if record.blank && width != 1 {
+            continue;
+        }
+        if record.fields.len() != width {
             return Err(Error::new(format!(
                 "row {row} of the CSV file has {} field{}, but the header has {width}",
-                record.len(),
-                if record.len() == 1 { "" } else { "s" }
+                record.fields.len(),
+                if record.fields.len() == 1 { "" } else { "s" }
             )));
         }
         rows.push(
             record
+                .fields
                 .iter()
                 .map(|field| match (field.quoted, field.text.is_empty()) {
                     // A quoted empty field is the empty string; an unquoted one
                     // is the absent value. Neither can be told from the other
-                    // any other way.
+                    // any other way. A blank line in a one-column file is such
+                    // an unquoted empty field, which is how SQL NULL is written
+                    // when there is no comma to separate it from the next cell.
                     (false, true) => Cell::Null,
                     (_, _) => Cell::Str(field.text.clone()),
                 })
@@ -74,7 +92,7 @@ pub(crate) fn parse(text: &str) -> Result<Table, Error> {
 }
 
 /// Split the text into records of fields.
-fn records(text: &str) -> Result<Vec<Vec<Field>>, Error> {
+fn records(text: &str) -> Result<Vec<Record>, Error> {
     let mut records = Vec::new();
     let mut record: Vec<Field> = Vec::new();
     let mut field = String::new();
@@ -129,11 +147,22 @@ fn records(text: &str) -> Result<Vec<Vec<Field>>, Error> {
                 if c == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }
+                let was_blank = !started && record.is_empty();
                 end_field(&mut record, &mut field, &mut quoted);
-                // A blank line is not a row. A one-column row with the absent
-                // value is written as a quoted empty field for this reason.
-                if started || record.len() > 1 {
-                    records.push(std::mem::take(&mut record));
+                if was_blank {
+                    // Keep the blank as a one-field record: `parse` decides
+                    // whether that is a one-column NULL row or an ignored
+                    // divider, once the header has told it the width.
+                    records.push(Record {
+                        fields: std::mem::take(&mut record),
+                        blank: true,
+                    });
+                    row += 1;
+                } else if started || record.len() > 1 {
+                    records.push(Record {
+                        fields: std::mem::take(&mut record),
+                        blank: false,
+                    });
                     row += 1;
                 } else {
                     record.clear();
@@ -154,7 +183,10 @@ fn records(text: &str) -> Result<Vec<Vec<Field>>, Error> {
     }
     if started || !record.is_empty() || !field.is_empty() {
         end_field(&mut record, &mut field, &mut quoted);
-        records.push(record);
+        records.push(Record {
+            fields: record,
+            blank: false,
+        });
     }
     Ok(records)
 }
@@ -196,8 +228,19 @@ mod tests {
 
     #[test]
     fn an_empty_quoted_cell_is_the_empty_string() {
-        let t = table("a\n\"\"\n\n");
+        let t = table("a\n\"\"\n");
         assert_eq!(t.rows, vec![vec![Cell::Str(String::new())]]);
+    }
+
+    #[test]
+    fn a_blank_line_is_a_one_column_null() {
+        let t = table("a\n\n");
+        assert_eq!(t.rows, vec![vec![Cell::Null]]);
+        let t = table("a\n1\n\n");
+        assert_eq!(t.rows, vec![vec![Cell::Str("1".into())], vec![Cell::Null]]);
+        // With more than one column a blank line is still just a divider.
+        let t = table("a,b\n1,2\n\n3,4\n");
+        assert_eq!(t.rows.len(), 2);
     }
 
     #[test]

@@ -5652,3 +5652,118 @@ fn a_wide_row_lists_the_nearest_columns_not_all_of_them() {
     );
     assert!(msg.contains("available: id, name, age, active"), "{msg}");
 }
+
+/// The two checking paths that visit an expression exactly once — an ascription
+/// wrapper and a string literal in a `symbol`/label position — still record the
+/// node's own type, so hover and span-keyed type queries can find it.
+#[test]
+fn ascribe_and_symbol_literal_nodes_record_their_types() {
+    let ws = Workspace::from_source(&format!(
+        "{TABLES}q = users & where (.id > (1 : int))\nr = users & omit \"name\"\n"
+    ));
+    assert!(ws.diags.is_empty(), "{:?}", ws.diags);
+    let tc = check(&ws);
+    assert!(tc.errors().is_empty(), "{:?}", tc.errors());
+    let m = ws.root;
+    let text = &ws.modules[m].text;
+    let mut ascribe = None;
+    let mut symbol = None;
+    for d in &ws.modules[m].module.defs {
+        for e in all_exprs(&d.body) {
+            match &e.kind {
+                cagara_syntax::ast::ExprKind::Ascribe { .. } => ascribe = Some(e.span),
+                cagara_syntax::ast::ExprKind::Lit(cagara_syntax::ast::Lit::Str(s))
+                    if s == "name"
+                        && &text[e.span.start as usize..e.span.end as usize] == "\"name\"" =>
+                {
+                    symbol = Some(e.span);
+                }
+                _ => {}
+            }
+        }
+    }
+    let ascribe = ascribe.expect("ascription in fixture");
+    let symbol = symbol.expect("symbol literal in fixture");
+    let ascribe_node = tc.typed_node_at(m, ascribe).unwrap_or_else(|| {
+        panic!(
+            "ascription recorded no type: {:?}",
+            &text[ascribe.start as usize..ascribe.end as usize]
+        )
+    });
+    assert_eq!(
+        ascribe_node.ty(),
+        Some(ScalarType::Int),
+        "ascription type: {:?}",
+        ascribe_node.shown
+    );
+    let symbol_node = tc.typed_node_at(m, symbol).unwrap_or_else(|| {
+        panic!(
+            "symbol literal recorded no type: {:?}",
+            &text[symbol.start as usize..symbol.end as usize]
+        )
+    });
+    assert!(
+        symbol_node.shown.contains("name"),
+        "symbol literal shows its label: {:?}",
+        symbol_node.shown
+    );
+}
+
+/// Trial unification rolls back kind adoption as well as bindings. A candidate
+/// that is only being tried must leave the target variable's kind where it was.
+#[test]
+fn a_trial_rollback_restores_kind_changes() {
+    use super::ty::{Kind, Ty};
+    let ws = Workspace::from_source("main = 1\n");
+    let scope: HashMap<String, crate::workspace::Binding> = HashMap::new();
+    let env = super::ModuleEnv {
+        module: ws.root,
+        scope: &scope,
+        owns: HashMap::new(),
+        schemes: HashMap::new(),
+    };
+    let input = ws.inputs[ws.root];
+    let mut c = super::Checker::new(env, &ws.db, input, 0);
+    let v = c.fresh_with(false, false, Kind::Type);
+    let row = c.fresh_row();
+    let (trail, nvars) = (c.trail.len(), c.vars.len());
+    // Unifying a Type variable with a Row variable makes both adopt Row.
+    assert!(c.unify(&Ty::Var(v), &row).is_ok());
+    assert_eq!(c.vars[v as usize].kind, Kind::Row);
+    c.rollback(trail, nvars);
+    assert_eq!(
+        c.vars[v as usize].kind,
+        Kind::Type,
+        "a trial leaked kind adoption"
+    );
+}
+
+/// A warning produced while checking a forward-referenced definition is not
+/// copied into the caller's report: the target's own `def_check` reports it
+/// once, at the target's span and definition.
+#[test]
+fn forward_reference_warnings_are_not_duplicated_or_misattributed() {
+    let ws = Workspace::from_source(&format!(
+        "{TABLES}q = helper\nhelper = users & limit 5 & offset 2\n"
+    ));
+    assert!(ws.diags.is_empty(), "{:?}", ws.diags);
+    let tc = check(&ws);
+    assert!(tc.errors().is_empty(), "{:?}", tc.errors());
+    let warnings = tc.warnings();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "one warning, not a copy per reader: {warnings:?}"
+    );
+    assert_eq!(warnings[0].def, 3, "attributed to helper: {warnings:?}");
+    assert_eq!(
+        warnings[0].diag.line, 4,
+        "helper's line, not q's: {:?}",
+        warnings[0].diag
+    );
+    assert!(
+        warnings[0].diag.message.contains("`limit` then `offset`"),
+        "{:?}",
+        warnings[0].diag
+    );
+}

@@ -190,6 +190,12 @@ pub(super) fn idiv(a: Expr, b: Expr, f: Fam, to: Dialect) -> Expr {
     if to == Dialect::ClickHouse {
         return func("intDiv", vec![a, b]);
     }
+    // Oracle's `/` is decimal division even for integers, so it does not give
+    // the language's truncation-toward-zero quotient. `TRUNC(a / b)` does;
+    // the guarded divisor already turns division by zero into NULL.
+    if to == Dialect::Oracle {
+        return func("TRUNC", vec![slash(a, b)]);
+    }
     match f {
         Fam::Ansi | Fam::Sqlite | Fam::Tsql | Fam::Trino => atomic(slash(a, b)),
         Fam::Duck => func("DIVIDE", vec![a, b]),

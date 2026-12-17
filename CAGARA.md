@@ -1053,7 +1053,7 @@ What each format means for a cell:
 
 | reader | shape | a cell |
 |---|---|---|
-| `csv` | a header record, then one record per row | always `string`; an empty unquoted cell is `nothing`, a quoted empty cell (`""`) is the empty string |
+| `csv` | a header record, then one record per row | always `string`; an empty unquoted cell is `nothing`, a quoted empty cell (`""`) is the empty string; in a one-column file a blank line is a row whose cell is `nothing` |
 | `json` | an array of objects | `int`, `float`, `bool`, `string`, `nothing` (`null`), or a `list` |
 | `toml` | one array of tables, under any key (`[[row]]`) | as JSON; a TOML datetime is a `string` |
 | `yaml` | a sequence of mappings | as JSON; booleans are `true`/`false` only, so `y` and `on` are strings |

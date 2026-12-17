@@ -5340,3 +5340,56 @@ fn a_literal_grouping_set_key_is_not_an_ordinal() {
     assert!(!cube.contains("CUBE("), "{cube}");
     assert!(!cube.contains("GROUP BY 1"), "{cube}");
 }
+
+/// Oracle has no `%` and its `/` is decimal division; both integer operators
+/// get the Oracle spellings and keep NULL on a zero divisor.
+#[test]
+fn oracle_integer_division_and_modulo_use_its_function_spellings() {
+    let out = dialect(
+        "q = users & select { d = .age / 3, m = .age % 3 }\n",
+        "q",
+        "oracle",
+    )
+    .expect("oracle");
+    assert!(
+        out.contains("TRUNC(") && out.contains("MOD("),
+        "oracle integer operators: {out}"
+    );
+    assert!(!out.contains(" % "), "no infix remainder on Oracle: {out}");
+    assert!(out.contains("NULLIF"), "zero divisor stays NULL: {out}");
+}
+
+/// The bind marker is an AST `Parameter`, not text: a column (or `sql` template)
+/// that happens to spell `CAGARA_PARAM_1` must reach the target unchanged while
+/// the real parameter becomes the target's `$1`.
+#[test]
+fn a_name_spelling_the_param_marker_is_not_rewritten() {
+    let src = "t : query { CAGARA_PARAM_1 = int } = table \"p\" \"t\"\n\
+               q = t & select { a = .CAGARA_PARAM_1, p = (param \"min\" : int) }\n";
+    let ws = Workspace::from_source(src);
+    assert!(ws.diags.is_empty(), "{:?}", ws.diags);
+    let tc = cagara_hir::check(&ws);
+    assert!(tc.errors().is_empty(), "{:?}", tc.errors());
+    let queries = cagara_hir::compile_checked_with(&ws, &tc, &[], true).queries;
+    let rel = queries
+        .into_iter()
+        .find(|q| q.name == "q")
+        .expect("q")
+        .result
+        .expect("q compiles with a bind placeholder");
+    let (sql, params) = crate::compile_with_params(
+        &rel,
+        Options {
+            dialect: Dialect::Postgres,
+            ..Options::default()
+        },
+    )
+    .expect("postgres bind");
+    assert!(
+        sql.contains("CAGARA_PARAM_1"),
+        "the column name is text: {sql}"
+    );
+    assert!(sql.contains("$1"), "the parameter is a placeholder: {sql}");
+    assert_eq!(params.len(), 1, "{params:?}");
+    assert_eq!(params[0].placeholder, "$1");
+}

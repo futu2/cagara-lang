@@ -11,15 +11,107 @@
 //! every object to name every key would reject them.
 
 use crate::{float_text, Cell, Error, Table};
-use serde_json::Value;
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize;
+use serde_json::{Number, Value};
+use std::fmt;
 
 /// One parsed object: its keys in document order and their cells.
 pub(crate) type Row = Vec<(String, Cell)>;
 
 pub(crate) fn parse_json(text: &str) -> Result<Table, Error> {
-    let value: Value =
+    // Deserialize through a value that keeps an object's entries as a list:
+    // serde_json's `Map` silently overwrites a duplicate key, and in a data
+    // file that is a lost column value, not a harmless merge. A duplicate key
+    // in one object is an error naming it instead.
+    let UniqueValue(value) =
         serde_json::from_str(text).map_err(|e| Error::new(format!("invalid JSON: {e}")))?;
     from_value(value, "JSON")
+}
+
+/// A `serde_json::Value` whose object deserialization rejects duplicate keys.
+struct UniqueValue(Value);
+
+impl<'de> Deserialize<'de> for UniqueValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(UniqueVisitor)
+    }
+}
+
+struct UniqueVisitor;
+
+impl<'de> Visitor<'de> for UniqueVisitor {
+    type Value = UniqueValue;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Bool(value)))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Number(Number::from(value))))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Number(Number::from(value))))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Number::from_f64(value)
+            .map(|n| UniqueValue(Value::Number(n)))
+            .ok_or_else(|| E::custom(format!("number `{value}` is not finite")))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::String(value.to_string())))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::String(value)))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Null))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Null))
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut items = Vec::new();
+        while let Some(UniqueValue(item)) = seq.next_element::<UniqueValue>()? {
+            items.push(item);
+        }
+        Ok(UniqueValue(Value::Array(items)))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(de::Error::custom(format!("duplicate key `{key}`")));
+            }
+            let UniqueValue(value) = map.next_value::<UniqueValue>()?;
+            object.insert(key, value);
+        }
+        Ok(UniqueValue(Value::Object(object)))
+    }
 }
 
 /// Turn a parsed document into a table.
@@ -344,5 +436,15 @@ mod tests {
     fn an_empty_array_has_no_columns() {
         let t = table("[]");
         assert!(t.columns.is_empty() && t.rows.is_empty());
+    }
+    #[test]
+    fn a_duplicate_object_key_is_an_error() {
+        let e = parse_json(r#"[{"a": 1, "a": 2}]"#).unwrap_err();
+        assert!(e.message().contains("duplicate key `a`"), "{e}");
+        // Different rows may of course both carry the same key: the union of
+        // their columns is the normal case.
+        let t = table(r#"[{"a": 1}, {"a": 2}]"#);
+        assert_eq!(t.columns, ["a"]);
+        assert_eq!(t.rows.len(), 2);
     }
 }

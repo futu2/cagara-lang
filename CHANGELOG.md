@@ -3,6 +3,48 @@
 Each release is a summary of what a user can see. The commits are the detailed
 record: the reasoning, the alternatives, and the regression that pins each one.
 
+## 0.8.1 — 2026-12-17
+
+A patch release with the review fixes: the command line and the data readers
+changed behavior for some inputs, and the CLI gained shell completion and
+standard `--help`.
+
+- **Reused queries are shared through CTE chains.** A relation used more than
+  once — including under a projection or a join, and including a shared relation
+  inside another shared relation — is emitted as a named CTE in one flat
+  `WITH` list instead of being duplicated. An ordered shared query stays inline
+  so its ordering is not assumed to propagate. Erasure now charges its output
+  against the work budget, so a graph shared in memory cannot expand into an
+  unbounded `Rel` tree.
+- **Sort keys survive `omit`, `prefix` and `suffix`.** Dropping or renaming an
+  output column retargets a carried `ORDER BY` to the value it sorted, instead
+  of leaving a dangling or silently rebound name.
+- **The CLI is built on clap.** `cagara <file>` still works with an optional
+  subcommand; help and usage errors are per command; `cagara --version` works
+  anywhere; `cagara completions <SHELL>` writes a completion script; `--only`
+  accepts only a definition name; `--arg` values are written as safe Cagara
+  literals; `--param` rejects non-finite floats and canonicalizes finite ones.
+- **SQL backend correctness fixes.** `QUALIFY` predicates are rewritten for the
+  target; `UNNEST`/`LATERAL` sources are visited by the dialect pass; the
+  emulated full join keeps a right-hand column named `exists`; literal
+  `ROLLUP`/`CUBE` keys emulate grouping sets instead of becoming ordinals;
+  window ordering honors `nullsFirst`; Oracle uses `TRUNC(a / b)` and
+  `MOD(a, b)`; and bind parameters are resolved on AST nodes rather than by a
+  text scan, so names or templates spelling a marker stay literal.
+- **Data readers:** a blank line in a one-column CSV is a NULL row (blank lines
+  in multi-column files remain ignored), and duplicate JSON object keys are an
+  error instead of silently overwriting values.
+- **`build --json` reports output failures** — name collisions, an unusable
+  `--out`, and write errors — in the document's diagnostics.
+- **Language server:** malformed JSON payloads are skipped instead of ending the
+  session; a leading BOM is mapped across the protocol boundary; `cagara.toml`
+  is re-read on manifest events/saves and data-file events republish dependent
+  queries; server logging no longer panics on closed stderr; the VS Code
+  extension watches the manifest and data formats.
+- **HIR:** ascription nodes and symbol literals record their types; trial
+  unification rolls back kind adoption; forward-referenced definitions no
+  longer duplicate or misattribute warnings.
+
 ## 0.8.0 — 2026-12-17
 
 A minor bump because the `catalog` declaration is removed. The release also

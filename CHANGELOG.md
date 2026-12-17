@@ -3,6 +3,27 @@
 Each release is a summary of what a user can see. The commits are the detailed
 record: the reasoning, the alternatives, and the regression that pins each one.
 
+## 0.8.2 — 2026-12-17
+
+A patch release in the 0.8 line that changes the surface grammar while the
+language is still WIP.
+
+- **Case arms use `->`.** Lambdas keep `=>`, and function types also use `->`.
+  Case conditions and values are ordinary expressions again, so the parser no
+  longer needs arm-depth brackets, lambda/case disambiguation, or the special
+  colon diagnostic.
+- **Local bindings are brace blocks without `let`/`in`.**
+  `{ x = e1; y = e2; body }` binds sequential names and evaluates the final
+  expression as the body. Records keep comma-separated fields; the parser
+  decides a brace group after the first `name = expr` from `;` versus `,`/`}`.
+  `let` and `in` are ordinary names again; `inList` remains the membership
+  function.
+- **Parser and lexer simplify and speed up.** Significant tokens are indexed
+  once for O(1) peeks; record/binding blocks parse in one pass with checkpoint
+  wrapping; lambda lookahead only scans the annotated parameter form; the
+  lexer reuses one `logos` lexer across a token run. Formatter, AST lowering,
+  prelude, tests and documentation follow the new grammar.
+
 ## 0.8.1 — 2026-12-17
 
 A patch release with the review fixes: the command line and the data readers

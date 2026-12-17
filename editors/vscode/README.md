@@ -89,7 +89,7 @@ clipboard, so SQL does not have to be fetched from a terminal.
 | Setting | Default | Effect |
 |---|---|---|
 | `cagara.copyOnSave` | `false` | Compile and copy on every save of a `.cagara` file. |
-| `cagara.dialect` | `""` | Dialect to compile to and the target the diagnostics are reported for. Empty reads the project's `cagara.toml` (`[defaults] dialect`), falling back to `ansi` — the same rule `cagara` follows, so the editor and a command-line build agree. The names are the ones `cagara --dialect` accepts. |
+| `cagara.dialect` | `""` | Dialect to compile to and the target the diagnostics are reported for. Empty reads the project's `cagara.toml` (`[defaults] dialect`), falling back to `ansi` — the same rule `cagara` follows, so the editor and a command-line build agree. The names are the ones `cagara --dialect` accepts. Changing `cagara.toml` (or a data file read by `values (csv …)`/`json`/`toml`/`yaml`) is watched and refreshes the diagnostics. |
 | `cagara.showSqlOnSave` | `false` | Also show the SQL beside the source. Off, saving only fills the clipboard. |
 | `cagara.sqlPreviewFocus` | `false` | Put the keyboard in the SQL as it appears. Off, saving does not interrupt. |
 | `cagara.extraArgs` | `""` | Extra `cagara` arguments, split on whitespace, e.g. `--pretty` or `--optimize`. |

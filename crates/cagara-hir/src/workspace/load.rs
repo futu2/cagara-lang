@@ -556,6 +556,20 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// Whether the loaded graph reads `path`: a module, a loaded data file, or
+    /// a data file that is currently missing (so creating it matters).
+    ///
+    /// This is the question a language server asks before reacting to a file
+    /// watcher event. Data readers may name any extension and store paths
+    /// resolved against the importing module, so the comparison normalizes
+    /// both sides rather than guessing from the extension.
+    pub fn uses_file(&self, path: &Path) -> bool {
+        let path = normalize(path);
+        self.by_path.contains_key(&path)
+            || self.data_files.keys().any(|p| normalize(p) == path)
+            || self.data_missing.keys().any(|p| normalize(p) == path)
+    }
+
     /// Load one file as a module, or return the module already loaded for that
     /// path.
     ///

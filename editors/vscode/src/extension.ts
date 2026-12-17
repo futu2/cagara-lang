@@ -365,7 +365,15 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: "file", language: "cagara" }],
     synchronize: {
-      fileEvents: vscode.workspace.createFileSystemWatcher("**/*.cagara"),
+      // The server ignores events for files its graph does not read, so it is
+      // safe to watch the manifest and the data formats alongside sources:
+      // `cagara.toml` can change the target dialect, and `values (csv …)` /
+      // `json` / `toml` / `yaml` readers change the rows of a loaded query.
+      fileEvents: [
+        vscode.workspace.createFileSystemWatcher("**/*.cagara"),
+        vscode.workspace.createFileSystemWatcher("**/cagara.toml"),
+        vscode.workspace.createFileSystemWatcher("**/*.{csv,json,toml,yaml,yml}"),
+      ],
       // `cagara.dialect` names the target the document is written for, and the
       // server needs it to report the refusals the compiler will report. Declaring
       // the section is what makes the client send `workspace/didChangeConfiguration`

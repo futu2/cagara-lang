@@ -2325,6 +2325,8 @@ cagara --version                 # also -V; exit 0
   `[defaults] dialect = "postgres"` and `[build] out = "build/sql"`. A relative `out` resolves
   against the manifest's directory; `--dialect`/`--out` win over it, and `--no-config` ignores it
   for one run. `cagara fmt` does not read it. Without a manifest the default dialect is `ansi`.
+  The language server re-reads the manifest when a watched `cagara.toml` event arrives and
+  republishes every open document when the target it resolves to changes.
 - `--dialect` changes the SQL that is emitted and, where no equivalent exists, whether the
   program compiles. A construct the target cannot spell is either rewritten into equivalent SQL —
   `fullJoin` becomes a `LEFT JOIN` unioned with the right rows that have no match on the MySQL

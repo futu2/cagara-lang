@@ -38,6 +38,7 @@ use lsp_types::{
 };
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::io::{BufRead, BufReader, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -47,7 +48,12 @@ pub(crate) type Res<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 struct Doc {
     path: PathBuf,
+    /// The document text as the compiler sees it: without a leading UTF-8 BOM
+    /// (a BOM is transport metadata and never enters a span). `bom` records
+    /// whether the client's coordinate space has one, so positions crossing
+    /// the protocol boundary can be shifted by its one UTF-16 unit.
     text: String,
+    bom: bool,
     /// The `version` the client last sent. It goes back out with the
     /// diagnostics, so a client can tell a stale publish from a current one
     /// when they arrive out of order.
@@ -76,6 +82,11 @@ struct State {
     /// The CLI starts its search there too, so both tools find the same manifest
     /// in a project opened at its root.
     cwd: PathBuf,
+    /// The last settings object the client sent (`initialize` options or
+    /// `workspace/didChangeConfiguration`), kept so a manifest change can be
+    /// resolved again without asking the client. `None` until initialization
+    /// names any; the resolver treats that like an empty setting.
+    client_settings: Option<serde_json::Value>,
 }
 
 impl State {
@@ -85,6 +96,7 @@ impl State {
             ws: Workspace::from_source(""),
             dialect: Dialect::Ansi,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            client_settings: None,
         }
     }
 
@@ -161,6 +173,81 @@ impl State {
         }
         roots
     }
+
+    /// Whether the open document's client coordinate space starts with a BOM.
+    fn doc_bom(&self, key: &str) -> bool {
+        self.docs.get(key).is_some_and(|d| d.bom)
+    }
+
+    /// Whether any open document at `path` has a client-visible BOM.
+    fn path_bom(&self, path: &Path) -> bool {
+        self.docs.values().any(|d| d.bom && d.path == path)
+    }
+
+    fn client_position(&self, key: &str, pos: lsp_types::Position) -> lsp_types::Position {
+        position_from_client(self.doc_bom(key), pos)
+    }
+
+    fn server_range(&self, key: &str, range: lsp_types::Range) -> lsp_types::Range {
+        range_from_client(self.doc_bom(key), range)
+    }
+
+    fn client_range(&self, key: &str, range: lsp_types::Range) -> lsp_types::Range {
+        range_to_client(self.doc_bom(key), range)
+    }
+
+    fn client_range_for_path(&self, path: &Path, range: lsp_types::Range) -> lsp_types::Range {
+        range_to_client(self.path_bom(path), range)
+    }
+}
+
+/// A leading UTF-8 BOM is transport metadata for the compiler (never part of a
+/// span), but a client whose document text contains it counts its one UTF-16
+/// unit in positions. The server therefore stores BOM-free text and records
+/// `bom` separately, shifting positions as they cross the protocol boundary.
+const BOM: &str = "\u{feff}";
+
+fn split_bom(text: &str) -> (&str, bool) {
+    match text.strip_prefix(BOM) {
+        Some(rest) => (rest, true),
+        None => (text, false),
+    }
+}
+
+fn position_from_client(bom: bool, pos: lsp_types::Position) -> lsp_types::Position {
+    if bom && pos.line == 0 && pos.character > 0 {
+        lsp_types::Position {
+            line: 0,
+            character: pos.character - 1,
+        }
+    } else {
+        pos
+    }
+}
+
+fn position_to_client(bom: bool, pos: lsp_types::Position) -> lsp_types::Position {
+    if bom && pos.line == 0 {
+        lsp_types::Position {
+            line: 0,
+            character: pos.character.saturating_add(1),
+        }
+    } else {
+        pos
+    }
+}
+
+fn range_from_client(bom: bool, range: lsp_types::Range) -> lsp_types::Range {
+    lsp_types::Range {
+        start: position_from_client(bom, range.start),
+        end: position_from_client(bom, range.end),
+    }
+}
+
+fn range_to_client(bom: bool, range: lsp_types::Range) -> lsp_types::Range {
+    lsp_types::Range {
+        start: position_to_client(bom, range.start),
+        end: position_to_client(bom, range.end),
+    }
 }
 
 /// Why a request got no result.
@@ -192,12 +279,129 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 /// is passed in because only `cagara-cli` can stamp its own build; this crate
 /// is a library.
 pub fn run(build: &str) -> Res<()> {
-    let (conn, io) = Connection::stdio();
-    serve(&conn, build)?;
-    // The writer thread ends when every sender is gone.
+    let (reader_tx, reader_rx) = crossbeam_channel::bounded::<Message>(0);
+    let (writer_tx, writer_rx) = crossbeam_channel::bounded::<Message>(0);
+    let _reader = std::thread::Builder::new()
+        .name("cagara-lsp-reader".into())
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            let mut input = BufReader::new(stdin.lock());
+            pump_reader(&mut input, reader_tx);
+        })?;
+    let writer = std::thread::Builder::new()
+        .name("cagara-lsp-writer".into())
+        .spawn(move || {
+            let stdout = std::io::stdout();
+            let mut output = stdout.lock();
+            for msg in writer_rx {
+                if let Err(e) = msg.write(&mut output) {
+                    log(format_args!("cagara lsp: cannot write a message: {e}"));
+                    break;
+                }
+            }
+        })?;
+    let conn = Connection {
+        sender: writer_tx,
+        receiver: reader_rx,
+    };
+    let result = serve(&conn, build);
+    // Close the writer's channel so it drains and ends, then report the
+    // protocol error (if any). The reader is detached: it may be blocked on
+    // stdin after an early exit, and the process is ending anyway.
     drop(conn);
-    io.join()?;
-    Ok(())
+    let _ = writer.join();
+    result
+}
+
+/// Write a diagnostic about the server itself without `eprintln!`, which
+/// panics when stderr is closed (a common condition for editor-spawned
+/// processes after the editor stops reading).
+fn log(args: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr().lock(), "{args}");
+}
+
+/// Read and forward frames until EOF, the `exit` notification, or a framing
+/// error.
+///
+/// A malformed JSON payload is a bad message, not a dead connection: its
+/// `Content-Length` still framed it, so the next frame can be read. The
+/// stock `lsp-server` stdio transport returns that error from its reader
+/// thread, which disconnects the connection and ends the session; this loop
+/// reports it and continues. Header/framing errors consume an unknown amount
+/// of input, so those still end the read side.
+fn pump_reader(input: &mut impl BufRead, sender: Sender<Message>) {
+    loop {
+        match read_frame(input) {
+            Ok(None) => break,
+            Ok(Some(body)) => {
+                let parsed = std::str::from_utf8(&body)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| {
+                        serde_json::from_str::<Message>(text).map_err(|e| e.to_string())
+                    });
+                match parsed {
+                    Ok(msg) => {
+                        let exit = matches!(
+                            &msg,
+                            Message::Notification(n) if n.method == "exit"
+                        );
+                        if sender.send(msg).is_err() {
+                            break;
+                        }
+                        if exit {
+                            break;
+                        }
+                    }
+                    Err(e) => log(format_args!(
+                        "cagara lsp: ignoring a malformed message: {e}"
+                    )),
+                }
+            }
+            Err(e) => {
+                log(format_args!("cagara lsp: cannot read a message: {e}"));
+                break;
+            }
+        }
+    }
+}
+
+/// Read one `Content-Length`-framed body. Mirrors the wire format
+/// `lsp-server` uses, but keeps framing errors separate from payload errors
+/// so [`pump_reader`] can recover from the latter.
+fn read_frame(input: &mut impl BufRead) -> std::io::Result<Option<Vec<u8>>> {
+    let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let mut size = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        if !line.ends_with("\r\n") {
+            return Err(invalid(format!("malformed header: {line:?}")));
+        }
+        let header = &line[..line.len() - 2];
+        if header.is_empty() {
+            break;
+        }
+        let Some((name, value)) = header.split_once(": ") else {
+            return Err(invalid(format!("malformed header: {header:?}")));
+        };
+        if name.eq_ignore_ascii_case("Content-Length") {
+            size = Some(
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|e| invalid(format!("bad Content-Length: {e}")))?,
+            );
+        }
+    }
+    let Some(size) = size else {
+        return Err(invalid("no Content-Length".into()));
+    };
+    let mut body = vec![0u8; size];
+    input.read_exact(&mut body)?;
+    Ok(Some(body))
 }
 
 /// Initialize, then handle messages until shutdown or disconnect.
@@ -316,7 +520,8 @@ fn serve(conn: &Connection, build: &str) -> Res<()> {
     // editor and `cagara file.cagara` agree on a project that states its
     // dialect, instead of the editor always compiling for ANSI.
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (dialect, notes) = resolve_start_dialect(init_params.get("initializationOptions"), &cwd);
+    let init_settings = init_params.get("initializationOptions").cloned();
+    let (dialect, notes) = resolve_start_dialect(init_settings.as_ref(), &cwd);
     for note in notes {
         note.send(&conn.sender)?;
     }
@@ -355,7 +560,8 @@ fn serve(conn: &Connection, build: &str) -> Res<()> {
         .stack_size(cagara_hir::COMPILATION_STACK)
         .spawn({
             let cancelled = Arc::clone(&cancelled);
-            move || analyse(jobs, sender, cancelled, dialect)
+            let init_settings = init_settings.clone();
+            move || analyse(jobs, sender, cancelled, dialect, init_settings)
         })?;
     // A change is published for its own document immediately, so the file
     // being edited shows its diagnostics without waiting. Other open documents
@@ -405,7 +611,7 @@ fn serve(conn: &Connection, build: &str) -> Res<()> {
                         // A cancel without an id names nothing. It is not a
                         // reason to end the session.
                         Err(e) => {
-                            eprintln!("cagara lsp: {}: {e}", Cancel::METHOD);
+                            log(format_args!("cagara lsp: {}: {e}", Cancel::METHOD));
                         }
                     }
                     continue;
@@ -615,21 +821,23 @@ fn analyse(
     sender: Sender<Message>,
     cancelled: Arc<Cancellations>,
     dialect: Dialect,
+    client_settings: Option<serde_json::Value>,
 ) {
     let mut state = State::new();
     state.dialect = dialect;
+    state.client_settings = client_settings;
     while let Some(batch) = next_batch(&jobs) {
         for n in batch.notify {
             let method = n.method.clone();
             match catch_unwind(AssertUnwindSafe(|| notification(&sender, &mut state, n))) {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => eprintln!("cagara lsp: {method}: {e}"),
+                Ok(Err(e)) => log(format_args!("cagara lsp: {method}: {e}")),
                 Err(p) => {
                     rebuild(&mut state);
-                    eprintln!(
+                    log(format_args!(
                         "cagara lsp: internal error in {method}: {}",
                         panic_message(&*p)
-                    );
+                    ));
                 }
             }
         }
@@ -674,7 +882,7 @@ fn analyse(
         }
         if batch.publish {
             if let Err(e) = publish_dirty(&sender, &mut state) {
-                eprintln!("cagara lsp: publish: {e}");
+                log(format_args!("cagara lsp: publish: {e}"));
             }
         }
     }
@@ -867,6 +1075,66 @@ fn apply_change(text: &str, range: lsp_types::Range, replacement: &str) -> Optio
     }
 }
 
+fn apply_client_change(
+    text: &str,
+    bom: bool,
+    range: lsp_types::Range,
+    replacement: &str,
+) -> Option<(String, bool)> {
+    if !bom {
+        let next = apply_change(text, range, replacement)?;
+        if range.start.line == 0 && range.start.character == 0 && replacement.starts_with(BOM) {
+            let (body, _) = split_bom(&next);
+            Some((body.to_string(), true))
+        } else {
+            Some((next, false))
+        }
+    } else if range.start.line == 0 && range.start.character == 0 {
+        // The range starts at the client's BOM. A zero-width insertion before
+        // it keeps the old BOM as content after the inserted text; any wider
+        // range consumes the BOM, so the new text decides whether one remains.
+        let before_bom = range.end.line == 0 && range.end.character == 0;
+        let next_bom = replacement.starts_with(BOM);
+        let body = if next_bom {
+            &replacement[BOM.len()..]
+        } else {
+            replacement
+        };
+        if before_bom {
+            let mut next = String::with_capacity(body.len() + BOM.len() + text.len());
+            next.push_str(body);
+            next.push_str(BOM);
+            next.push_str(text);
+            Some((next, next_bom))
+        } else {
+            let end = if range.end.line == 0 {
+                lsp_types::Position {
+                    line: 0,
+                    character: range.end.character.saturating_sub(1),
+                }
+            } else {
+                range.end
+            };
+            let server_range = lsp_types::Range {
+                start: lsp_types::Position {
+                    line: 0,
+                    character: 0,
+                },
+                end,
+            };
+            let next = apply_change(text, server_range, body)?;
+            Some((next, next_bom))
+        }
+    } else {
+        let server_range = lsp_types::Range {
+            start: position_from_client(true, range.start),
+            end: position_from_client(true, range.end),
+        };
+        let next = apply_change(text, server_range, replacement)?;
+        Some((next, true))
+    }
+}
+
 fn request(
     state: &mut State,
     method: &str,
@@ -877,9 +1145,10 @@ fn request(
             let p: HoverParams = serde_json::from_value(params).map_err(bad_params)?;
             let tp = p.text_document_position_params;
             let key = doc_key(&tp.text_document.uri);
+            let position = state.client_position(&key, tp.position);
             let h = state
                 .select(&key)
-                .then(|| analysis::hover(&state.ws, tp.position))
+                .then(|| analysis::hover(&state.ws, position))
                 .flatten();
             json(serde_json::to_value(h.map(|value| Hover {
                 contents: HoverContents::Markup(MarkupContent {
@@ -893,13 +1162,15 @@ fn request(
             let p: GotoDefinitionParams = serde_json::from_value(params).map_err(bad_params)?;
             let tp = p.text_document_position_params;
             let key = doc_key(&tp.text_document.uri);
+            let position = state.client_position(&key, tp.position);
             let locs: Vec<Location> = if state.select(&key) {
-                analysis::definition(&state.ws, tp.position)
+                analysis::definition(&state.ws, position)
             } else {
                 vec![]
             }
             .into_iter()
             .filter_map(|(path, range)| {
+                let range = state.client_range_for_path(&path, range);
                 Some(Location {
                     uri: uri::from_path(&path)?,
                     range,
@@ -917,6 +1188,7 @@ fn request(
             // Each reference carries its own path: a use can be in a file that
             // imports the definition, and a `Location` naming the requesting document
             // would open the wrong file at a plausible position.
+            let position = state.client_position(&key, tp.position);
             let selected = state.select(&key);
             // Every open document is a root: from the definition's file, the files
             // that import it are not reachable, so a single-root search listed the
@@ -926,11 +1198,12 @@ fn request(
                 analysis::references_across(
                     &state.ws,
                     &roots,
-                    tp.position,
+                    position,
                     p.context.include_declaration,
                 )
                 .into_iter()
                 .filter_map(|(path, range)| {
+                    let range = state.client_range_for_path(&path, range);
                     Some(Location {
                         uri: uri::from_path(&path)?,
                         range,
@@ -944,12 +1217,13 @@ fn request(
             let p: TextDocumentPositionParams =
                 serde_json::from_value(params).map_err(bad_params)?;
             let key = doc_key(&p.text_document.uri);
+            let position = state.client_position(&key, p.position);
             let r: Option<PrepareRenameResponse> = state
                 .select(&key)
                 .then(|| {
-                    analysis::prepare_rename(&state.ws, p.position)
+                    analysis::prepare_rename(&state.ws, position)
                         .ok()
-                        .map(PrepareRenameResponse::Range)
+                        .map(|range| PrepareRenameResponse::Range(state.client_range(&key, range)))
                 })
                 .flatten();
             json(serde_json::to_value(r))
@@ -957,15 +1231,11 @@ fn request(
         Rename::METHOD => {
             let p: RenameParams = serde_json::from_value(params).map_err(bad_params)?;
             let key = doc_key(&p.text_document_position.text_document.uri);
+            let position = state.client_position(&key, p.text_document_position.position);
             let selected = state.select(&key);
             let roots = state.open_roots();
             let outcome = if selected {
-                analysis::rename_across(
-                    &state.ws,
-                    &roots,
-                    p.text_document_position.position,
-                    &p.new_name,
-                )
+                analysis::rename_across(&state.ws, &roots, position, &p.new_name)
             } else {
                 // A document the server was never told about: nothing to rename, and
                 // an empty edit set says that without pretending to have looked.
@@ -983,6 +1253,13 @@ fn request(
                     let mut changes: HashMap<Uri, Vec<lsp_types::TextEdit>> = HashMap::new();
                     for (path, edits) in files {
                         if let Some(u) = uri::from_path(&path) {
+                            let edits = edits
+                                .into_iter()
+                                .map(|mut edit| {
+                                    edit.range = state.client_range_for_path(&path, edit.range);
+                                    edit
+                                })
+                                .collect();
                             changes.insert(u, edits);
                         }
                     }
@@ -1002,9 +1279,19 @@ fn request(
             let key = doc_key(&p.text_document.uri);
             let data: Option<SemanticTokensResult> = state.select(&key).then(|| {
                 let tokens = analysis::semantic_tokens(&state.ws);
+                let mut data = analysis::encode_tokens(&tokens);
+                // Only the first token on line 0 starts from the client's
+                // origin; later deltas are relative to the previous token.
+                if state.doc_bom(&key) {
+                    if let Some(first) = data.first_mut() {
+                        if first[0] == 0 {
+                            first[1] = first[1].saturating_add(1);
+                        }
+                    }
+                }
                 SemanticTokensResult::Tokens(SemanticTokens {
                     result_id: None,
-                    data: analysis::encode_tokens(&tokens)
+                    data: data
                         .into_iter()
                         .map(
                             |[delta_line, delta_start, length, token_type, token_modifiers]| {
@@ -1040,6 +1327,7 @@ fn request(
                     // filtered out in `workspace_symbols`; this is the same rule for
                     // anything else without a real path.
                     let u = uri::from_path(&path)?;
+                    let range = state.client_range_for_path(&path, range);
                     Some(SymbolInformation {
                         name,
                         kind,
@@ -1063,9 +1351,10 @@ fn request(
             let p: TextDocumentPositionParams =
                 serde_json::from_value(params).map_err(bad_params)?;
             let key = doc_key(&p.text_document.uri);
+            let position = state.client_position(&key, p.position);
             let help: Option<SignatureHelp> = state
                 .select(&key)
-                .then(|| analysis::signature_help(&state.ws, p.position))
+                .then(|| analysis::signature_help(&state.ws, position))
                 .flatten()
                 .map(|(sigs, active)| SignatureHelp {
                     signatures: sigs
@@ -1085,20 +1374,36 @@ fn request(
         FoldingRangeRequest::METHOD => {
             let p: FoldingRangeParams = serde_json::from_value(params).map_err(bad_params)?;
             let key = doc_key(&p.text_document.uri);
-            let ranges: Option<Vec<FoldingRange>> = state
-                .select(&key)
-                .then(|| analysis::folding_ranges(&state.ws));
+            let ranges: Option<Vec<FoldingRange>> = state.select(&key).then(|| {
+                let mut ranges = analysis::folding_ranges(&state.ws);
+                if state.doc_bom(&key) {
+                    for range in &mut ranges {
+                        if range.start_line == 0 {
+                            if let Some(character) = &mut range.start_character {
+                                *character = character.saturating_add(1);
+                            }
+                        }
+                        if range.end_line == 0 {
+                            if let Some(character) = &mut range.end_character {
+                                *character = character.saturating_add(1);
+                            }
+                        }
+                    }
+                }
+                ranges
+            });
             json(serde_json::to_value(ranges))
         }
         DocumentHighlightRequest::METHOD => {
             let p: DocumentHighlightParams = serde_json::from_value(params).map_err(bad_params)?;
             let tp = p.text_document_position_params;
             let key = doc_key(&tp.text_document.uri);
+            let position = state.client_position(&key, tp.position);
             let hs: Option<Vec<DocumentHighlight>> = state.select(&key).then(|| {
-                analysis::highlights(&state.ws, tp.position)
+                analysis::highlights(&state.ws, position)
                     .into_iter()
                     .map(|(range, kind)| DocumentHighlight {
-                        range,
+                        range: state.client_range(&key, range),
                         kind: Some(kind),
                     })
                     .collect()
@@ -1108,35 +1413,55 @@ fn request(
         DocumentSymbolRequest::METHOD => {
             let p: DocumentSymbolParams = serde_json::from_value(params).map_err(bad_params)?;
             let key = doc_key(&p.text_document.uri);
-            let ss = state.select(&key).then(|| analysis::symbols(&state.ws));
+            let bom = state.doc_bom(&key);
+            let ss = state.select(&key).then(|| {
+                let mut symbols = analysis::symbols(&state.ws);
+                if bom {
+                    for symbol in &mut symbols {
+                        shift_document_symbol(symbol, bom);
+                    }
+                }
+                symbols
+            });
             json(serde_json::to_value(ss.map(DocumentSymbolResponse::Nested)))
         }
         Completion::METHOD => {
             let p: CompletionParams = serde_json::from_value(params).map_err(bad_params)?;
             let tp = p.text_document_position;
             let key = doc_key(&tp.text_document.uri);
+            let position = state.client_position(&key, tp.position);
             let items = state
                 .select(&key)
-                .then(|| analysis::completion(&mut state.ws, tp.position));
+                .then(|| analysis::completion(&mut state.ws, position));
             json(serde_json::to_value(items.map(CompletionResponse::Array)))
         }
         CodeActionRequest::METHOD => {
             let p: CodeActionParams = serde_json::from_value(params).map_err(bad_params)?;
             let key = doc_key(&p.text_document.uri);
             let uri = p.text_document.uri;
+            let range = state.server_range(&key, p.range);
+            let bom = state.doc_bom(&key);
             let fixes = if state.select(&key) {
-                analysis::code_actions(&state.ws, p.range)
+                analysis::code_actions(&state.ws, range)
             } else {
                 Vec::new()
             };
             let actions: Vec<CodeActionOrCommand> = fixes
                 .into_iter()
                 .map(|f| {
+                    let edits = f
+                        .edits
+                        .into_iter()
+                        .map(|mut edit| {
+                            edit.range = range_to_client(bom, edit.range);
+                            edit
+                        })
+                        .collect();
                     CodeActionOrCommand::CodeAction(CodeAction {
                         title: f.title,
                         kind: Some(CodeActionKind::QUICKFIX),
                         edit: Some(WorkspaceEdit {
-                            changes: Some(HashMap::from([(uri.clone(), f.edits)])),
+                            changes: Some(HashMap::from([(uri.clone(), edits)])),
                             ..Default::default()
                         }),
                         ..Default::default()
@@ -1148,13 +1473,15 @@ fn request(
         InlayHintRequest::METHOD => {
             let p: InlayHintParams = serde_json::from_value(params).map_err(bad_params)?;
             let key = doc_key(&p.text_document.uri);
+            let range = state.server_range(&key, p.range);
+            let bom = state.doc_bom(&key);
             let hints: Vec<InlayHint> = match state.select(&key) {
                 false => Vec::new(),
                 true => analysis::type_hints(&state.ws)
                     .into_iter()
-                    .filter(|(r, _)| range_contains(&p.range, r.start))
+                    .filter(|(r, _)| range_contains(&range, r.start))
                     .map(|(r, label)| InlayHint {
-                        position: r.start,
+                        position: position_to_client(bom, r.start),
                         label: InlayHintLabel::String(label),
                         kind: Some(InlayHintKind::TYPE),
                         text_edits: None,
@@ -1173,12 +1500,34 @@ fn request(
             match state.select(&key) {
                 false => Ok(serde_json::Value::Null),
                 true => match analysis::format(&state.ws) {
-                    Ok(edits) => json(serde_json::to_value(edits)),
+                    Ok(edits) => {
+                        let bom = state.doc_bom(&key);
+                        let edits: Vec<_> = edits
+                            .into_iter()
+                            .map(|mut edit| {
+                                edit.range = range_to_client(bom, edit.range);
+                                edit
+                            })
+                            .collect();
+                        json(serde_json::to_value(edits))
+                    }
                     Err(e) => Err((ErrorCode::InternalError, e.to_string())),
                 },
             }
         }
         _ => Err((ErrorCode::MethodNotFound, format!("unsupported: {method}"))),
+    }
+}
+
+/// Shift a document symbol tree from compiler coordinates to the client's
+/// when the client's document starts with a BOM.
+fn shift_document_symbol(symbol: &mut lsp_types::DocumentSymbol, bom: bool) {
+    symbol.range = range_to_client(bom, symbol.range);
+    symbol.selection_range = range_to_client(bom, symbol.selection_range);
+    if let Some(children) = &mut symbol.children {
+        for child in children {
+            shift_document_symbol(child, bom);
+        }
     }
 }
 
@@ -1199,13 +1548,15 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
                 return Ok(());
             };
             let path = path.canonicalize().unwrap_or(path);
-            let text = p.text_document.text;
+            let (stripped, bom) = split_bom(&p.text_document.text);
+            let text = stripped.to_string();
             let key = doc_key(&p.text_document.uri);
             state.docs.insert(
                 key.clone(),
                 Doc {
                     path: path.clone(),
                     text: text.clone(),
+                    bom,
                     version: Some(p.text_document.version),
                 },
             );
@@ -1237,11 +1588,19 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
             // client is told to reopen — the alternative is a silent desync that
             // only a restart clears.
             let mut text = doc.text.clone();
+            let mut bom = doc.bom;
             for change in p.content_changes {
-                text = match change.range {
-                    None => change.text,
-                    Some(range) => match apply_change(&text, range, &change.text) {
-                        Some(next) => next,
+                match change.range {
+                    None => {
+                        let (next, next_bom) = split_bom(&change.text);
+                        text = next.to_string();
+                        bom = next_bom;
+                    }
+                    Some(range) => match apply_client_change(&text, bom, range, &change.text) {
+                        Some((next, next_bom)) => {
+                            text = next;
+                            bom = next_bom;
+                        }
                         None => {
                             let _ = sender.send(Message::Notification(Notification::new(
                                 LogMessage::METHOD.to_string(),
@@ -1256,7 +1615,7 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
                             return Ok(());
                         }
                     },
-                };
+                }
             }
             let path = doc.path.clone();
             let doc = state
@@ -1264,6 +1623,7 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
                 .get_mut(&key)
                 .expect("the document was just read");
             doc.text = text.clone();
+            doc.bom = bom;
             doc.version = Some(p.text_document.version);
             // A keystroke usually does not change imports: patch that module
             // in place so salsa's memoized checks survive, and rebuild the
@@ -1300,9 +1660,15 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
             // bare sync kind, which has no room to mention saving) that was
             // unobservable; advertising the save is what makes it a bug worth
             // fixing in the same change.
+            let mut republish_for_bom = false;
             if let (Some(doc), Some(text)) = (state.docs.get_mut(&key), p.text) {
-                if text != doc.text {
-                    doc.text = text;
+                let (stripped, bom) = split_bom(&text);
+                let bom_changed = bom != doc.bom;
+                if bom_changed {
+                    doc.bom = bom;
+                }
+                if stripped != doc.text {
+                    doc.text = stripped.to_string();
                     let text = doc.text.clone();
                     let patched = state
                         .ws
@@ -1311,6 +1677,11 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
                     if !patched {
                         state.rebuild();
                     }
+                } else {
+                    // The stripped content is unchanged, so the workspace
+                    // considers nothing dirty; only the BOM moved, and the
+                    // diagnostics positions still have to follow it.
+                    republish_for_bom = bom_changed;
                 }
             }
             // A save may have changed an imported file that is not open.
@@ -1327,6 +1698,14 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
             // than the one document that changed.
             if !state.ws.reload_from_disk() {
                 state.rebuild();
+            }
+            // A save is also a chance to notice a `cagara.toml` edit on
+            // clients that do not send watched-file events for it. The
+            // resolver is cheap and ignores the manifest when the editor names
+            // a dialect, so this is only a re-read when the manifest decides.
+            refresh_manifest_dialect(sender, state)?;
+            if republish_for_bom {
+                publish_doc(sender, state, &key)?;
             }
             Ok(())
         }
@@ -1346,7 +1725,10 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
             let settings = n.params.get("settings").cloned().unwrap_or_default();
             // Clearing the setting is a decision too: the project's manifest
             // becomes the answer again, exactly as it is at startup.
+            state.client_settings = Some(settings.clone());
             let (dialect, notes) = resolve_start_dialect(Some(&settings), &state.cwd);
+            // A settings change always reports its notes, even when the
+            // resolved dialect is unchanged: a misspelled value must say so.
             for note in notes {
                 note.send(sender)?;
             }
@@ -1354,14 +1736,7 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
                 return Ok(());
             }
             state.dialect = dialect;
-            // Every open document, because the answer changed for all of them. The
-            // set is the open tabs, not the tree, so this is a handful of documents —
-            // and it is a settings change, so it happens once rather than per keystroke.
-            let keys: Vec<String> = state.docs.keys().cloned().collect();
-            for key in keys {
-                publish_doc(sender, state, &key)?;
-            }
-            Ok(())
+            republish_all_docs(sender, state)
         }
         DidChangeWatchedFiles::METHOD => {
             let p: lsp_types::DidChangeWatchedFilesParams = serde_json::from_value(n.params)?;
@@ -1374,15 +1749,31 @@ fn notification(sender: &Sender<Message>, state: &mut State, n: Notification) ->
             // error on screen until the import line was touched. One rebuild adds the
             // module, and the rebuilder reads overlays first, so an unsaved buffer
             // satisfies the import as well.
-            let adds_a_module = p.changes.iter().any(|change| {
+            let mut adds_a_module = false;
+            let mut touches_loaded = false;
+            let mut manifest_changed = false;
+            for change in &p.changes {
                 let Some(path) = uri::to_path(&change.uri) else {
-                    return false;
+                    continue;
                 };
                 let path = path.canonicalize().unwrap_or(path);
-                path.is_file() && state.ws.module_for_path(&path).is_none()
-            });
-            if adds_a_module || !state.ws.reload_from_disk() {
+                if path.file_name().is_some_and(|n| n == "cagara.toml") {
+                    manifest_changed = true;
+                }
+                if path.extension().is_some_and(|e| e == "cagara")
+                    && path.is_file()
+                    && state.ws.module_for_path(&path).is_none()
+                {
+                    adds_a_module = true;
+                } else if state.ws.uses_file(&path) {
+                    touches_loaded = true;
+                }
+            }
+            if adds_a_module || (touches_loaded && !state.ws.reload_from_disk()) {
                 state.rebuild();
+            }
+            if manifest_changed {
+                refresh_manifest_dialect(sender, state)?;
             }
             Ok(())
         }
@@ -1432,7 +1823,8 @@ fn publish_doc(sender: &Sender<Message>, state: &mut State, key: &str) -> Res<()
         .parse()
         .map_err(|e| format!("invalid document URI: {e}"))?;
     let version = state.docs.get(key).and_then(|d| d.version);
-    publish(sender, uri, &state.ws, version, state.dialect)?;
+    let bom = state.doc_bom(key);
+    publish(sender, uri, &state.ws, version, state.dialect, bom)?;
     // These diagnostics were computed from the workspace as it is now, so this
     // root has nothing outstanding.
     let root = state.ws.root;
@@ -1479,7 +1871,8 @@ fn publish_dirty(sender: &Sender<Message>, state: &mut State) -> Res<()> {
             .parse()
             .map_err(|e| format!("invalid document URI: {e}"))?;
         let version = state.docs.get(&key).and_then(|d| d.version);
-        publish(sender, uri, &state.ws, version, state.dialect)?;
+        let bom = state.doc_bom(&key);
+        publish(sender, uri, &state.ws, version, state.dialect, bom)?;
     }
     Ok(())
 }
@@ -1549,6 +1942,35 @@ impl Note {
     }
 }
 
+/// Republish every open document, used when the target dialect changed and
+/// every diagnostic depends on it.
+fn republish_all_docs(sender: &Sender<Message>, state: &mut State) -> Res<()> {
+    let keys: Vec<String> = state.docs.keys().cloned().collect();
+    for key in keys {
+        publish_doc(sender, state, &key)?;
+    }
+    Ok(())
+}
+
+/// Re-read the project manifest when the client did not name a dialect.
+///
+/// A `cagara.toml` edit arrives as a watched-file event (or a save), not as a
+/// configuration notification: the editor setting did not move. Re-resolving
+/// here is what turns that event into a target change instead of leaving the
+/// session on the dialect cached at startup. When the resolved dialect does
+/// not change, nothing is republished.
+fn refresh_manifest_dialect(sender: &Sender<Message>, state: &mut State) -> Res<()> {
+    let (dialect, notes) = resolve_start_dialect(state.client_settings.as_ref(), &state.cwd);
+    if dialect == state.dialect {
+        return Ok(());
+    }
+    state.dialect = dialect;
+    for note in notes {
+        note.send(sender)?;
+    }
+    republish_all_docs(sender, state)
+}
+
 /// The target the session starts on, and what to tell the user about it.
 ///
 /// The editor's `cagara.dialect` when it names one, otherwise the nearest
@@ -1607,11 +2029,12 @@ fn publish(
     ws: &Workspace,
     version: Option<i32>,
     dialect: Dialect,
+    bom: bool,
 ) -> Res<()> {
     let diagnostics: Vec<Diagnostic> = analysis::diagnostics_with(ws, dialect)
         .into_iter()
         .map(|report| Diagnostic {
-            range: report.range,
+            range: range_to_client(bom, report.range),
             severity: Some(match report.severity {
                 cagara_hir::workspace::Severity::Error => DiagnosticSeverity::ERROR,
                 cagara_hir::workspace::Severity::Warning => DiagnosticSeverity::WARNING,
@@ -2693,7 +3116,7 @@ mod tests {
         .expect("queue");
         let t = std::thread::spawn({
             let cancelled = std::sync::Arc::new(Cancellations::default());
-            move || analyse(jobs, out, cancelled, cagara_sql::Dialect::Ansi)
+            move || analyse(jobs, out, cancelled, cagara_sql::Dialect::Ansi, None)
         });
         // The answer arrives as a response message, like every other answer
         // now that the analysis thread replies directly. Everything the burst
@@ -3684,6 +4107,175 @@ mod tests {
             .send(notify("exit", serde_json::Value::Null))
             .unwrap();
         t.join().unwrap().unwrap();
+    }
+    /// A malformed JSON payload is framed (its length is known) and therefore
+    /// skippable: the reader reports it and keeps going to the next message.
+    #[test]
+    fn a_malformed_payload_does_not_end_the_reader() {
+        fn frame(text: &str) -> Vec<u8> {
+            let mut out = format!("Content-Length: {}\r\n\r\n", text.len()).into_bytes();
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        let mut input = frame("{ not a json message");
+        input.extend(frame(
+            r#"{"jsonrpc":"2.0","method":"test/ping","params":null}"#,
+        ));
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut cursor = std::io::Cursor::new(input);
+        super::pump_reader(&mut cursor, tx);
+        let messages: Vec<Message> = rx.try_iter().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::Notification(n) if n.method == "test/ping")),
+            "the next frame must still be delivered: {messages:?}"
+        );
+    }
+
+    /// A BOM in the client's text is one UTF-16 unit in its positions but not
+    /// part of compiler source: diagnostics/ranges shift by it and incoming
+    /// positions (hover, incremental edits) are mapped back without it.
+    #[test]
+    fn a_bom_is_shifted_at_the_protocol_boundary() {
+        let src = "q = nope\n";
+        let mut plain = Editor::start();
+        plain.open(URI, src);
+        let plain_diags = plain.published(URI, SERVER_BUDGET);
+        plain.close();
+        assert!(!plain_diags.is_empty(), "fixture must have a diagnostic");
+
+        let mut bom = Editor::start();
+        bom.open(URI, &format!("\u{feff}{src}"));
+        let bom_diags = bom.published(URI, SERVER_BUDGET);
+        assert_eq!(bom_diags.len(), plain_diags.len(), "{bom_diags:?}");
+        let plain_range = &plain_diags[0]["range"];
+        let bom_range = &bom_diags[0]["range"];
+        assert_eq!(bom_range["start"]["line"], plain_range["start"]["line"]);
+        assert_eq!(
+            bom_range["start"]["character"].as_u64().expect("character"),
+            plain_range["start"]["character"]
+                .as_u64()
+                .expect("character")
+                + 1,
+            "the client counts the BOM: {bom_diags:?}"
+        );
+
+        // Hover at client columns counts the BOM: `q` is at client column 1.
+        let hover = bom.ask("textDocument/hover", Editor::at(URI, 0, 1));
+        assert!(
+            hover.to_string().contains('q'),
+            "hover at the client position must find q: {hover}"
+        );
+        bom.close();
+    }
+
+    /// An incremental edit on the first line after a BOM uses client positions;
+    /// applying it to the stripped text without the shift corrupts the line.
+    #[test]
+    fn an_edit_after_a_bom_is_applied_at_the_client_position() {
+        let mut ed = Editor::start();
+        ed.open(URI, "\u{feff}q = 1\n");
+        let _ = ed.published(URI, SERVER_BUDGET);
+        ed.client
+            .sender
+            .send(notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": URI, "version": 2 },
+                    "contentChanges": [{
+                        "range": {
+                            "start": { "line": 0, "character": 5 },
+                            "end": { "line": 0, "character": 6 }
+                        },
+                        "text": "nope"
+                    }]
+                }),
+            ))
+            .unwrap();
+        let diags = ed.published(URI, SERVER_BUDGET);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0]["range"]["start"]["line"], 0, "{diags:?}");
+        assert_eq!(
+            diags[0]["range"]["start"]["character"], 5,
+            "the diagnostic column includes the BOM: {diags:?}"
+        );
+        ed.close();
+    }
+
+    /// A `cagara.toml` watched-file event re-resolves the target instead of
+    /// leaving the startup manifest cached forever.
+    #[test]
+    fn a_manifest_change_is_re_read_and_changes_the_dialect() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let manifest = dir.path().join("cagara.toml");
+        std::fs::write(&manifest, "[defaults]\ndialect = \"postgres\"\n").unwrap();
+        let mut state = super::State::new();
+        state.cwd = dir.path().to_path_buf();
+        state.dialect = cagara_sql::Dialect::Ansi;
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let event = || {
+            Notification::new(
+                "workspace/didChangeWatchedFiles".into(),
+                json!({ "changes": [{
+                    "uri": format!("file://{}", manifest.display()),
+                    "type": 2
+                }] }),
+            )
+        };
+        super::notification(&tx, &mut state, event()).unwrap();
+        assert_eq!(state.dialect, cagara_sql::Dialect::Postgres);
+        std::fs::write(&manifest, "[defaults]\ndialect = \"mysql\"\n").unwrap();
+        super::notification(&tx, &mut state, event()).unwrap();
+        assert_eq!(state.dialect, cagara_sql::Dialect::Mysql);
+    }
+
+    /// A watched data file is part of the graph: changing its header changes
+    /// the diagnostic, and the event must publish the new (empty) set rather
+    /// than being ignored because the path is not a `.cagara` module.
+    #[test]
+    fn a_data_file_watch_event_republishes_the_query_that_reads_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("main.cagara");
+        let data = dir.path().join("data.csv");
+        let src = "q = values (csv \"data.csv\") & where (.y == \"1\")\n";
+        std::fs::write(&file, src).unwrap();
+        std::fs::write(&data, "x\n1\n").unwrap();
+        let uri = format!("file://{}", file.display());
+        let data_uri = format!("file://{}", data.display());
+        let mut ed = Editor::start();
+        ed.open(&uri, src);
+        let before = ed.published(&uri, SERVER_BUDGET);
+        assert!(!before.is_empty(), "the header has no y column: {before:?}");
+        std::fs::write(&data, "y\n1\n").unwrap();
+        ed.client
+            .sender
+            .send(notify(
+                "workspace/didChangeWatchedFiles",
+                json!({ "changes": [{ "uri": data_uri, "type": 2 }] }),
+            ))
+            .unwrap();
+        let messages = ed.notifications(SERVER_BUDGET);
+        let after = messages.iter().find_map(|m| match m {
+            Message::Notification(n)
+                if n.method == "textDocument/publishDiagnostics"
+                    && n.params["uri"] == json!(uri) =>
+            {
+                Some(
+                    n.params["diagnostics"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            }
+            _ => None,
+        });
+        assert_eq!(
+            after,
+            Some(vec![]),
+            "the changed data file must publish fixed diagnostics: {messages:?}"
+        );
+        ed.close();
     }
 }
 

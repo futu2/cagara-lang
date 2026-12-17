@@ -60,10 +60,6 @@ pub fn parse_with(input: &str, ops: &Ops) -> Parse {
         end: input.len(),
         depth: 0,
         bailed: false,
-        arm_nest: None,
-        nest: 0,
-        paren_atoms: 0,
-        stop_at_in: false,
         ops,
     };
     p.file();
@@ -133,34 +129,11 @@ struct Parser<'a> {
     /// cannot silence the next item's diagnostics. A bail is *not* necessarily a
     /// limit: unparseable input also bails to suppress the cascade.
     bailed: bool,
-    /// How many brackets are open inside the expression being parsed.
+    /// The operator table this parse uses.
     ///
-    /// This is *not* the recursion depth: `a < b` recurses for its right operand
-    /// without opening anything, and a `case` arm's condition must keep treating
-    /// `=>` as the arm's separator through that recursion. Only an opening bracket
-    /// starts a construct where `=>` means a lambda again.
-    nest: usize,
-    /// The bracket nesting a `case` arm's condition sits at, while one
-    /// is being parsed, so `cond => value` is not mistaken for a lambda (see
-    /// [`Parser::at_lambda_operand`]). A *depth* rather than a flag because the
-    /// exception is about the arm's own level: a lambda nested inside the
-    /// condition — in parentheses, in an argument — is a lambda like any other.
-    arm_nest: Option<usize>,
-    /// Are we inside a `(` … `)` expression atom, where a `:` starts a type
-    /// ascription rather than being a mistake? A count, because ascriptions nest.
-    ///
-    /// The `:` is otherwise an error inside an expression (see the `Token::Colon`
-    /// arm in [`Parser::expr`]), and that diagnostic is the right one for `x : ty
-    /// => body`. Inside parentheses the `:` is unambiguous — `(e : ty)` — so the
-    /// expression stops there and the atom reads the type.
-    paren_atoms: usize,
-    /// While parsing a `let` binding's value, an identifier spelled `in` ends
-    /// the value instead of being applied as an argument. `in` stays an
-    /// ordinary identifier otherwise (the prelude defines it as an alias of
-    /// `inList`), so this is a parse-context flag rather than a token kind.
-    /// Delimited sub-expressions temporarily clear it, so `(in)` and
-    /// `{ in = ... }` still use the name.
-    stop_at_in: bool,
+    /// Lambda and case-arm arrows are distinct tokens (`=>` and `->`), `in`
+    /// is a keyword, and `:` terminates an expression unconditionally, so the
+    /// parser needs no bracket-depth or parse-context flags.
     ops: &'a Ops,
 }
 
@@ -268,7 +241,6 @@ impl<'a> Parser<'a> {
                         | Token::PrimitiveKw
                         | Token::ImportKw
                         | Token::AsKw
-                        | Token::LetKw
                 )
             )
     }
@@ -335,23 +307,6 @@ impl<'a> Parser<'a> {
             self.peek_lex(1).map(|l| l.kind),
             Some(Token::Eq | Token::Colon)
         )
-    }
-
-    /// The contextual `in` that ends a `let` binding's value.
-    fn at_in(&self) -> bool {
-        self.peek_lex(0)
-            .is_some_and(|l| l.kind == Token::Ident && l.text == "in")
-    }
-
-    /// Run a delimited sub-expression with the let-`in` terminator disabled.
-    /// `(in)`, `{ in = ... }`, `[in]`, and `case { ... in ... }` then use the
-    /// ordinary name while an `in` outside the delimiters still ends a `let`.
-    fn without_in_stop<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = self.stop_at_in;
-        self.stop_at_in = false;
-        let out = f(self);
-        self.stop_at_in = outer;
-        out
     }
 
     fn bump(&mut self) {
@@ -494,7 +449,7 @@ impl<'a> Parser<'a> {
             if l.kind.is_trivia() {
                 continue;
             }
-            if l.line_start && matches!(l.kind, Token::Ident | Token::ImportKw | Token::LetKw) {
+            if l.line_start && matches!(l.kind, Token::Ident | Token::ImportKw) {
                 self.errors.push(ParseError {
                     offset: l.offset,
                     message: "a line starting with an identifier in column 0 begins a new \
@@ -768,33 +723,13 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// Like [`at_lambda`](Parser::at_lambda), but not at the start of a `case`
-    /// arm. `cond => value` and `p => body` are the same two tokens, so
-    /// without this an arm's condition would parse as a lambda parameter and
-    /// the arm's own `=>` would then be missing — every arm of every `case`
-    /// would be a syntax error. An arm's *value* is parsed normally, so a
-    /// lambda is still a term like any other one `=>` away.
-    fn at_lambda_operand(&self) -> bool {
-        !self.at_arm() && self.at_lambda()
-    }
-
-    /// Is the cursor at the arm's **own** level of its condition?
-    ///
-    /// `arm` records the depth it sits at, and the condition's own `expr` frame
-    /// is one deeper than that (it is the frame `descend` charges), so equality
-    /// with `arm_nest` is "at the arm's level" and anything inside a bracket is a
-    /// nested construct, where `=>` means a lambda again.
-    fn at_arm(&self) -> bool {
-        self.arm_nest.is_some_and(|d| self.nest == d)
-    }
-
     fn expr(&mut self) {
         // Bail out on runaway nesting: report once, then consume to the next
         // item boundary so the rest of the file still parses.
         if !self.descend() {
             return;
         }
-        if self.at_lambda_operand() {
+        if self.at_lambda() {
             self.lambda();
         } else {
             self.bin(0);
@@ -802,30 +737,30 @@ impl<'a> Parser<'a> {
         self.depth -= 1;
     }
 
-    /// `x => body`, or `(x : type) => body`.
+    /// `x => body`, or `(x : type) => body`. The lambda arrow `=>` is distinct
+    /// from the `->` that separates a `case` arm from its condition and from
+    /// the type arrow.
     ///
     /// The annotation sits inside parentheses because a `:` cannot otherwise
     /// tell how far it reaches: `f x : int => body` would annotate the
     /// application's result, or its last argument, or the lambda — and the bare
     /// form would only be available where an expression *starts*. Bracketing the
-    /// parameter says what is annotated and reads the same everywhere. `let`
-    /// still binds without an annotation; annotate the lambda it stands for:
-    /// `let f = (x : int) => ... in ...`.
+    /// parameter says what is annotated and reads the same everywhere. A
+    /// binding block binds without an annotation; annotate the lambda it stands
+    /// for: `{ f = (x : int) => ...; ... }`.
     fn lambda(&mut self) {
         self.start(K::Lambda);
         if self.at(Token::LParen) {
             self.bump(); // (
-            self.without_in_stop(|p| {
-                if p.at_inner(Token::Ident) {
-                    p.bump(); // parameter
-                } else {
-                    p.error("expected a lambda parameter after `(`");
-                }
-                p.expect(Token::Colon, "`:` after a lambda parameter's name");
-                p.start(K::TypeAnn);
-                p.ty();
-                p.finish();
-            });
+            if self.at_inner(Token::Ident) {
+                self.bump(); // parameter
+            } else {
+                self.error("expected a lambda parameter after `(`");
+            }
+            self.expect(Token::Colon, "`:` after a lambda parameter's name");
+            self.start(K::TypeAnn);
+            self.ty();
+            self.finish();
             self.expect(Token::RParen, "`)` after a lambda parameter's type");
         } else {
             self.bump(); // parameter
@@ -856,22 +791,8 @@ impl<'a> Parser<'a> {
                     let msg = unknown_op(l.text, self.ops);
                     self.bail_syntax(&msg);
                 }
-                // `x : ty => body` and `(x : ty) 1`: a `:` has no meaning
-                // inside an expression, and the one thing it means next to a
-                // name is a parameter's annotation. Spell the form out at the
-                // `:` itself, instead of leaving the definition to report
-                // "unexpected tokens" past the whole body.
-                if l.kind == Token::Colon {
-                    // Inside `( … )` the `:` is an ascription's separator, so the
-                    // expression stops and the atom reads the type.
-                    if self.paren_atoms == 0 {
-                        self.bail_syntax(
-                            "a lambda parameter's type annotation is written \
-                             `(x : ty) => body`",
-                        );
-                    }
-                    break;
-                }
+                // `:` is not an expression operator: it ends the expression so
+                // a parenthesised ascription can read the type after it.
                 break;
             };
             let (l_bp, r_bp) = op.precedence();
@@ -884,7 +805,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.bump();
-            if self.at_lambda_operand() {
+            if self.at_lambda() {
                 // allow `q & x => ...` style right operands
                 self.expr();
             } else {
@@ -923,54 +844,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `let name = value in body`.
-    ///
-    /// `in` is a contextual identifier: only the value position stops at it.
-    /// The AST lowering desugars the form to `(name => body) value`, so the
-    /// checker, normalizer, and SQL backend need no new expression case.
-    /// `let name = value in body`, and the same with more than one binding:
-    /// `let a = e1; b = e2 in body`.
-    ///
-    /// The bindings are one `LetExpr` node rather than nested ones, because the
-    /// tree mirrors the text: nesting would make `fmt` print the chain as
-    /// `let a = e1 in let b = e2 in body`, which is the same program written a way
-    /// the author did not write it. The lowering flattens the list into nested
-    /// applications, so nothing downstream sees a difference.
-    fn let_expr(&mut self) {
-        self.start(K::LetExpr);
-        self.bump(); // let
-        loop {
-            if self.at_inner(Token::Ident) {
-                self.bump();
-            } else {
-                self.error("expected a name after `let`");
-            }
-            self.expect(Token::Eq, "`=` after a let binding's name");
-            let outer = self.stop_at_in;
-            self.stop_at_in = true;
-            self.expr();
-            self.stop_at_in = outer;
-            // `;` continues the binding list; anything else ends it.
-            if !self.at_inner(Token::Semicolon) {
-                break;
-            }
-            self.bump();
-        }
-        if self.at_in() {
-            self.bump();
-        } else {
-            self.error("expected `in` after the let binding's value");
-        }
-        self.expr();
-        self.finish();
-    }
-
     fn atom_start(&self) -> bool {
-        if self.stop_at_in && self.at_in() {
-            return false;
-        }
         !self.at_boundary()
-            && !self.at_lambda_operand()
+            && !self.at_lambda()
             && matches!(
                 self.peek(),
                 Some(
@@ -988,7 +864,6 @@ impl<'a> Parser<'a> {
                         | Token::SqlKw
                         | Token::CaseKw
                         | Token::PrimitiveKw
-                        | Token::LetKw
                 )
             )
     }
@@ -1031,12 +906,6 @@ impl<'a> Parser<'a> {
     }
 
     fn atom(&mut self) {
-        if self.stop_at_in && self.at_in() {
-            self.error("expected the let binding's value before `in`");
-            self.start(K::ErrorNode);
-            self.finish();
-            return;
-        }
         if self.at_boundary() {
             self.error("expected an expression");
             self.start(K::ErrorNode);
@@ -1044,7 +913,6 @@ impl<'a> Parser<'a> {
             return;
         }
         match self.peek() {
-            Some(Token::LetKw) => self.let_expr(),
             Some(Token::Ident) => {
                 let cp = self.checkpoint();
                 let proj = self.adjacent_field();
@@ -1106,11 +974,7 @@ impl<'a> Parser<'a> {
             Some(Token::LParen) => {
                 self.start(K::ParenExpr);
                 self.bump();
-                self.paren_atoms += 1;
-                self.nest += 1;
-                self.without_in_stop(|p| p.expr());
-                self.nest -= 1;
-                self.paren_atoms -= 1;
+                self.expr();
                 // `(e : ty)` — a type *ascription*: the expression is checked
                 // against the type rather than inferred. The `:` cannot be part
                 // of the expression, so its presence here is unambiguous, and
@@ -1125,7 +989,13 @@ impl<'a> Parser<'a> {
                 self.expect(Token::RParen, "`)`");
                 self.finish();
             }
-            Some(Token::LBrace) => self.record(),
+            Some(Token::LBrace) => {
+                if self.brace_is_block() {
+                    self.block();
+                } else {
+                    self.record();
+                }
+            }
             Some(Token::LBracket) => self.list(),
             _ => match self.peek_lex(0) {
                 // An operator in atom position (`q = &+ {..}` without a left
@@ -1163,18 +1033,88 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether the `{` at the cursor opens a binding block rather than a
+    /// record.
+    ///
+    /// A block starts with `IDENT '='` and has a `;` at its own brace level
+    /// before the first `,` or `}`; a record has fields separated by commas or
+    /// closes after one field. Scanning to that first top-level separator needs
+    /// no expression parser and is unaffected by nested brackets or braces.
+    fn brace_is_block(&self) -> bool {
+        let mut toks = self
+            .toks
+            .iter()
+            .skip(self.pos)
+            .filter(|l| !l.kind.is_trivia());
+        if toks.next().map(|l| l.kind) != Some(Token::LBrace) {
+            return false;
+        }
+        let first = toks.next();
+        let second = toks.next();
+        if !matches!(
+            (
+                first.as_ref().map(|l| l.kind),
+                second.as_ref().map(|l| l.kind)
+            ),
+            (Some(Token::Ident), Some(Token::Eq))
+        ) {
+            return false;
+        }
+        let mut depth = 0usize;
+        for l in toks {
+            match l.kind {
+                Token::LParen | Token::LBrace | Token::LBracket => depth += 1,
+                Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
+                Token::RBrace => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                Token::Semicolon if depth == 0 => return true,
+                Token::Comma if depth == 0 => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// `{ x = e1; y = e2; body }` — a local binding block. The final expression
+    /// is the body; each binding is in scope for the bindings after it and for
+    /// the body. The braces and semicolons make this a prefix-free, `let`-free
+    /// form that shares `{` with records but is decided by [`brace_is_block`].
+    fn block(&mut self) {
+        self.start(K::BlockExpr);
+        self.bump(); // {
+        loop {
+            if self.at_inner(Token::Ident) && self.peek_lex(1).map(|l| l.kind) == Some(Token::Eq) {
+                self.bump(); // binding name
+                self.expect(Token::Eq, "`=` after a block binding's name");
+                self.expr();
+                if self.at(Token::Semicolon) {
+                    self.bump();
+                } else {
+                    self.error("expected `;` after a block binding's value");
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        self.expr();
+        self.expect(Token::RBrace, "`}` closing the block");
+        self.finish();
+    }
+
     fn record(&mut self) {
         self.start(K::RecordExpr);
-        let outer = self.stop_at_in;
-        self.stop_at_in = false;
         self.bump(); // {
-        self.nest += 1;
-        // A field is `name = expr`, or the shorthand `.name` for
-        // `name = .name`, so `select {.id, .name}` chooses columns
-        // without naming each one twice.
-        // A field name that is not a name: the same rule as an expression, said
-        // where a reader will meet it — inside a record, "expected `}`" points at
-        // the character and explains nothing.
+                     // A field is `name = expr`, or the shorthand `.name` for
+                     // `name = .name`, so `select {.id, .name}` chooses columns
+                     // without naming each one twice.
+                     // A field name that is not a name: the same rule as an expression, said
+                     // where a reader will meet it — inside a record, "expected `}`" points at
+                     // the character and explains nothing.
         if let Some(l) = self.peek_lex(0) {
             if l.kind == Token::Error && !l.text.is_ascii() && !self.at(Token::Field) {
                 let ch = l.text.chars().next().unwrap_or('?');
@@ -1203,17 +1143,12 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(Token::RBrace, "`}`");
-        self.nest -= 1;
-        self.stop_at_in = outer;
         self.finish();
     }
 
     fn list(&mut self) {
         self.start(K::ListExpr);
-        let outer = self.stop_at_in;
-        self.stop_at_in = false;
         self.bump(); // [
-        self.nest += 1;
         while !self.at(Token::RBracket) && !self.at_boundary() {
             self.expr();
             if self.at(Token::Comma) {
@@ -1223,31 +1158,25 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(Token::RBracket, "`]`");
-        self.nest -= 1;
-        self.stop_at_in = outer;
         self.finish();
     }
 
-    /// `case { cond => value; cond => value; ... }` — a multi-way
+    /// `case { cond -> value; cond -> value; ... }` — a multi-way
     /// `ifThenElse`. Braces and semicolons only: a `case` has to be usable
     /// inside a record (`select { x = case { ... } }`), so it must not share
     /// the comma or the closing brace with the record around it.
     ///
     /// Whether the arms type-check — that they agree on a result type, and
-    /// that the last one is `true =>` — is the checker's question, not the
+    /// that the last one is `true ->` — is the checker's question, not the
     /// parser's. Here an arm is only required to have the shape
-    /// `expr => expr`.
+    /// `expr -> expr`.
     fn case_expr(&mut self) {
         self.start(K::CaseExpr);
-        let outer = self.stop_at_in;
-        self.stop_at_in = false;
         self.bump(); // case
         if !self.expect(Token::LBrace, "`{` after `case`") {
-            self.stop_at_in = outer;
             self.finish();
             return;
         }
-        self.nest += 1;
         loop {
             // A name in column 0 ends the definition, so it is never an arm.
             if self.at(Token::RBrace) || self.at_boundary() {
@@ -1261,28 +1190,18 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(Token::RBrace, "`}` closing `case`");
-        self.nest -= 1;
-        self.stop_at_in = outer;
         self.finish();
     }
 
-    /// One `cond => value` arm. The separator is `=>`, the same token a lambda
-    /// uses, so no new punctuation is introduced — which is why the condition is
-    /// parsed with `arm_depth` set: at the arm's own level it must not be
-    /// treated as a lambda's parameter list.
-    ///
-    /// The marker is saved and restored rather than cleared, because an arm may
-    /// contain another `case` — including in its condition — and the inner arm
-    /// must not leave the outer one unmarked.
+    /// One `cond -> value` arm. The arrow is distinct from a lambda's `=>`, so
+    /// the condition parses as an ordinary expression and a `case` inside it or
+    /// in the value needs no context marker.
     fn arm(&mut self) {
         self.start(K::CaseArm);
-        let outer = self.arm_nest;
-        self.arm_nest = Some(self.nest);
         self.expr();
-        self.arm_nest = outer;
         if self.expect(
-            Token::FatArrow,
-            "`=>` between a case's condition and its value",
+            Token::Arrow,
+            "`->` between a case's condition and its value",
         ) {
             self.expr();
         }
@@ -1341,20 +1260,33 @@ mod tests {
     }
 
     #[test]
-    fn let_is_an_expression() {
+    fn a_brace_block_is_an_expression() {
         assert_eq!(
-            body("x = let y = 1 in y + 2"),
-            "(LetExpr y (Literal 1) in (BinExpr (NameRef y) (Literal 2)))"
+            body("x = { y = 1; y + 2 }"),
+            "(BlockExpr y (Literal 1) (BinExpr (NameRef y) (Literal 2)))"
+        );
+        // The user-facing recursive-looking chained form: each binding sees the
+        // ones above it, and the final expression is the body.
+        assert_eq!(
+            body("x = { x = 1; y = x + 1; y }"),
+            "(BlockExpr x (Literal 1) y (BinExpr (NameRef x) (Literal 1)) (NameRef y))"
         );
         assert_eq!(
-            body("x = let f = y => y + 1 in f .a"),
-            "(LetExpr f (Lambda y (BinExpr (NameRef y) (Literal 1))) in (App (NameRef f) (FieldExpr .a)))"
+            body("x = { f = y => y + 1; f .a }"),
+            "(BlockExpr f (Lambda y (BinExpr (NameRef y) (Literal 1))) (App (NameRef f) (FieldExpr .a)))"
         );
-        // `in` remains an ordinary name outside the binding's value.
+        // The record forms still parse as records.
         assert_eq!(
-            body("x = in [1, 2] .a"),
-            "(App (NameRef in) (ListExpr (Literal 1) (Literal 2)) (FieldExpr .a))"
+            body("x = { a = 1 }"),
+            "(RecordExpr (RecordField a (Literal 1)))"
         );
+        assert_eq!(
+            body("x = { a = 1, b = 2 }"),
+            "(RecordExpr (RecordField a (Literal 1)) (RecordField b (Literal 2)))"
+        );
+        assert_eq!(body("x = { .a }"), "(RecordExpr (RecordField .a))");
+        // `let` and `in` are ordinary names now, not keywords.
+        assert!(parse("x = let\n").errors.is_empty());
     }
 
     #[test]
@@ -1406,15 +1338,12 @@ mod tests {
             body("f = (x : int) => x"),
             "(Lambda x (TypeAnn (TyApp int)) (NameRef x))"
         );
-        // The bare form names the parentheses that are missing, at the `:`,
-        // rather than reporting whatever the definition ran into next.
+        // The bare form does not parse: `:` ends the expression, so the
+        // definition has leftovers instead of becoming a lambda.
         let p = parse("f = x : int => x\n");
-        assert_eq!(
-            p.errors
-                .iter()
-                .map(|e| e.message.as_str())
-                .collect::<Vec<_>>(),
-            ["a lambda parameter's type annotation is written `(x : ty) => body`"]
+        assert!(
+            !p.errors.is_empty(),
+            "a bare parameter annotation is not a lambda"
         );
         // With the arrow, both definitions parse and stay separate items.
         let p = parse("a = 1\nb = (x : int) => x\n");
@@ -1507,17 +1436,17 @@ mod tests {
         assert_eq!(p.syntax().text().to_string(), src);
     }
 
-    /// `case { cond => value; ... }`: arms separated by `;`, the whole thing
+    /// `case { cond -> value; ... }`: arms separated by `;`, the whole thing
     /// delimited by braces so it can sit inside a record.
     #[test]
     fn case_arms_are_semicolon_separated() {
         assert_eq!(
-            body("x = case { a => 1; b => 2 }"),
+            body("x = case { a -> 1; b -> 2 }"),
             "(CaseExpr (CaseArm (NameRef a) (Literal 1)) (CaseArm (NameRef b) (Literal 2)))"
         );
         // One arm, and a trailing separator.
         assert_eq!(
-            body("x = case { .a => 1; }"),
+            body("x = case { .a -> 1; }"),
             "(CaseExpr (CaseArm (FieldExpr .a) (Literal 1)))"
         );
         // An empty `case` parses; whether it has an `else` is the checker's
@@ -1525,49 +1454,34 @@ mod tests {
         assert_eq!(body("x = case {}"), "(CaseExpr)");
     }
 
-    /// A lambda nested inside a `case` arm's condition is a lambda.
+    /// A lambda inside a `case` arm's condition is a lambda.
     ///
-    /// The arm/`=>` exception is about the arm's **own** level: `cond => value`
-    /// and `p => body` are the same two tokens, so at that level the first `=>`
-    /// belongs to the arm. The marker used to apply to the whole condition
-    /// subtree instead, so a lambda one level down — in parentheses, in an
-    /// argument — was read as an arm condition and the arm's own `=>` was then
-    /// reported missing.
+    /// Arm separators are `->` and lambdas use `=>`, so the condition is parsed
+    /// as an ordinary expression and a nested lambda needs no special exception.
     #[test]
     fn a_lambda_inside_a_case_condition_is_a_lambda() {
         assert_eq!(
-            body("x = case { f (y => 1) => 2; true => 3 }"),
+            body("x = case { f (y => 1) -> 2; true -> 3 }"),
             "(CaseExpr (CaseArm (App (NameRef f) (ParenExpr (Lambda y (Literal 1)))) (Literal 2)) (CaseArm (NameRef true) (Literal 3)))"
         );
         assert_eq!(
-            body("x = case { (y => 1) => 2; true => 3 }"),
+            body("x = case { (y => 1) -> 2; true -> 3 }"),
             "(CaseExpr (CaseArm (ParenExpr (Lambda y (Literal 1))) (Literal 2)) (CaseArm (NameRef true) (Literal 3)))"
         );
     }
 
-    /// A condition whose last term is a name still ends at the arm's `=>`.
-    ///
-    /// `x > finish => false` is a well-formed lambda, so an arm's condition used
-    /// to swallow its own `=>` and the arm never ended:
-    ///
-    ///     case { x > start && x < finish => true; true => false; }
-    ///     # error: expected `=>` between a case's condition and its value
-    ///
-    /// The marker that keeps `=>` as the arm's separator compared the parser's
-    /// **recursion depth**, and a binary operator's right operand recurses without
-    /// opening anything — so by the time `finish` was reached the parser thought it
-    /// was in a nested construct and read `finish => false` as a lambda. It now
-    /// compares bracket nesting, which is the distinction that was meant: only an
-    /// opening bracket makes `=>` a lambda again.
+    /// A condition whose last term is a name still ends at the arm's `->`.
+    /// The case arrow is not an expression operator, so no bracket-depth state
+    /// is needed to separate it from a lambda's `=>`.
     #[test]
     fn a_case_condition_ends_at_its_arrow_even_after_a_name() {
         assert_eq!(
-            body("x = case { a > b && a < c => 1; true => 2 }"),
+            body("x = case { a > b && a < c -> 1; true -> 2 }"),
             "(CaseExpr (CaseArm (BinExpr (BinExpr (NameRef a) (NameRef b)) (BinExpr (NameRef a) (NameRef c))) (Literal 1)) (CaseArm (NameRef true) (Literal 2)))"
         );
         // A single comparison was always fine, and still is.
         assert_eq!(
-            body("x = case { a > b => 1; true => 2 }"),
+            body("x = case { a > b -> 1; true -> 2 }"),
             "(CaseExpr (CaseArm (BinExpr (NameRef a) (NameRef b)) (Literal 1)) (CaseArm (NameRef true) (Literal 2)))"
         );
     }
@@ -1576,11 +1490,11 @@ mod tests {
     ///
     /// The marker used to be a plain flag cleared on the way out of an inner
     /// arm, so the outer arm was left unmarked and its `=>` was parsed as a
-    /// lambda's — `case { case { true => 1 } & b => c }` lost its arm.
+    /// lambda's — `case { case { true -> 1 } & b -> c }` lost its arm.
     #[test]
     fn a_nested_case_keeps_the_outer_arms_marker() {
         assert_eq!(
-            body("x = case { case { true => 1 } & b => c }"),
+            body("x = case { case { true -> 1 } & b -> c }"),
             "(CaseExpr (CaseArm (BinExpr (CaseExpr (CaseArm (NameRef true) (Literal 1))) (NameRef b)) (NameRef c)))"
         );
     }
@@ -1592,17 +1506,17 @@ mod tests {
     #[test]
     fn case_nests_inside_records_and_arguments() {
         assert_eq!(
-            body("q = t & select { x = case { .a => 1; .b => 2 }, y = 3 }"),
+            body("q = t & select { x = case { .a -> 1; .b -> 2 }, y = 3 }"),
             "(BinExpr (NameRef t) (App (NameRef select) (RecordExpr (RecordField x (CaseExpr (CaseArm (FieldExpr .a) (Literal 1)) (CaseArm (FieldExpr .b) (Literal 2)))) (RecordField y (Literal 3)))))"
         );
         // As an argument. The parens are `ParenExpr` in the tree, which is
         // what keeps `f (case {..}) 3` an application of two arguments.
         assert_eq!(
-            body("x = f (case { a => 1; b => 2 }) 3"),
+            body("x = f (case { a -> 1; b -> 2 }) 3"),
             "(App (NameRef f) (ParenExpr (CaseExpr (CaseArm (NameRef a) (Literal 1)) (CaseArm (NameRef b) (Literal 2)))) (Literal 3))"
         );
         assert_eq!(
-            body("x = f (case { a => 1; true => 2 }) 3"),
+            body("x = f (case { a -> 1; true -> 2 }) 3"),
             "(App (NameRef f) (ParenExpr (CaseExpr (CaseArm (NameRef a) (Literal 1)) (CaseArm (NameRef true) (Literal 2)))) (Literal 3))"
         );
         // A `case` is an atom wherever an atom may stand: `{` follows it
@@ -1610,13 +1524,13 @@ mod tests {
         // `x` is applied to `.v` — the same rule that makes `f .x` an
         // application rather than a projection.
         assert_eq!(
-            body("x = f case { a => 1; true => 2 }.v"),
+            body("x = f case { a -> 1; true -> 2 }.v"),
             "(App (NameRef f) (CaseExpr (CaseArm (NameRef a) (Literal 1)) (CaseArm (NameRef true) (Literal 2))) (FieldExpr .v))"
         );
         // The value side is parsed normally, so a lambda is still a lambda
-        // there — only the condition is protected from `at_lambda`.
+        // there.
         assert_eq!(
-            body("x = case { .a => y => y + 1; true => 2 }"),
+            body("x = case { .a -> y => y + 1; true -> 2 }"),
             "(CaseExpr (CaseArm (FieldExpr .a) (Lambda y (BinExpr (NameRef y) (Literal 1)))) (CaseArm (NameRef true) (Literal 2)))"
         );
     }
@@ -1625,10 +1539,10 @@ mod tests {
     /// syntax error rather than a cascade.
     #[test]
     fn case_arms_report_their_own_mistakes() {
-        let p = parse("x = case { a => 1; b }");
+        let p = parse("x = case { a -> 1; b }");
         assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
-        assert!(p.errors[0].message.contains("`=>`"), "{:?}", p.errors);
-        let p = parse("x = case { a => 1");
+        assert!(p.errors[0].message.contains("`->`"), "{:?}", p.errors);
+        let p = parse("x = case { a -> 1");
         assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
         assert!(p.errors[0].message.contains('}'), "{:?}", p.errors);
     }
@@ -1648,7 +1562,7 @@ mod tests {
     /// must not swallow the rest of the file.
     #[test]
     fn an_unterminated_case_stops_at_the_next_definition() {
-        let src = "a = case { x => 1\nb = 2\n";
+        let src = "a = case { x -> 1\nb = 2\n";
         let p = parse(src);
         let defs: Vec<_> = p.syntax().children().collect();
         assert_eq!(defs.len(), 2, "{:?}", p.errors);
@@ -1699,7 +1613,7 @@ mod tests {
             assert!(p.errors.is_empty(), "{word} in a record: {:?}", p.errors);
         }
         // The word still introduces its own form where that form is expected.
-        assert!(parse("q = case { true => 1 }\n").errors.is_empty());
+        assert!(parse("q = case { true -> 1 }\n").errors.is_empty());
         assert!(parse("q = 1\nr : expr ?g ?r int = sql \"1\"\n")
             .errors
             .is_empty());

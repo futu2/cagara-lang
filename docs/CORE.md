@@ -130,10 +130,10 @@ apply (Table|Label, v)      = a table leaf, or a symbol argument
 apply (Values, v)           = a leaf of literal rows
 ```
 
-A local `let name = value in body` is parsed as `(name => body) value`, so it is
-an ordinary closure application: it beta-reduces here and never reaches SQL.
-Local bindings are therefore monomorphic, unlike generalized top-level
-definitions.
+A local binding block `{ name = value; ...; body }` is parsed as nested
+`(name => body) value` applications, so it is ordinary closure application: it
+beta-reduces here and never reaches SQL. Local bindings are therefore
+monomorphic, unlike generalized top-level definitions.
 
 **A literal is a label until an operation says otherwise**
 (`normalize/value.rs`, `value_at`). A string in a `symbol` position names an affix or

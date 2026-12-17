@@ -341,9 +341,6 @@ kind_table! {
         /// claims it; the lexer recognises it and scans the literal itself.
         Error,
 
-        /// `let name = value in body`. `in` remains a contextual identifier
-        /// rather than a keyword, so the prelude's `in` alias is still usable.
-        LetKw #[token("let")],
     }
 
     nodes {
@@ -389,14 +386,14 @@ kind_table! {
         SqlExpr,
         /// `primitive "name"`
         PrimitiveExpr,
-        /// `case { cond => value; ... }`
+        /// `case { cond -> value; ... }`
         CaseExpr,
-        /// `cond => value` inside a `case`
+        /// `cond -> value` inside a `case`
         CaseArm,
         /// wraps unparseable input
         ErrorNode,
-        /// `let name = value in body`
-        LetExpr,
+        /// `{ x = e; y = e; body }` — a binding block
+        BlockExpr,
     }
 }
 
@@ -431,10 +428,10 @@ mod tests {
             AndAnd OrOr EqEq NotEq Diamond LtEq GtEq Lt Gt PlusPlus Plus Minus Star Slash Percent AmpOp Op \
             QuestionQuestion Dollar Bar LParen RParen \
             LBrace RBrace LBracket RBracket Comma Eq Colon Semicolon Field LeftField RightField \
-            Ident PolyTyVar TyVar Int Float String UnterminatedString Error LetKw SourceFile ImportDecl \
+            Ident PolyTyVar TyVar Int Float String UnterminatedString Error SourceFile ImportDecl \
             Definition TypeAnn TyApp TyRecord TyField TyFun TyParen TyStr TyNat Lambda BinExpr App \
             NegExpr ParenExpr RecordExpr RecordField ListExpr NameRef Literal FieldExpr ProjExpr \
-            SqlExpr PrimitiveExpr CaseExpr CaseArm ErrorNode LetExpr";
+            SqlExpr PrimitiveExpr CaseExpr CaseArm ErrorNode BlockExpr";
         let got: Vec<String> = ALL.iter().map(|k| format!("{k:?}")).collect();
         assert_eq!(got.join(" "), expected);
     }

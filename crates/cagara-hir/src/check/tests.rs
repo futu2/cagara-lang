@@ -1024,13 +1024,13 @@ q = f 1.5
     assert!(ty_err(src, "q").is_some(), "{}", ty(src, "q"));
 }
 
-/// `case { cond => value; ... }`: like `ifThenElse`, one row and one result
+/// `case { cond -> value; ... }`: like `ifThenElse`, one row and one result
 /// type for every arm, and one phase for the whole expression.
 #[test]
 fn case_types_like_a_multi_way_if() {
     assert_eq!(
         ty(
-            "q = orders & select { b = case { .amount > 100.0 => \"big\"; .amount > 10.0 => \"mid\"; true => \"small\" } }\n",
+            "q = orders & select { b = case { .amount > 100.0 -> \"big\"; .amount > 10.0 -> \"mid\"; true -> \"small\" } }\n",
             "q"
         ),
         "query { b = string }"
@@ -1040,14 +1040,14 @@ fn case_types_like_a_multi_way_if() {
     // when it shares an arm's type with one).
     assert_eq!(
         ty(
-            "q = orders & select { b = case { .amount > 100.0 => 1; true => 0 } }\n",
+            "q = orders & select { b = case { .amount > 100.0 -> 1; true -> 0 } }\n",
             "q"
         ),
         "query { b = int }"
     );
     assert_eq!(
         ty(
-            "q = orders & select { b = case { .amount > 100.0 => 1.5; true => 0 } }\n",
+            "q = orders & select { b = case { .amount > 100.0 -> 1.5; true -> 0 } }\n",
             "q"
         ),
         "query { b = float }"
@@ -1057,7 +1057,7 @@ fn case_types_like_a_multi_way_if() {
     assert_eq!(
         ty(
             "people : query { id = int, score = int } = table \"p\" \"people\"\n\
-             q = people & select { b = case { .score > 10 => .score; true => 0 } }\n",
+             q = people & select { b = case { .score > 10 -> .score; true -> 0 } }\n",
             "q"
         ),
         "query { b = int }"
@@ -1065,7 +1065,7 @@ fn case_types_like_a_multi_way_if() {
     assert_eq!(
         ty(
             "people : query { id = int, score = int } = table \"p\" \"people\"\n\
-             q = people & select { b = case { true => 7 } }\n",
+             q = people & select { b = case { true -> 7 } }\n",
             "q"
         ),
         "query { b = int }"
@@ -1075,7 +1075,7 @@ fn case_types_like_a_multi_way_if() {
     // on type, so each is `coalesce`d — `sum` itself is a `maybe`.
     assert_eq!(
         ty(
-            "q = orders & agg { k = group .user_id, b = case { count > 3 => coalesce 0.0 (sum .amount); true => 0.0 } }\n",
+            "q = orders & agg { k = group .user_id, b = case { count > 3 -> coalesce 0.0 (sum .amount); true -> 0.0 } }\n",
             "q"
         ),
         "query { k = int, b = float }"
@@ -1083,7 +1083,7 @@ fn case_types_like_a_multi_way_if() {
     // And with `maybe` arms, the result is a `maybe`.
     assert_eq!(
         ty(
-            "q = orders & agg { k = group .user_id, b = case { count > 3 => sum .amount; true => sum .amount } }\n",
+            "q = orders & agg { k = group .user_id, b = case { count > 3 -> sum .amount; true -> sum .amount } }\n",
             "q"
         ),
         "query { k = int, b = maybe float }"
@@ -1100,14 +1100,14 @@ fn case_types_like_a_multi_way_if() {
 #[test]
 fn case_rejects_mismatched_arms() {
     let e = err(
-        "q = orders & select { b = case { .amount > 1.0 => 1; true => \"x\" } }\n",
+        "q = orders & select { b = case { .amount > 1.0 -> 1; true -> \"x\" } }\n",
         "q",
     );
     assert!(e.contains("expected int, found string"), "{e}");
     // A condition has to be a bool, and the message names the condition —
     // not the arm and not the whole case.
     let e = err(
-        "q = orders & select { b = case { .amount => 1; true => 2 } }\n",
+        "q = orders & select { b = case { .amount -> 1; true -> 2 } }\n",
         "q",
     );
     assert!(e.contains("expected bool, found float"), "{e}");
@@ -1115,7 +1115,7 @@ fn case_rejects_mismatched_arms() {
     // condition that names a column the input does not have fails here
     // rather than silently in SQL.
     let e = err(
-        "q = orders & select { b = case { .nope > 1 => 1; true => 2 } }\n",
+        "q = orders & select { b = case { .nope > 1 -> 1; true -> 2 } }\n",
         "q",
     );
     assert!(e.contains("no column `nope`"), "{e}");
@@ -1127,12 +1127,12 @@ fn case_rejects_mismatched_arms() {
     // NULL for a row no arm matches, which the arms present would type as
     // non-null. Refusing it is what keeps the result type honest.
     let e = err(
-        "q = orders & select { b = case { .amount > 1.0 => 1 } }\n",
+        "q = orders & select { b = case { .amount > 1.0 -> 1 } }\n",
         "q",
     );
     assert!(e.contains("default arm"), "{e}");
     let e = err(
-        "q = orders & select { b = case { .amount > 1.0 => 1; .amount > 2.0 => 2 } }\n",
+        "q = orders & select { b = case { .amount > 1.0 -> 1; .amount > 2.0 -> 2 } }\n",
         "q",
     );
     assert!(e.contains("default arm"), "{e}");
@@ -1151,7 +1151,7 @@ fn case_rejects_a_nullable_condition() {
     let nullable = "people : query { id = int, score = maybe int } = table \"p\" \"people\"\n";
     let e = err(
         &format!(
-            "{nullable}q = people & select {{ b = case {{ .score > 10 => 1; true => 2 }} }}\n"
+            "{nullable}q = people & select {{ b = case {{ .score > 10 -> 1; true -> 2 }} }}\n"
         ),
         "q",
     );
@@ -1163,7 +1163,7 @@ fn case_rejects_a_nullable_condition() {
     // long as every arm agrees.
     assert_eq!(
         ty(
-            &format!("{nullable}q = people & select {{ b = case {{ coalesce 0 .score > 10 => 1; true => 2 }} }}\n"),
+            &format!("{nullable}q = people & select {{ b = case {{ coalesce 0 .score > 10 -> 1; true -> 2 }} }}\n"),
             "q"
         ),
         "query { b = int }"
@@ -1176,7 +1176,7 @@ fn case_rejects_a_nullable_condition() {
 fn case_takes_the_phase_of_its_arms() {
     assert_eq!(
         ty(
-            "q = orders & agg { k = group .user_id, b = case { count > 3 => coalesce 0.0 (sum .amount); true => 0.0 } }\n",
+            "q = orders & agg { k = group .user_id, b = case { count > 3 -> coalesce 0.0 (sum .amount); true -> 0.0 } }\n",
             "q"
         ),
         "query { k = int, b = float }"
@@ -1184,7 +1184,7 @@ fn case_takes_the_phase_of_its_arms() {
     // ...which is why one does not fit in a `select` field beside plain
     // columns: the same rule that rejects `select { n = sum .amount }`.
     let e = err(
-        "q = orders & select { k = .user_id, b = case { count > 3 => coalesce 0.0 (sum .amount); true => 0.0 } }\n",
+        "q = orders & select { k = .user_id, b = case { count > 3 -> coalesce 0.0 (sum .amount); true -> 0.0 } }\n",
         "q",
     );
     assert!(e.contains("aggregate"), "{e}");
@@ -4021,7 +4021,7 @@ mod bidirectional {
     fn a_case_arm_is_checked_against_the_expected_type() {
         assert_eq!(
             ty(
-                "q = users & select { x = case { .age > 18 => \"adult\"; true => \"minor\" } }\n",
+                "q = users & select { x = case { .age > 18 -> \"adult\"; true -> \"minor\" } }\n",
                 "q"
             ),
             "query { x = string }"
@@ -4030,7 +4030,7 @@ mod bidirectional {
         // of them against one expected type enforces.
         assert!(
             ty_err(
-                "q = users & select { x = case { .age > 18 => 1; true => \"minor\" } }\n",
+                "q = users & select { x = case { .age > 18 -> 1; true -> \"minor\" } }\n",
                 "q"
             )
             .is_some(),
@@ -4241,7 +4241,7 @@ fn a_typed_node_answers_by_the_span_it_was_filed_under() {
         (
             "a case whose forks disagree on a type".into(),
             Workspace::from_source(&format!(
-                "{TABLES}q = case {{ .active => 1; true => 2.0 }}\n"
+                "{TABLES}q = case {{ .active -> 1; true -> 2.0 }}\n"
             )),
         ),
         (
@@ -4629,7 +4629,7 @@ fn exprids_are_unique_within_a_module() {
 /// settles on, and the `case` therefore does not claim a type that one of its
 /// own forks lacks.
 ///
-/// This is what made `case { c => 1; true => 2.0 }` look wrong: the `1` fork was
+/// This is what made `case { c -> 1; true -> 2.0 }` look wrong: the `1` fork was
 /// being *recorded* at its default kind `int` while the `case` resolved to
 /// `float`. The fix is not to reject the program but to record the literal at
 /// the type it was lifted to, which is what `check` now does for every checked
@@ -4639,7 +4639,7 @@ fn a_literal_fork_takes_the_cases_type() {
     // `1` beside `2.0` is one numeric type, and the literal takes it.
     assert_eq!(
         ty(
-            "q = users & select { x = case { .active => 1; true => 2.0 } }\n",
+            "q = users & select { x = case { .active -> 1; true -> 2.0 } }\n",
             "q"
         ),
         "query { x = float }"
@@ -4647,14 +4647,14 @@ fn a_literal_fork_takes_the_cases_type() {
     // The same in the other order, and with the literal in the default arm.
     assert_eq!(
         ty(
-            "q = users & select { x = case { .active => 2.0; true => 1 } }\n",
+            "q = users & select { x = case { .active -> 2.0; true -> 1 } }\n",
             "q"
         ),
         "query { x = float }"
     );
     assert_eq!(
         ty(
-            "q = users & select { x = case { .active => 1.5; true => 0 } }\n",
+            "q = users & select { x = case { .active -> 1.5; true -> 0 } }\n",
             "q"
         ),
         "query { x = float }"
@@ -4662,7 +4662,7 @@ fn a_literal_fork_takes_the_cases_type() {
     // Two integer literals stay integer.
     assert_eq!(
         ty(
-            "q = users & select { x = case { .active => 1; true => 2 } }\n",
+            "q = users & select { x = case { .active -> 1; true -> 2 } }\n",
             "q"
         ),
         "query { x = int }"
@@ -4696,7 +4696,7 @@ fn a_literal_fork_takes_the_cases_type() {
     // recorded as `float`, or the `case` is typed `float` while a fork inside it
     // says `int`.
     let ws = Workspace::from_source(&format!(
-        "{TABLES}q = users & select {{ x = case {{ .active => 1; true => 2.0 }} }}\n"
+        "{TABLES}q = users & select {{ x = case {{ .active -> 1; true -> 2.0 }} }}\n"
     ));
     let tc = check(&ws);
     assert!(tc.errors().is_empty(), "{:?}", tc.errors());
@@ -4987,19 +4987,18 @@ fn a_list_is_a_column_type() {
     .contains("type mismatch"));
 }
 
-/// `let a = e1; b = e2 in body` binds every name, each seeing the ones above it.
+/// `{ a = e1; b = e2; body }` binds every name, each seeing the ones above it.
 ///
-/// One `LetExpr` node holds the flat list rather than nesting, so `fmt` prints the
-/// chain the way it was written instead of expanding it into `let a = … in let b =
-/// … in …`. The desugaring folds from the right, which is what makes `b`'s value
-/// able to read `a`.
+/// One `BlockExpr` node holds the flat list rather than nesting, so `fmt` prints
+/// the chain the way it was written. The desugaring folds from the right, which
+/// is what makes `b`'s value able to read `a`.
 #[test]
-fn a_let_can_bind_several_names() {
+fn a_block_can_bind_several_names() {
     // One binding still works, and the row flows through it.
     assert_eq!(
         ty(
             "t : query { a = int } = table \"s\" \"t\"\n\
-             q = let s1 = t & select { y = .a + 1 } in s1 & select { z = .y * 2 }\n",
+             q = { s1 = t & select { y = .a + 1 }; s1 & select { z = .y * 2 } }\n",
             "q"
         ),
         "query { z = int }"
@@ -5008,9 +5007,7 @@ fn a_let_can_bind_several_names() {
     assert_eq!(
         ty(
             "t : query { a = int } = table \"s\" \"t\"\n\
-             q =\n\
-             \x20 let s1 = t & select { y = .a + 1 }; s2 = s1 & select { z = .y * 2 }\n\
-             \x20 in s2 & select { .z }\n",
+             q = { s1 = t & select { y = .a + 1 }; s2 = s1 & select { z = .y * 2 }; s2 & select { .z } }\n",
             "q"
         ),
         "query { z = int }"
@@ -5019,10 +5016,7 @@ fn a_let_can_bind_several_names() {
     assert_eq!(
         ty(
             "t : query { a = int } = table \"s\" \"t\"\n\
-             q =\n\
-             \x20 let s1 = t & select { y = .a + 1 }; s2 = s1 & select { z = .y * 2 }; \
-             s3 = s2 & where (.z > 0)\n\
-             \x20 in s3 & select { .z }\n",
+             q = { s1 = t & select { y = .a + 1 }; s2 = s1 & select { z = .y * 2 }; s3 = s2 & where (.z > 0); s3 & select { .z } }\n",
             "q"
         ),
         "query { z = int }"
@@ -5389,7 +5383,7 @@ fn a_reused_parameter_is_named_in_a_row_mismatch() {
 /// Its signature says `expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a`, and `?a` there is a
 /// **value** type, which is never `maybe` — so `ifThenElse p (just x) nothing` was
 /// rejected while the same program written as
-/// `case { p => just x; true => nothing }` was accepted. `case` has no such limit:
+/// `case { p -> just x; true -> nothing }` was accepted. `case` has no such limit:
 /// its arms are checked against a result type that may be `maybe`.
 ///
 /// That made the two spellings of one conditional disagree, and the disagreement
@@ -5429,7 +5423,7 @@ fn a_conditional_may_have_nullable_branches() {
     // And `case` keeps agreeing with both.
     assert_eq!(
         ty(
-            "q = users & select { n = case { true => just 1; true => nothing } }\n",
+            "q = users & select { n = case { true -> just 1; true -> nothing } }\n",
             "q"
         ),
         "query { n = maybe int }"

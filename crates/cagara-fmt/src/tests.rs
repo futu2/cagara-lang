@@ -49,9 +49,9 @@ main =
   & select {
     .id,
     bucket = case {
-      .amount > 1000.0 => \"huge\";
-      .amount > 100.0 => \"big\";
-      true => \"small\"
+      .amount > 1000.0 -> \"huge\";
+      .amount > 100.0 -> \"big\";
+      true -> \"small\"
     }
   }
 ",
@@ -81,14 +81,13 @@ fn every_construct_is_actually_reformatted() {
         // normalized, and the whole thing reformatted rather than printed as
         // written.
         (
-            "q=t&select{b=case{.a>1=>\"x\";true=>\"y\"}}\n",
-            "q = t & select { b = case { .a > 1 => \"x\"; true => \"y\" } }\n",
+            "q=t&select{b=case{.a>1->\"x\";true->\"y\"}}\n",
+            "q = t & select { b = case { .a > 1 -> \"x\"; true -> \"y\" } }\n",
         ),
-        // A `let` keeps its binding and body, with the `in` clause on one line
-        // when it fits.
+        // A binding block keeps its bindings and body on one line when it fits.
         (
-            "q=t&select{x=let y=.a in y+1}\n",
-            "q = t & select { x = let y = .a in y + 1 }\n",
+            "q=t&select{x={y=.a; y+1}}\n",
+            "q = t & select { x = { y = .a; y + 1 } }\n",
         ),
         // `infixl` / `infixr` are ordinary names now, not declarations, so a
         // line beginning with one is a plain definition and formats as one.
@@ -243,11 +242,11 @@ fn pipelines_break_per_stage() {
         "outer = { q = users & where (.age >= 18 && .active) & select { id = .id, label = upper .name, extra = .age + 1 } }\n",
         "outer = {\n  q =\n    users\n    & where (.age >= 18 && .active)\n    & select { id = .id, label = upper .name, extra = .age + 1 }\n}\n",
     );
-    // A pipeline that follows a token — here a `let`'s `in` — is not one of
-    // those: the head is not at the margin, so the stages indent under it.
+    // A pipeline inside a binding block is nested, so its stages indent under
+    // the block body.
     check(
-        "g = let y = 1 in q & where (.x == y) & limit 1 & offset 2\n",
-        "g =\n  let y = 1\n    in q\n      & where (.x == y)\n      & limit 1\n      & offset 2\n",
+        "g = { y = 1; q & where (.x == y) & limit 1 & offset 2 }\n",
+        "g =\n  {\n    y = 1;\n    q\n      & where (.x == y)\n      & limit 1\n      & offset 2\n  }\n",
     );
 }
 
@@ -275,14 +274,14 @@ fn long_cases_break_one_arm_per_line() {
     // the `case`, `}` closes the last one, and no arm is left hanging off the
     // `case {` line.
     check(
-        "q = t & select { b = case { a_very_long_condition_name_here > 1 => \"first_result\"; another_long_condition > 2 => \"second_result\"; true => \"fallback\" } }\n",
+        "q = t & select { b = case { a_very_long_condition_name_here > 1 -> \"first_result\"; another_long_condition > 2 -> \"second_result\"; true -> \"fallback\" } }\n",
         "q =
   t
   & select {
     b = case {
-      a_very_long_condition_name_here > 1 => \"first_result\";
-      another_long_condition > 2 => \"second_result\";
-      true => \"fallback\"
+      a_very_long_condition_name_here > 1 -> \"first_result\";
+      another_long_condition > 2 -> \"second_result\";
+      true -> \"fallback\"
     }
   }
 ",
@@ -290,19 +289,19 @@ fn long_cases_break_one_arm_per_line() {
     // A short one stays on one line, and a lone default arm has nothing to
     // break after however long the value is.
     check(
-        "q=t&select{b=case{.a>1=>\"x\";true=>\"y\"}}\n",
-        "q = t & select { b = case { .a > 1 => \"x\"; true => \"y\" } }\n",
+        "q=t&select{b=case{.a>1->\"x\";true->\"y\"}}\n",
+        "q = t & select { b = case { .a > 1 -> \"x\"; true -> \"y\" } }\n",
     );
     check(
-        "q = t & select { b = case { true => 1 } }\n",
-        "q = t & select { b = case { true => 1 } }\n",
+        "q = t & select { b = case { true -> 1 } }\n",
+        "q = t & select { b = case { true -> 1 } }\n",
     );
-    // An arm's own operands may break without splitting the arm: `=>` is a
+    // An arm's own operands may break without splitting the arm: `->` is a
     // fixed separator, so `cond` and `value` stay on either side of it.
     let out = fmt(
-        "q = t & select { b = case { .a_very_long_column_name > 1 => upper (concat \"a\" (concat \"b\" .name)); true => \"y\" } }\n",
+        "q = t & select { b = case { .a_very_long_column_name > 1 -> upper (concat \"a\" (concat \"b\" .name)); true -> \"y\" } }\n",
     );
-    assert!(out.contains("=> upper"), "{out}");
+    assert!(out.contains("-> upper"), "{out}");
 }
 
 /// A `case` written one arm per line — the form the language reference and
@@ -314,9 +313,9 @@ fn a_case_written_one_arm_per_line_is_canonical() {
   t
   & select {
     b = case {
-      .amount > 1000.0 => \"huge\";
-      .amount > 100.0 => \"big\";
-      true => \"small\"
+      .amount > 1000.0 -> \"huge\";
+      .amount > 100.0 -> \"big\";
+      true -> \"small\"
     }
   }
 ";
@@ -325,14 +324,14 @@ fn a_case_written_one_arm_per_line_is_canonical() {
     // Written flat, but too long for one line: the whole case breaks, arms
     // indented under `case` and `}` closing the last arm, not hanging off it.
     check(
-        "q = t & select { b = case { .amount_in_cents >= 1000000 => \"huge\"; .amount_in_cents >= 100000 => \"big\"; true => \"small\" } }\n",
+        "q = t & select { b = case { .amount_in_cents >= 1000000 -> \"huge\"; .amount_in_cents >= 100000 -> \"big\"; true -> \"small\" } }\n",
         "q =
   t
   & select {
     b = case {
-      .amount_in_cents >= 1000000 => \"huge\";
-      .amount_in_cents >= 100000 => \"big\";
-      true => \"small\"
+      .amount_in_cents >= 1000000 -> \"huge\";
+      .amount_in_cents >= 100000 -> \"big\";
+      true -> \"small\"
     }
   }
 ",
@@ -340,24 +339,24 @@ fn a_case_written_one_arm_per_line_is_canonical() {
     // Broken, an over-long arm is laid out on its own line; its `&&` chain
     // stays on that line, since an arm belongs together.
     let out = fmt(
-        "v = case { .a_very_long_condition_name_here > 1 => 2; .b_very_long_column_name_x > 2 && .c_also_long > 3 => 4; true => 5 }\n",
+        "v = case { .a_very_long_condition_name_here > 1 -> 2; .b_very_long_column_name_x > 2 && .c_also_long > 3 -> 4; true -> 5 }\n",
     );
     assert_eq!(
         out,
         "v =
   case {
-    .a_very_long_condition_name_here > 1 => 2;
-    .b_very_long_column_name_x > 2 && .c_also_long > 3 => 4;
-    true => 5
+    .a_very_long_condition_name_here > 1 -> 2;
+    .b_very_long_column_name_x > 2 && .c_also_long > 3 -> 4;
+    true -> 5
   }
 "
     );
     // An arm's own `&&` chain is part of the arm: it stays on the arm's line
     // and does not open lines of its own at the arms' level.
     let out = fmt(
-        "v = case { .a_very_long_condition_name_here > 1 => .some_long_name && .another_long_name && .third_long_name; true => 5 }\n",
+        "v = case { .a_very_long_condition_name_here > 1 -> .some_long_name && .another_long_name && .third_long_name; true -> 5 }\n",
     );
-    assert!(out.contains("=> .some_long_name"), "{out}");
+    assert!(out.contains("-> .some_long_name"), "{out}");
     // The body moved down, so the closing brace is indented with the `case`,
     // and it closes the last arm on its own line.
     assert!(out.trim_end().ends_with("\n  }"), "{out}");
@@ -371,33 +370,33 @@ fn case_comments_and_trailing_semicolons_keep_their_place() {
     // Indentation follows the layout, not the input: a `case` over several
     // lines is laid out over them, here inside a two-stage pipeline.
     check(
-        "q = t & select {\n    b = case {\n        .a > 1 => 1;  -- low\n        .a > 10 => 10; -- high\n        true => 0\n    }\n}\n",
+        "q = t & select {\n    b = case {\n        .a > 1 -> 1;  -- low\n        .a > 10 -> 10; -- high\n        true -> 0\n    }\n}\n",
         "q =
   t
   & select {
     b = case {
-      .a > 1 => 1; -- low
-      .a > 10 => 10; -- high
-      true => 0
+      .a > 1 -> 1; -- low
+      .a > 10 -> 10; -- high
+      true -> 0
     }
   }
 ",
     );
     check(
-        "q = case {\n  -- why\n  .a => 1; true => 2 }\n",
-        "q =\n  case {\n    -- why\n    .a => 1;\n    true => 2\n  }\n",
+        "q = case {\n  -- why\n  .a -> 1; true -> 2 }\n",
+        "q =\n  case {\n    -- why\n    .a -> 1;\n    true -> 2\n  }\n",
     );
     // A trailing `;` on a flat case is kept, and never left to open a line
     // when the case breaks.
-    check("q = case { .a => 1; }\n", "q = case { .a => 1; }\n");
+    check("q = case { .a -> 1; }\n", "q = case { .a -> 1; }\n");
     check(
-        "q = case { a_very_long_condition_name_here > 1 => \"first\"; another_long_condition_name > 2 => \"second\"; }\n",
-        "q =\n  case {\n    a_very_long_condition_name_here > 1 => \"first\";\n    another_long_condition_name > 2 => \"second\";\n  }\n",
+        "q = case { a_very_long_condition_name_here > 1 -> \"first\"; another_long_condition_name > 2 -> \"second\"; }\n",
+        "q =\n  case {\n    a_very_long_condition_name_here > 1 -> \"first\";\n    another_long_condition_name > 2 -> \"second\";\n  }\n",
     );
     // Blank lines inside a case do not survive, but no arm is lost: the
     // arms that fit on one line do.
-    let out = fmt("q = case {\n  .a => 1;\n\n\n  true => 2\n}\n");
-    assert_eq!(out, "q = case { .a => 1; true => 2 }\n");
+    let out = fmt("q = case {\n  .a -> 1;\n\n\n  true -> 2\n}\n");
+    assert_eq!(out, "q = case { .a -> 1; true -> 2 }\n");
 }
 
 /// `name = a => body` is on one line when it fits, however it was written:
@@ -465,18 +464,18 @@ fn an_annotated_parameter_stays_with_its_arrow() {
 #[test]
 fn a_case_nests_like_any_braced_expression() {
     check(
-        "u = f case { .a => 1; true => 2 }\n",
-        "u = f case { .a => 1; true => 2 }\n",
+        "u = f case { .a -> 1; true -> 2 }\n",
+        "u = f case { .a -> 1; true -> 2 }\n",
     );
     // The nested `case` is an expression like any other, so it keeps its own
     // one-line shape here: an arm does not break because the arm it is in
     // does, and it never puts its `}` on the outer arm's line.
     check(
-        "v = case { .a => case { .b_very_long_name_one > 1 => \"x\"; .b_very_long_name_two > 2 => \"y\"; true => \"z\" }; true => \"fallback value here\" }\n",
+        "v = case { .a -> case { .b_very_long_name_one > 1 -> \"x\"; .b_very_long_name_two > 2 -> \"y\"; true -> \"z\" }; true -> \"fallback value here\" }\n",
         "v =
   case {
-    .a => case { .b_very_long_name_one > 1 => \"x\"; .b_very_long_name_two > 2 => \"y\"; true => \"z\" };
-    true => \"fallback value here\"
+    .a -> case { .b_very_long_name_one > 1 -> \"x\"; .b_very_long_name_two > 2 -> \"y\"; true -> \"z\" };
+    true -> \"fallback value here\"
   }
 ",
     );
@@ -489,23 +488,23 @@ fn a_case_nests_like_any_braced_expression() {
 #[test]
 fn a_long_case_body_moves_to_an_indented_line() {
     check(
-        "x = case { .a_very_long_condition_name > 1 => \"first_result\"; .b_another_long_condition > 2 => \"second\"; true => \"fallback\" }\n",
+        "x = case { .a_very_long_condition_name > 1 -> \"first_result\"; .b_another_long_condition > 2 -> \"second\"; true -> \"fallback\" }\n",
         "x =
   case {
-    .a_very_long_condition_name > 1 => \"first_result\";
-    .b_another_long_condition > 2 => \"second\";
-    true => \"fallback\"
+    .a_very_long_condition_name > 1 -> \"first_result\";
+    .b_another_long_condition > 2 -> \"second\";
+    true -> \"fallback\"
   }
 ",
     );
     // Shorter than the width: the body stays where it is, on one line.
     check(
-        "x = case { .a > 1 => \"x\"; true => \"y\" }\n",
-        "x = case { .a > 1 => \"x\"; true => \"y\" }\n",
+        "x = case { .a > 1 -> \"x\"; true -> \"y\" }\n",
+        "x = case { .a > 1 -> \"x\"; true -> \"y\" }\n",
     );
     // A record field keeps `b = case {` however long the case is.
     let out = fmt(
-        "q = t & select { b = case { .amount_in_cents >= 1000000 => \"huge\"; .amount_in_cents >= 100000 => \"big\"; true => \"small\" } }\n",
+        "q = t & select { b = case { .amount_in_cents >= 1000000 -> \"huge\"; .amount_in_cents >= 100000 -> \"big\"; true -> \"small\" } }\n",
     );
     assert!(out.contains("b = case {"), "{out}");
     assert_eq!(fmt(&out), out, "not idempotent:\n{out}");
@@ -551,20 +550,19 @@ fn a_lambda_pipeline_body_moves_down_between_its_peers() {
     );
 }
 
-/// A `let` is a block, not a tail on the `=` / `=>` line. Hugged to the arrow,
-/// `value => let weighted =` stayed on the arrow's line while the binding's
-/// value and its `in` clause broke one level in from the definition: the three
-/// parts of the binding sat in three places, and the `let` read as a word on
-/// the definition's line rather than as the head of a block. Moved down whole,
-/// `let`, its value and `in` each get a column and the block hangs off the
-/// `=` / `=>` it belongs to.
+/// A binding block is a block, not a tail on the `=` / `=>` line. Hugged to the
+/// arrow, `value => {` stayed on the arrow's line while the binding's value broke
+/// one level in: the parts of the binding sat in different places and the block
+/// read as a word on the definition's line. Moved down whole, `{`, the bindings
+/// and `}` each get a column and the block hangs off the `=` / `=>` it belongs to.
 #[test]
-fn a_long_let_moves_its_block_to_an_indented_line() {
-    // The reported case: a checksum over 17 weighted digits. `let weighted =`
-    // opens the block, the sum indents under it, and `in` rejoins the value's
-    // column.
+fn a_long_block_moves_to_an_indented_line() {
+    // The reported case: a checksum over 17 weighted digits. `weighted =` opens
+    // the block, the sum indents under it, and the body rejoins the block's
+    // own column.
     check(
-        "account_no_with_check_digit = value => let weighted =
+        "account_no_with_check_digit = value => {
+  weighted =
   toInt (substring 1 1 value) * 11
     + toInt (substring 2 1 value) * 13
     + toInt (substring 3 1 value) * 17
@@ -581,12 +579,13 @@ fn a_long_let_moves_its_block_to_an_indented_line() {
     + toInt (substring 14 1 value) * 61
     + toInt (substring 15 1 value) * 67
     + toInt (substring 16 1 value) * 71
-    + toInt (substring 17 1 value) * 73
-  in value ++ lpad 2 \"0\" (toString (97 - weighted % 97))
+    + toInt (substring 17 1 value) * 73;
+  value ++ lpad 2 \"0\" (toString (97 - weighted % 97))
+}
 ",
         "account_no_with_check_digit = value =>
-  let weighted =
-    toInt (substring 1 1 value) * 11
+  {
+    weighted = toInt (substring 1 1 value) * 11
       + toInt (substring 2 1 value) * 13
       + toInt (substring 3 1 value) * 17
       + toInt (substring 4 1 value) * 19
@@ -602,26 +601,26 @@ fn a_long_let_moves_its_block_to_an_indented_line() {
       + toInt (substring 14 1 value) * 61
       + toInt (substring 15 1 value) * 67
       + toInt (substring 16 1 value) * 71
-      + toInt (substring 17 1 value) * 73
-    in value ++ lpad 2 \"0\" (toString (97 - weighted % 97))
+      + toInt (substring 17 1 value) * 73;
+    value ++ lpad 2 \"0\" (toString (97 - weighted % 97))
+  }
 ",
     );
-    // A binding that fits is left alone, whether or not the whole `let` fits:
-    // only where the block starts is the formatter's business.
-    check("x = let y = 1 in y\n", "x = let y = 1 in y\n");
+    // A binding block that fits is left on one line.
+    check("x = { y = 1; y }\n", "x = { y = 1; y }\n");
     check(
-        "y2 = let a = 1 in let b = 2 in a + b\n",
-        "y2 = let a = 1 in let b = 2 in a + b\n",
+        "y2 = { a = 1; { b = 2; a + b } }\n",
+        "y2 = { a = 1; { b = 2; a + b } }\n",
     );
     // A record field hangs the block under the field's `=` the same way, and
     // the field's `,` stays on the block's last line.
     check(
-        "q = t & select { total = let base = .amount_here * 1.2 + .shipping_cost * 1.08 + .tax_rate_value * 1.19 in base + 1.0, other_field = .base }\n",
+        "q = t & select { total = { base = .amount_here * 1.2 + .shipping_cost * 1.08 + .tax_rate_value * 1.19; base + 1.0 }, other_field = .base }\n",
         "q =
   t
   & select {
     total =
-      let base = .amount_here * 1.2 + .shipping_cost * 1.08 + .tax_rate_value * 1.19 in base + 1.0,
+      { base = .amount_here * 1.2 + .shipping_cost * 1.08 + .tax_rate_value * 1.19; base + 1.0 },
     other_field = .base
   }
 ",

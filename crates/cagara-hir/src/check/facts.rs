@@ -198,7 +198,7 @@ mod tests {
 
         // A `case`: each arm's condition before its value, arms in order.
         // Arms are `;`-separated (see `cagara-syntax`'s `case_arms_are_semicolon_separated`).
-        let ws = Workspace::from_source("q = case { a => 1; b => 2 }\n");
+        let ws = Workspace::from_source("q = case { a -> 1; b -> 2 }\n");
         let body = &ws.modules[ws.root].module.defs[0].body;
         let ExprKind::Case(arms) = &body.kind else {
             panic!("the body should be a case");

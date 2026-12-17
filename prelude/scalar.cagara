@@ -201,14 +201,14 @@ ifThenElse : expr ?g ?r bool -> expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a 
 --- `maybe`. `case` has no such limit — its arms are checked against a result type
 --- that may be `maybe` — so the two spellings disagreed, and
 --- `ifThenElse p (just x) nothing` was rejected while
---- `case { p => just x; true => nothing }` was accepted.
+--- `case { p -> just x; true -> nothing }` was accepted.
 ifThenElse : expr ?g ?r bool
     -> expr ?g ?r (maybe ?a)
     -> expr ?g ?r (maybe ?a)
     -> expr ?g ?r (maybe ?a) = sql "CASE WHEN $1 THEN $2 ELSE $3 END"
 
 --- Case-style alias of `ifThenElse`, for reading a chain as if/else. Multi-way
---- conditionals are written with the `case { p => a; ... }` form instead.
+--- conditionals are written with the `case { p -> a; ... }` form instead.
 caseWhen : expr col ?r bool -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r ?a = ifThenElse
 
 caseWhen : expr col ?r bool
@@ -222,7 +222,6 @@ inList : list ?a -> expr col ?r ?a -> expr col ?r bool = primitive "__in"
 
 --- `in` is `inList`, under the name a use site reads better with:
 --- `in [1, 2, 3] .status`.
-in : list ?a -> expr col ?r ?a -> expr col ?r bool = inList
 
 --- Boolean negation.
 not : expr ?g ?r bool -> expr ?g ?r bool = sql "NOT $1"

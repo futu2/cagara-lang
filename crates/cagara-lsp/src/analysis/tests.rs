@@ -720,29 +720,29 @@ fn hover_shows_a_literal_at_its_signature_type() {
 fn case_arms_are_reachable_by_hover_and_definition() {
     let src = "users : query { id = int, score = float } = table \"p\" \"users\"\n\
                    adult = .score >= 18\n\
-                   q = users & select { b = case { adult => .score; true => 0.0 } }\n";
+                   q = users & select { b = case { adult -> .score; true -> 0.0 } }\n";
     let ws = Workspace::open_with(Path::new("/nonexistent/main.cagara"), src.to_string());
     // The condition is a name use, resolved to its definition.
-    let h = hover(&ws, at_in(src, "adult =>", 2)).unwrap_or_default();
+    let h = hover(&ws, at_in(src, "adult ->", 2)).unwrap_or_default();
     assert!(h.contains("adult"), "{h}");
-    let d = definition(&ws, at_in(src, "adult =>", 2));
+    let d = definition(&ws, at_in(src, "adult ->", 2));
     assert_eq!(d.len(), 1, "{d:?}");
     // The value half is an expression over the row, so its column hovers.
-    let h = hover(&ws, at_in(src, "=> .score", 4)).unwrap_or_default();
+    let h = hover(&ws, at_in(src, "-> .score", 4)).unwrap_or_default();
     assert!(h.contains(".score : expr ?g ?r float"), "{h}");
     // Both halves are recorded as references to what they name.
-    let rs = references(&ws, at_in(src, "adult =>", 2), false);
+    let rs = references(&ws, at_in(src, "adult ->", 2), false);
     assert!(!rs.is_empty(), "the condition is a use of `adult`");
 }
 
-/// A `let` binding is a local name for hover, go-to-definition,
+/// A binding block is a local name for hover, go-to-definition,
 /// references, and completion. The AST desugars it to a lambda whose span
-/// starts at the binding name and ends at the `let`, which is the scope the
+/// starts at the binding name and ends at the block, which is the scope the
 /// walk needs.
 #[test]
-fn let_bindings_hover_and_navigate() {
+fn block_bindings_hover_and_navigate() {
     let src = "users : query { id = int, age = int } = table \"p\" \"users\"\n\
-                   q = users & select { x = let age2 = .age in age2 + 1 }\n";
+                   q = users & select { x = { age2 = .age; age2 + 1 } }\n";
     let mut ws = Workspace::open_with(Path::new("/nonexistent/main.cagara"), src.to_string());
     let use_pos = at_in(src, "age2 + 1", 0);
     let h = hover(&ws, use_pos).unwrap_or_default();
@@ -750,12 +750,12 @@ fn let_bindings_hover_and_navigate() {
     assert!(h.contains("int"), "{h}");
     let d = definition(&ws, use_pos);
     assert_eq!(d.len(), 1, "{d:?}");
-    let decl = src.find("let age2").expect("binding text") + 4;
+    let decl = src.find("age2 = .age").expect("binding text");
     assert_eq!(d[0].1.start, Positions::new(src).position(decl));
     let rs = references(&ws, use_pos, true);
     assert_eq!(rs.len(), 2, "binding and use: {rs:?}");
     // Completion inside the body sees the binding.
-    let p = Positions::new(src).position(src.find("in age2").expect("body text") + 3);
+    let p = Positions::new(src).position(src.find("age2 + 1").expect("body text"));
     let labels: Vec<String> = completion(&mut ws, p)
         .into_iter()
         .map(|i| i.label)
@@ -1321,13 +1321,13 @@ fn column_completion_while_typing() {
 #[test]
 fn column_completion_inside_a_case_arm() {
     let src = "users : query { id = int, age = int } = table \"p\" \"users\"\n\
-                   a = users & select { b = case { .age >= 18 => .id; true => .id } }\n";
+                   a = users & select { b = case { .age >= 18 -> .id; true -> .id } }\n";
     let at = |needle: &str, within: usize| at_in(src, needle, within);
     // The condition half completes from the input row, in table order.
     assert_eq!(fields(src, at(".age >= 18", 3)), ["id", "age"]);
     // The value half completes from the same row, in the order the arms
     // first named its columns.
-    assert_eq!(fields(src, at("18 => .id", 8)), ["id", "age"]);
+    assert_eq!(fields(src, at("18 -> .id", 8)), ["id", "age"]);
 }
 
 #[test]

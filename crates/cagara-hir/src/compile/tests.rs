@@ -243,7 +243,7 @@ fn direct_plain_select_uses_production_normalizer() {
          frameStart : { at = string, offset = int } = preceding 2\n\
          running : { unit = string, start = { at = string, offset = int }, end = { at = string, offset = int } } = frameRows frameStart currentRow\n\
          q = users & select { id = .id, next = .id + 1, name = upper .name, tag = \"active\", \
-             case_name = case { .id > 0 => .name; true => \"unknown\" }, \
+             case_name = case { .id > 0 -> .name; true -> \"unknown\" }, \
              total = over { partition = [], order = [asc .id], frame = running } (sum .id) }\n",
     );
     let tc = crate::check::check(&ws);
@@ -320,7 +320,7 @@ fn direct_plain_order_uses_production_normalizer() {
 #[test]
 fn direct_plain_where_uses_production_normalizer() {
     let ws = Workspace::from_source(
-        "users : query { id = int, age = int, name = string } = table \"public\" \"users\"\nq = users & where (in [18, 21] .age && .name != \"guest\")\n",
+        "users : query { id = int, age = int, name = string } = table \"public\" \"users\"\nq = users & where (inList [18, 21] .age && .name != \"guest\")\n",
     );
     let tc = crate::check::check(&ws);
     assert!(tc.errors().is_empty(), "{:?}", tc.errors());
@@ -1762,7 +1762,7 @@ fn all_query_forms_compile_without_a_gap() {
         ),
         (
             "a case",
-            "q = users & select { x = case { .age > 1 => \"a\"; true => \"b\" } }\n",
+            "q = users & select { x = case { .age > 1 -> \"a\"; true -> \"b\" } }\n",
         ),
         (
             "a pipeline",
@@ -1814,7 +1814,7 @@ fn the_normalized_route_handles_every_construct() {
         "q = users & select { x = (trim >>> upper) .name }\n",
         "q = users & select { x = (f => upper f) .name }\n",
         "q = users & select { x = ifThenElse .active 1 2 }\n",
-        "q = users & select { x = case { .id > 1 => \"a\"; true => \"b\" } }\n",
+        "q = users & select { x = case { .id > 1 -> \"a\"; true -> \"b\" } }\n",
         // Aliases, chains of them, and an alias used as a value.
         "f = upper\nq = users & select { x = f .name }\n",
         "f = upper\ng = f\nq = users & select { x = g .name }\n",

@@ -103,7 +103,7 @@ literals, types, modules, or custom SQL matter.
 
 1. **A file is imports and definitions only.** Each item is `name = expression`, optionally
    `name : type = expression`. There are no statements and no `return`; local values use
-   `let name = value in body` (§4.1.1). A top-level `;` ends an item; `;` also separates `case`
+   `{ name = value; body }` (§4.1.1). A top-level `;` ends an item; `;` also separates `case`
    arms (§4.5).
 2. **Indentation is structural.** A definition header (`name =` or `name : type =`) in **column 0**
    starts a new definition. A column-0 identifier that is not a header is treated as a
@@ -134,7 +134,7 @@ literals, types, modules, or custom SQL matter.
 11. **`[..]` is both a key list and a `list a` value.** As a key list it is what `order`, a window
     spec's `partition`/`order`, and `arrayAggBy`'s order take. As a value it is a `list a`, so it can
     be selected, compared, combined with `<>`, passed to the list functions (§4.7), or given as the
-    literal member list of `inList`/`in` — and `list` is a type the language has.
+    literal member list of `inList` — and `list` is a type the language has.
 12. **`main` is the entry point and must be a `query`.** A scalar `main = 1` is rejected; omit
     `main` if the file is a library. `--only name` can still compile another definition.
 13. **A lambda parameter is monomorphic, and its first use settles it.** If a parameter reads a row
@@ -342,11 +342,10 @@ qualified   := name '.' name               e.g. schema.users  (no space around t
 ```
 
 Names are case-sensitive. A column name must match `[A-Za-z_][A-Za-z0-9_]*`; quoted column names are
-not representable. `import`, `as`, `sql`, `primitive`, `case`, and `let` are keywords only where a
-keyword is expected; they are legal field names (`.case`, `{ case = int }`). `in` is a contextual
-identifier: it ends a `let` binding's value, but remains the prelude's `inList` alias elsewhere.
-`true` and `false` are boolean literals, and `nothing` is the `NULL` literal; none of them is a
-name.
+not representable. `import`, `as`, `sql`, `primitive`, and `case` are keywords only where a keyword
+is expected; they are legal field names (`.case`, `{ case = int }`). `let` and `in` are
+ordinary names again. `true` and `false` are boolean literals, and `nothing` is the `NULL`
+literal; none of them is a name.
 
 ### 2.2 Literals
 
@@ -389,10 +388,9 @@ ty_field    := field_name '=' type
 
 TYVAR       := '?' IDENT | '??' IDENT       -- `??` markers may also appear in definition signatures and lambda parameter types (§4.1)
 
-expr        := lambda | let_expr | binary
+expr        := lambda | binary
 lambda      := IDENT '=>' expr
              | '(' IDENT ':' type ')' '=>' expr
-let_expr    := 'let' IDENT '=' expr 'in' expr
 binary      := unary (OP binary)?          -- precedence per §4.2
 unary       := '-' unary | application
 application := atom+
@@ -400,20 +398,25 @@ atom        := IDENT ('.' name)*
              | INT | FLOAT | STRING
              | '.name' | '.<name' | '.>name'
              | '(' expr ')' | '(' expr ':' type ')'     -- ascription; `param` uses it
-             | '{' fields? '}'
+             | '{' fields? '}'                          -- record
+             | '{' binding (';' binding)* ';' expr '}'  -- local binding block
              | '[' (expr (',' expr)* ','?)? ']'
              | 'sql' STRING
              | 'primitive' STRING
              | 'case' '{' arm (';' arm)* ';'? '}'
-             | let_expr
 fields      := (IDENT '=' expr | '.' name) (',' ...)* ','?
-arm         := expr '=>' expr
+binding     := IDENT '=' expr
+arm         := expr '->' expr
 ```
 
 Application binds tighter than every operator. `f a b` applies left to right. There are no call
 parentheses: write `coalesce 0 .x`, never `coalesce(0, .x)`. Parentheses carry two other forms:
 `(e : ty)` is a type ascription (§4.7), and `(param "name" : t)` is the ascription of the prelude's
-`param` (§5.1.3). `(x : ty) => body` is an annotated lambda parameter, not an ascription.
+`param` (§5.1.3). `(x : ty) => body` is an annotated lambda parameter, not an ascription. A lambda
+arrow is `=>`; a `case` arm and a function type use `->`. A brace group is a record when its
+fields are comma-separated (or a single `name = value` / `.name` field), and a binding block when it
+starts with `name = value;` and ends with a final expression; the `;` or `,` after the first value
+decides, and nested braces make the choice local.
 
 ---
 
@@ -513,8 +516,8 @@ atLeast = (least : expr ?g ?r int) => q => where (.age >= least) q
 main = users & onlyAdults & atLeast 21 & select { .id, .name }
 ```
 
-`let` still binds without an annotation; write the lambda it stands for when a local needs a type:
-`let f = (x : expr ?g ?r int) => x + 1 in f .id`. A bare `(x : int)` is a value parameter and
+A binding block binds without an annotation; write the lambda it stands for when a local needs a type:
+`{ f = (x : expr ?g ?r int) => x + 1; f .id }`. A bare `(x : int)` is a value parameter and
 cannot read the row, so applying it to `.id` is a type error.
 
 A parameter is monomorphic, and its first use settles it. If that use reads a row, the parameter is
@@ -557,29 +560,35 @@ result has no mention to freshen.
 
 ### 4.1.1 Local bindings
 
-`let name = value in body` names an intermediate expression. The binding is lexical and
-monomorphic, and it is inlined at compile time, so it adds no SQL stage:
+A binding block names intermediate expressions. It uses the same braces as a record, with
+semicolon-separated bindings followed by the final body expression:
 
 ```cagara
 users : query { id = int, amount = float } = table "public" "users"
 
 main = users & select {
     .id,
-    total = let base = .amount * 1.2 in base + 1.0,
-    doubled = let x = .id in x + x
+    total = { base = .amount * 1.2; base + 1.0 },
+    doubled = { x = .id; x + x }
   }
 ```
 
-The value is evaluated in the surrounding row/phase context. The body can use the name any number
-of times; a `let` cannot refer to itself (there is no `let rec`). Nested forms work:
+The form is `{ name = value; ...; body }`. The bindings are lexical and monomorphic, and they are
+inlined at compile time, so they add no SQL stage. Each binding sees the bindings above it; a
+binding cannot refer to itself or to a later binding (there is no recursive binding block). Nested
+blocks work:
 
 ```text
-let x = 1 in let y = 2 in x + y
+{ x = 1; { y = 2; x + y } }
 ```
 
+A record uses commas between fields (`{ id = .id, total = .amount }`), while a binding block uses
+`;` after each binding; when the first item is `name = value`, the first top-level `;` or `,`/`}`
+after its value decides which form it is.
+
 Because the binding is monomorphic, a helper that must be used at two different types should stay a
-top-level definition (top-level definitions are generalized). Use `let` for intermediate values and
-for keeping a computation in one projection.
+top-level definition (top-level definitions are generalized). Use a binding block for intermediate
+values and for keeping a computation in one projection.
 
 ### 4.2 Operators and precedence
 
@@ -634,7 +643,7 @@ second `select`/`update` stage instead.
 `[a, b, c]` is **both** a key list and a `list a` value:
 
 - Where keys are expected, it is a key list: `order [asc .a, desc .b]`, a window spec's
-  `{ partition = [.user_id], order = [asc .ts] }`, and `arrayAggBy`'s order. `inList`/`in` take a
+  `{ partition = [.user_id], order = [asc .ts] }`, and `arrayAggBy`'s order. `inList` take a
   literal list *value*, not a key list: `inList [1, 2, 3] .id` works, while `inList .xs .id` fails
   (`expected list ?a, found expr …`).
 - Where a value is expected, it is a `list a` — `list int`, `list string` and so on — so it can be
@@ -657,9 +666,9 @@ array type refuses *that construct* at compile time (see §4.7).
 `ifThenElse cond then else` compiles to a searched `CASE`. Both values must have the same type, and
 the condition must be a non-null `bool`.
 
-`case { cond => value; ...; true => value }` is the multi-way form. Arms are separated by `;`, not
+`case { cond -> value; ...; true -> value }` is the multi-way form. Arms are separated by `;`, not
 `,`; the whole expression is braced so it nests inside records and arguments. The final arm must be
-literally `true => value`; it is the required default.
+literally `true -> value`; it is the required default.
 
 ```cagara
 orders : query { id = int, amount = float, status = string } = table "public" "orders"
@@ -667,9 +676,9 @@ orders : query { id = int, amount = float, status = string } = table "public" "o
 main = orders & select {
     .id,
     bucket = case {
-      .amount > 1000.0 => "huge";
-      .amount > 100.0 => "big";
-      true => "small"
+      .amount > 1000.0 -> "huge";
+      .amount > 100.0 -> "big";
+      true -> "small"
     }
   }
 ```
@@ -793,7 +802,7 @@ lifted  = t & agg { k = group .id, xs = arrayAgg .n }
 `just (f v)` (`CASE WHEN x IS NULL THEN NULL ELSE f(x) END`). It is how a function over values is
 used on a nullable column without a nullable overload of every function — `lift (parseDate
 "%Y%m%d") .d` is a `maybe date` from a `maybe string`. `x` appears twice in the SQL, so bind an
-expensive expression with `let` first.
+expensive expression with a binding block first.
 
 `arrayAggBy [asc .ts] .id` is the *ordered* list aggregate — `ARRAY_AGG(id ORDER BY ts)`. `arrayAgg`
 has no order of its own, so its list is whatever the engine produced: unstable between runs, and
@@ -868,7 +877,7 @@ column.
 element, keeping the other columns (the SQL is a `CROSS JOIN LATERAL`, so they repeat) and naming the
 element `value`. That name is fixed, so a row that already has a `value` is refused: two columns of
 the same name would make the second unreachable. `listContains` takes a list *value* (a column, an
-`arrayAgg` result, or a literal); `inList`/`in` take a literal member list.
+`arrayAgg` result, or a literal); `inList` takes a literal member list.
 
 The SQL follows the dialect: `ARRAY[1, 2, 3]`, `ARRAY_AGG(n)` and `a || b` on PostgreSQL;
 `list_value(1, 2, 3)`, `list(n)` and `list_concat(a, b)` on DuckDB. A dialect with no array type
@@ -1755,7 +1764,6 @@ sign                   : expr ?g ?r int -> expr ?g ?r int;  expr ?g ?r float -> 
 greatest least         : expr ?g ?r ?a -> expr ?g ?r ?a -> expr ?g ?r ?a     (two arguments)
 
 between                : expr col ?r ?a -> expr col ?r ?a -> expr col ?r ?a -> expr col ?r bool   between lo hi x
-in                     : list ?a -> expr col ?r ?a -> expr col ?r bool     (alias of inList; literal list only — use `listContains` for a list value)
 ratio                  : expr col ?r int|float -> ... -> expr col ?r float          ratio whole part
 percentOf              : expr col ?r int|float -> ... -> expr col ?r float          percentOf whole part
 chr                    : expr ?g ?r int -> expr ?g ?r string
@@ -1799,8 +1807,8 @@ Dialect notes for the Emitted column: `++`, `concat` and `<>` on strings emit `C
 `COALESCE(CONCAT(a, b), a, b)` on `maybe string`) on MySQL, T-SQL and StarRocks; `strpos`/`contains`
 emit `INSTR` on SQLite/BigQuery, `STRPOS` on DuckDB/Trino, `LOCATE` on MySQL and `CHARINDEX` on
 T-SQL; `<>` on lists is `list_concat` on DuckDB, `ARRAY_CONCAT` on BigQuery, `concat` on
-Trino/Presto/Athena/Spark, `arrayConcat` on ClickHouse and `||` on ANSI/PostgreSQL. `in`/`inList`
-take a **literal** member list; use `listContains` for a list value or column.
+Trino/Presto/Athena/Spark, `arrayConcat` on ClickHouse and `||` on ANSI/PostgreSQL. `inList`
+takes a **literal** member list; use `listContains` for a list value or column.
 
 Positions and lengths are 1-based. `contains`/`startsWith`/`endsWith` treat `%` and `_` literally;
 `like` does not. `length` counts characters, including trailing spaces.
@@ -2434,7 +2442,7 @@ Use this to map a request, not to write SQL.
 | `SUM/AVG/MIN/MAX(x)` where `x` is `maybe` | `sum`/`avg`/`min`/`max .x` |
 | `COALESCE(x, 0)` | `coalesce 0 .x` or `.x ?? 0` |
 | `CASE WHEN c THEN a ELSE b END` | `ifThenElse c a b` |
-| `CASE WHEN ... WHEN ... ELSE ... END` | `case { c1 => v1; c2 => v2; true => v3 }` |
+| `CASE WHEN ... WHEN ... ELSE ... END` | `case { c1 -> v1; c2 -> v2; true -> v3 }` |
 | `CAST(x AS INT)` | `toInt .x` |
 | `x IS NULL` / `x IS NOT NULL` | `isNull .x` / `isNotNull .x` |
 | `x IN (1, 2, 3)` | `inList [1, 2, 3] .x` |
@@ -2826,8 +2834,8 @@ The compiler names the column and often the fix. Match the wording, then apply t
 | `limit expects an int` / `offset expects an int` | column or non-integer expression as a count | use a literal or a constant expression (`limit (2 + 3)`) |
 | `a projection needs at least one field` | empty `select {}` or `agg {}` | list at least one field |
 | `field \`a\` appears twice` | duplicate field name | rename one |
-| `a \`case\` must end with a default arm, written \`true => value\`` | no default | append `true => value` |
-| `\`case\` needs at least one arm` | empty `case {}` | add arms; end with `true => ...` |
+| `a \`case\` must end with a default arm, written \`true -> value\`` | no default | append `true -> value` |
+| `\`case\` needs at least one arm` | empty `case {}` | add arms; end with `true -> ...` |
 | `\`null\` is not this language's name` | SQL NULL literal | use `nothing`; `maybe a` is the type; `??` supplies a default |
 | `integer literal is too large (the limit is 9223372036854775807)` | overflow | use a smaller literal |
 | `needs a type signature: a \`sql\` template...` | template without signature | add `name : expr ?g ?r a -> expr ?g ?r b` |
@@ -2847,7 +2855,6 @@ The compiler names the column and often the fix. Match the wording, then apply t
 | `\`main\` must be a query, found ...` | scalar definition named `main` | make `main` a query, or omit it for a library |
 | `\`main\` must be a query, but this is a function that still takes N argument(s)` | `main = x => ...` (partial application) | apply `main` fully, or omit it for a library |
 | `a line starting with an identifier in column 0 begins a new definition` | unindented continuation | indent the line, or start it with an operator such as `&`; a `;` on the previous item does **not** make it legal |
-| `a lambda parameter's type annotation is written \`(x : ty) => body\`` | `f = x : int => x` (or `x : int => y` inside an expression) | put the parameter and its type in parentheses; at top level `x : int => x` is read as a definition annotation and says `expected \`=\`` |
 | `unknown name \`_&_\`` | prelude disabled | remove `-- no prelude` or define your own |
 
 Two habits prevent the rest: give every table an accurate closed annotation, and ask **which phase**
@@ -2869,8 +2876,8 @@ cannot run the compiler; say so if that is the case.
    error; a top-level `;` only ends an item and does not rescue a continuation.
 2. **Tables:** each `table` definition has a closed `query { ... }` annotation.
 3. **Entry point:** `main` exists and is a query (or the file is intentionally a library).
-4. **Columns:** every `.x` is a column of the row at that point; no bare column names. Local `let`
-   bindings are lexical and cannot refer to themselves.
+4. **Columns:** every `.x` is a column of the row at that point; no bare column names. Local
+   binding blocks are lexical and cannot refer to themselves.
 5. **Row changes:** `select` (replace) vs `update` (merge) vs `omit`/`rename` chosen deliberately;
    shared join names keep the left column and rename the right one to `right_<name>`.
 6. **Aggregation:** aggregates only in `agg`; every field is a grouping key (`group`, `rollup`,
@@ -2886,11 +2893,11 @@ cannot run the compiler; say so if that is the case.
 10. **Sets:** operands have the same columns (names and types, matched by name); the result's
     **column** order is the left operand's, and row order is not guaranteed unless you add `order`.
 11. **Lists:** homogeneous; `[..]` is a key list (`order`, window `partition`/`order`, `arrayAggBy`
-    keys; `inList`/`in` take a literal list value) or a `list a` value (select, compare, combine, list
+    keys; `inList` takes a literal list value) or a `list a` value (select, compare, combine, list
     functions). `[]` is accepted where the element type is known (key positions, `inList [] .x`, or
     an annotated empty list such as `x : list int = []`); `select { xs = [] }` and `listLength []`
     fail.
-12. **Conditionals:** `case` ends with `true => value`; arms share a type and phase; conditions are
+12. **Conditionals:** `case` ends with `true -> value`; arms share a type and phase; conditions are
     non-null `bool`.
 13. **Names:** every stage/function is in §5 or §7; no invented names, SQL keywords, or `#` comments
     (Cagara comments are `--` and `{- ... -}`).

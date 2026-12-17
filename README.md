@@ -45,7 +45,7 @@ example, `cagara examples/report.cagara --only adults`.
 - Pipelines with `&`: `where`, `select`, `update`, `agg`, `order`, `limit`, `offset`, joins and window functions.
 - Literal tables `values [...]` and data files (`values (csv "ids.csv")`, also `json`, `toml`, `yaml`) embedded at compile time, with columns and types inferred.
 - Aggregates as values, composed with `filtered`, `distinctAgg` and `over`; nullable aggregates (`sum`, `avg`, `min`, `max`) return `maybe`.
-- Hindley–Milner type inference with extensible records; explicit `nothing`/`just` nulls; `case { ... }` conditionals; local `let` bindings.
+- Hindley–Milner type inference with extensible records; explicit `nothing`/`just` nulls; `case { ... }` conditionals; local binding blocks `{ name = value; body }`.
 - `list a` and opaque `json` value types, with `arrayAgg`, list literals, `listMap`/`listFilter`/`listFlatMap` and `unnest`.
 - Modules via `import "file.cagara"`, plus a Cagara prelude written by topic in [`prelude/`](prelude).
 - ANSI SQL by default; dialect support and verification levels are described in [`docs/SQL-DIALECTS.md`](docs/SQL-DIALECTS.md).

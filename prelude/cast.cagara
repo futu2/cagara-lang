@@ -81,11 +81,11 @@ tryBoolOr : expr col ?r (maybe bool) -> expr col ?r (maybe bool) -> expr col ?r 
 
 --- The true half of `tryBool`: `just true`, or NULL.
 tryBoolTrue : expr col ?r string -> expr col ?r (maybe bool) = s =>
-  case { inList ["true", "t", "yes", "y", "1"] (lower s) => just true; true => nothing }
+  case { inList ["true", "t", "yes", "y", "1"] (lower s) -> just true; true -> nothing }
 
 --- The false half of `tryBool`: `just false`, or NULL.
 tryBoolFalse : expr col ?r string -> expr col ?r (maybe bool) = s =>
-  case { inList ["false", "f", "no", "n", "0"] (lower s) => just false; true => nothing }
+  case { inList ["false", "f", "no", "n", "0"] (lower s) -> just false; true -> nothing }
 
 --- `toDecimal precision scale x` gives a value the language's exact scalar,
 --- `decimal p s` (SQL `DECIMAL(p,s)`). Money is the reason: plain `FLOAT` is

@@ -76,7 +76,7 @@ const INLINE_PROGRAMS: &[(&str, &str)] = &[
     ),
     (
         "case",
-        "q = users & select { x = case { .id > 1 => \"a\"; true => \"b\" } }\n",
+        "q = users & select { x = case { .id > 1 -> \"a\"; true -> \"b\" } }\n",
     ),
     ("membership", "q = users & where (inList [\"a\"] .name)\n"),
     ("filter", "q = users & where (.age > 1)\n"),

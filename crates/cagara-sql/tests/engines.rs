@@ -607,7 +607,7 @@ const CASES: &[(&str, &[&str])] = &[
     // one `WITH`, the second reading the first (not a `WITH` nested inside a
     // CTE). Every engine must accept the chained definitions and agree on rows.
     (
-        "cte_chain = let dup = x => x & union x in let a = nums & where (.a > 0) in dup (dup a) & select { .id } & order [asc .id]",
+        "cte_chain = { dup = x => x & union x; a = nums & where (.a > 0); dup (dup a) & select { .id } & order [asc .id] }",
         &["1", "3"],
     ),
     // A literal key in ROLLUP/CUBE is a constant expression, not a select-list
@@ -655,16 +655,16 @@ const CASES: &[(&str, &[&str])] = &[
         &["1|7", "2|-7", "3|7", "4|-8"],
     ),
     // A `case` is one searched `CASE`: the first true condition wins, and the
-    // trailing `true =>` arm is the `ELSE`. Rows 2 and 4 have `a` negative.
+    // trailing `true ->` arm is the `ELSE`. Rows 2 and 4 have `a` negative.
     (
-        "case_bucket = nums & select { id = .id, k = case { .a > 0 => \"pos\"; .a < 0 => \"neg\"; true => \"zero\" } } & order [asc .id]",
+        "case_bucket = nums & select { id = .id, k = case { .a > 0 -> \"pos\"; .a < 0 -> \"neg\"; true -> \"zero\" } } & order [asc .id]",
         &["1|pos", "2|neg", "3|pos", "4|neg"],
     ),
     // A `case` in an `agg` stage: its arms are aggregates, so the whole
     // expression is one. `sum .a` over these rows is 7-7+7-8 = -1, and it is
     // only reached because `count > 3` holds for the single group.
     (
-        "case_agg = nums & agg { n = count, k = case { count > 3 => coalesce 0 (sum .a); true => 0 } }",
+        "case_agg = nums & agg { n = count, k = case { count > 3 -> coalesce 0 (sum .a); true -> 0 } }",
         &["4|-1"],
     ),
     // Grouping sets: the subtotal rows carry NULL in the key they leave out.
@@ -1555,7 +1555,7 @@ fn well_formed_bodies() {
                 ex_semi = users & semiJoin orders (.<id == .>user_id) & select {.name}\n\
                 ex_set = (union (users & select {.id}) (orders & select { id = .user_id })) & order [asc .id]\n\
                 ex_distinct = dupes & select {.k} & distinct & order [asc .k]\n\
-                ex_case = nums & select { id = .id, k = case { .a > 0 => \"pos\"; true => \"neg\" } }\n\
+                ex_case = nums & select { id = .id, k = case { .a > 0 -> \"pos\"; true -> \"neg\" } }\n\
                 ex_ident = kw & select { order = .order, userId = .userId }\n";
     let src = format!(
         "{TABLES}{}\n{extra}",

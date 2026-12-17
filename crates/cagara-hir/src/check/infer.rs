@@ -2846,7 +2846,7 @@ impl<'w> Checker<'w> {
         })
     }
 
-    /// `case { cond => value; ... }`.
+    /// `case { cond -> value; ... }`.
     ///
     /// One shared result type and one row, exactly like `ifThenElse`, whose
     /// type is `expr ?g ?r bool -> expr ?g ?r a -> expr ?g ?r a -> expr ?g ?r a`: every
@@ -2869,8 +2869,8 @@ impl<'w> Checker<'w> {
                 nested_phase: None,
                 span: sp,
                 kind: crate::workspace::DiagKind::Other,
-                msg: "`case` needs at least one arm: write `cond => value`, and end with \
-                      `true => ...` for a default"
+                msg: "`case` needs at least one arm: write `cond -> value`, and end with \
+                      `true -> ...` for a default"
                     .into(),
                 suggestions: Vec::new(),
             });
@@ -2879,7 +2879,7 @@ impl<'w> Checker<'w> {
         // value. Without it SQL's `CASE` yields NULL for an unmatched row while
         // the arms present would type the result as non-null — the expression
         // would claim a value it can fail to produce. `ifThenElse` has no such
-        // hole because its else is a required argument, and `true => ...` is
+        // hole because its else is a required argument, and `true -> ...` is
         // how the n-ary form writes the same thing.
         match arms.last() {
             Some((cond, _)) if matches!(cond.kind, ExprKind::Lit(ast::Lit::Bool(true))) => {}
@@ -2888,7 +2888,7 @@ impl<'w> Checker<'w> {
                     nested_phase: None,
                     span: sp,
                     kind: crate::workspace::DiagKind::Other,
-                    msg: "a `case` must end with a default arm, written `true => value`, so \
+                    msg: "a `case` must end with a default arm, written `true -> value`, so \
                           that it always produces a value"
                         .into(),
                     suggestions: Vec::new(),

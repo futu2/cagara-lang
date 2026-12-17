@@ -212,7 +212,7 @@ fn field_name_tok(e: &SyntaxElement) -> Result<SyntaxToken, Bail> {
         Some(t)
             if matches!(
                 t.kind(),
-                K::Ident | K::SqlKw | K::CaseKw | K::PrimitiveKw | K::ImportKw | K::AsKw | K::LetKw
+                K::Ident | K::SqlKw | K::CaseKw | K::PrimitiveKw | K::ImportKw | K::AsKw
             ) =>
         {
             Ok(t.clone())
@@ -511,8 +511,8 @@ impl Fmt<'_> {
 
     /// What follows `=` or `=>`: on the same line if the body brings its own
     /// line breaks (record, list, parens, case, lambda), otherwise moved to an
-    /// indented line when it does not fit. A `let` brings its own lines too and
-    /// is still moved: see [`huggable`](Fmt::huggable).
+    /// indented line when it does not fit. A binding block brings its own lines
+    /// too and is still moved: see [`huggable`](Fmt::huggable).
     ///
     /// A pipeline is never hugged. Hugging put the first stage on the `=` line
     /// and the stages after it at the item's indent, so the head sat in a
@@ -556,15 +556,13 @@ impl Fmt<'_> {
             // the record breaks around it (`multiline_value`).
             K::CaseExpr => n.parent().is_some_and(|p| p.kind() == K::RecordField),
             K::RecordExpr | K::ListExpr | K::ParenExpr | K::Lambda => true,
-            // A `let` is not hugged, though it too brings its own lines. Hugged,
-            // `value => let weighted =` stayed on the arrow's line while the
-            // binding's value and its `in` clause broke one level in from the
-            // definition, so the three parts of the binding sat in three
-            // places and the `let` read as a word on the arrow's line rather
-            // than as the head of a block. Moved down whole, `let`, the value
-            // and `in` stand in one column each and the block hangs off the
-            // `=` / `=>` it belongs to — the shape a `let` forms anywhere else.
-            K::LetExpr => false,
+            // A binding block is not hugged, though it too brings its own lines.
+            // Hugged, `value => {` stayed on the arrow's line while the binding's
+            // value broke one level in, so the brace read as a word on the
+            // definition's line rather than as the head of a block. Moved down
+            // whole, `{`, the bindings and `}` stand in one column each and the
+            // block hangs off the `=` / `=>` it belongs to.
+            K::BlockExpr => false,
             K::App => self.hugs_last_arg(n),
             _ => false,
         }
@@ -672,7 +670,7 @@ impl Fmt<'_> {
             K::BinExpr => self.bin(n, top),
             K::Lambda => self.lambda(n, top),
             K::CaseExpr => self.case(n),
-            K::LetExpr => self.let_expr(n, top),
+            K::BlockExpr => self.block(n, top),
             _ => Err(Bail),
         }
     }
@@ -742,81 +740,52 @@ impl Fmt<'_> {
         }
     }
 
-    /// `let name = value in body`.
+    /// `{ x = e1; y = e2; body }` — a local binding block.
     ///
-    /// Flat when it fits; otherwise the `in` clause moves to an indented line,
-    /// so a long binding does not push the body off the width. The value is
-    /// hung off the `=` and breaks on its own line only when it does not fit
-    /// beside it: a binding whose value is short (`let y = 1`) keeps its three
-    /// words together, while a long one opens the block — `let weighted =` on a
-    /// line of its own with the value indented under it. Breaking both
-    /// unconditionally put a one-token value on a line by itself just because
-    /// something later in the body was long.
-    ///
-    /// The whole form is not hugged to a `=` / `=>`; see
-    /// [`huggable`](Fmt::huggable).
-    fn let_expr(&self, n: &SyntaxNode, top: bool) -> R {
+    /// Flat when it fits; otherwise one binding per line with the body as the
+    /// final line and `}` on its own line. Comments and comment-adjacent tokens
+    /// are printed through [`Fmt::tok`], so a block is lossless like the rest of
+    /// the formatter.
+    fn block(&self, n: &SyntaxNode, top: bool) -> R {
         let els = sig(n);
-        // `let`, then one `name = value` per binding separated by `;`, then `in`,
-        // then the body. One binding is the six-element case the shape below was
-        // written for; more than one repeats the middle four.
-        let Some(in_at) = els
-            .iter()
-            .position(|e| token(Some(e), K::Ident).is_ok_and(|t| t.text() == "in"))
-        else {
+        let [open, rest @ .., close] = els.as_slice() else {
             return Err(Bail);
         };
-        let (head, rest) = els.split_at(in_at);
-        let [in_tok, body] = rest else {
-            return Err(Bail);
-        };
-        let in_tok = token(Some(in_tok), K::Ident)?;
-        let Some((let_tok, bindings)) = head.split_first() else {
-            return Err(Bail);
-        };
-        // `name = value;` per binding but the **last has no `;`**, so the list is
-        // three elements for one binding and four more for each additional one.
-        // Requiring a multiple of four rejected every single-binding `let` and sent
-        // it to the generic printer, which flattened the small ones and left the
-        // large ones hanging off the arrow.
-        if bindings.is_empty() || bindings.len() % 4 != 3 {
+        let open = token(Some(open), K::LBrace)?;
+        let close = token(Some(close), K::RBrace)?;
+        // `name = value ;` per binding, then the body expression.
+        if rest.len() < 5 || (rest.len() - 1) % 4 != 0 {
             return Err(Bail);
         }
-        // `let name = value` measured at the column it starts in, so the value
-        // stays on the `=` line whenever it fits there. A `;` belongs to the
-        // binding it closes, so a break lands after it.
-        let mut parts = vec![self.tok(&token(Some(let_tok), K::LetKw)?)];
-        for (i, chunk) in bindings.chunks(4).enumerate() {
-            let (name, eq, value, sep) = match chunk {
-                [name, eq, value] => (name, eq, value, None),
-                [name, eq, value, sep] => (name, eq, value, Some(sep)),
-                _ => return Err(Bail),
+        let (bindings, body) = rest.split_at(rest.len() - 1);
+        let [body] = body else {
+            return Err(Bail);
+        };
+        let body = node(Some(body))?;
+        let mut inner = Vec::new();
+        for chunk in bindings.chunks(4) {
+            let [name, eq, value, semi] = chunk else {
+                return Err(Bail);
             };
-            parts.push(text(if i == 0 { " " } else { "; " }));
-            parts.push(self.tok(&token(Some(name), K::Ident)?));
-            parts.push(text(" "));
-            parts.push(self.tok(&token(Some(eq), K::Eq)?));
-            parts.push(indent(concat(vec![
-                Doc::Line,
-                self.expr(&node(Some(value))?, false)?,
-            ])));
-            if let Some(sep) = sep {
-                parts.push(self.tok(&token(Some(sep), K::Semicolon)?));
-            }
+            inner.push(self.tok(&token(Some(name), K::Ident)?));
+            inner.push(text(" "));
+            inner.push(self.tok(&token(Some(eq), K::Eq)?));
+            inner.push(text(" "));
+            inner.push(self.expr(&node(Some(value))?, false)?);
+            inner.push(self.tok(&token(Some(semi), K::Semicolon)?));
+            inner.push(Doc::Line);
         }
-        let binding = concat(parts);
-        Ok(group(concat(vec![
-            group(binding),
-            indent(concat(vec![
-                Doc::Line,
-                self.tok(&in_tok),
-                text(" "),
-                self.expr(&node(Some(body))?, top)?,
-            ])),
-        ])))
+        inner.push(self.expr(&body, top)?);
+        let d = concat(vec![
+            self.tok(&open),
+            indent(concat(vec![Doc::Line, concat(inner)])),
+            Doc::Line,
+            self.tok(&close),
+        ]);
+        Ok(group(d))
     }
 
-    /// `case { c1 => v1; c2 => v2 }`: flat if it fits, else one arm per line.
+    /// `case { c1 -> v1; c2 -> v2 }`: flat if it fits, else one arm per line.
     ///
     /// The arms break as a unit inside the braces, the way a record's fields
     /// and a type's arrows do: `case {` closes the first line, every arm and
@@ -897,10 +866,10 @@ impl Fmt<'_> {
         Ok(if broken { broken_group(d) } else { group(d) })
     }
 
-    /// `cond => value`, one item of a `case` arm line.
+    /// `cond -> value`, one item of a `case` arm line.
     ///
     /// The condition is not printed with `rhs`, which could move it to its own
-    /// line: `=>` is a fixed separator, not a place a `case` may break, so the
+    /// line: `->` is a fixed separator, not a place a `case` may break, so the
     /// arm stays together and only its own operands break. A value that brings
     /// its own lines (a record, a nested `case`) indents those lines from the
     /// arm, so an inner `}` cannot land at the arm's own level, where it would
@@ -914,7 +883,7 @@ impl Fmt<'_> {
         Ok(concat(vec![
             self.expr(&node(Some(cond))?, false)?,
             text(" "),
-            self.tok(&token(Some(arrow), K::FatArrow)?),
+            self.tok(&token(Some(arrow), K::Arrow)?),
             indent(concat(vec![text(" "), self.expr(&value, false)?])),
         ]))
     }
@@ -1093,8 +1062,7 @@ impl Fmt<'_> {
         // indenting the stages again would put them under the head instead of
         // beside it, and `=` / `=>` / head / `& stage` reads as peers. A
         // pipeline that follows a token on its line (an argument, an arm of a
-        // `case`, a `let`'s `in`) is not one of these: there the stages indent
-        // under the head.
+        // `case`) is not one of these: there the stages indent under the head.
         let parent = n.parent();
         let in_lambda = parent.as_ref().is_some_and(|p| p.kind() == K::Lambda);
         let moved =

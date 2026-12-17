@@ -370,9 +370,9 @@ q & extend { years = .age }     # explicit: age is still there
 changing concatenation to one of `++`/`||` and unifying `<>` and `!=` as not-equal (or dropping
 `<>`); this is the place most likely to trip an SQL veteran.
 
-**`case`**: the separator is `;` rather than `,`, and a literal `true =>` fallback is mandatory; when
+**`case`**: the separator is `;` rather than `,`, and a literal `true ->` fallback is mandatory; when
 a condition ends with a name it greedily swallows it as a lambda — measured,
-`case { x > start && x < finish => true; ... }` reports `expected => between a case's condition and
+`case { x > start && x < finish -> true; ... }` reports `expected -> between a case's condition and
 its value`. Suggest changing it to `case { cond -> value; ...; else -> default }` (or forcing
 parentheses around each condition, added automatically by `fmt`); at the very least the error message
 should teach.

@@ -317,20 +317,24 @@ t = orders & select {
 
 ### Local bindings
 
-`let name = value in body` names an intermediate value inside an expression.
-It is lexical, monomorphic, and inlined at compile time — no SQL stage is added:
+A binding block `{ name = value; ...; body }` names intermediate values inside
+an expression. It is lexical, monomorphic, and inlined at compile time — no SQL
+stage is added:
 
 ```cagara-fragment
 t = orders & select {
   id = .id,
-  total = let base = .amount * 1.2 in base + 1.0,
-  doubled = let x = .id in x + x
+  total = { base = .amount * 1.2; base + 1.0 },
+  doubled = { x = .id; x + x }
 }
 ```
 
-The binding cannot refer to itself (there is no `let rec`). Use a top-level
-definition instead when the helper must be polymorphic or shared between
-definitions; top-level definitions are generalized, local bindings are not.
+A record uses `,` between fields; a binding block uses `;` after each binding
+and ends with the body expression as its last expression. Each binding sees
+the bindings above it, but cannot refer to itself or to a later binding (there
+is no recursive block). Use a top-level definition instead when the helper must
+be polymorphic or shared between definitions; top-level definitions are
+generalized, local bindings are not.
 
 ### Operator precedence
 
@@ -409,9 +413,9 @@ When there are more than two cases, `case` writes the chain without nesting:
 size = orders & select {
   id = .id,
   bucket = case {
-    .amount > 1000.0 => "huge";
-    .amount > 100.0 => "big";
-    true => "small"
+    .amount > 1000.0 -> "huge";
+    .amount > 100.0 -> "big";
+    true -> "small"
   }
 }
 ```
@@ -424,16 +428,16 @@ SELECT id, CASE WHEN (amount > 1000.0) THEN 'huge'
 
 Arms are separated by `;` (not `,`, which a record uses) and the whole thing is
 braced, so a `case` nests inside a record, an argument list, or another `case`
-without ambiguity. Each arm is `condition => value`, using the same `=>` a
+without ambiguity. Each arm is `condition -> value`, using a different `->` from the
 lambda does. The conditions are tried top to bottom and the first true one
 wins.
 
-The last arm is a condition like any other; writing `true => value` is the
+The last arm is a condition like any other; writing `true -> value` is the
 default, and it is **required**. That is what makes the expression total: SQL's
 `CASE` with no matching branch is `NULL`, but a `case` takes its type from its
 arms, so without a default it would claim a non-null value it can fail to
 produce. `true` is the only condition that needs no column, so
-`case { true => 7 }` is legal and is just `7`.
+`case { true -> 7 }` is legal and is just `7`.
 
 The conditions and the values are all expressions over the same row, and every
 value must have one type — the same rules `ifThenElse`'s three arguments obey:
@@ -441,16 +445,16 @@ value must have one type — the same rules `ifThenElse`'s three arguments obey:
 ```cagara-fragment
 -- A condition must be a bool, and must not be nullable: a NULL cannot choose
 -- an arm. Use `coalesce` or `isNotNull` first, as in `where`.
-bad  = orders & select { b = case { .amount => 1; true => 0 } }
-bad2 = people & select { b = case { .score > 10 => 1; true => 0 } }   -- .score is maybe
-good = people & select { b = case { coalesce 0 .score > 10 => 1; true => 0 } }
+bad  = orders & select { b = case { .amount -> 1; true -> 0 } }
+bad2 = people & select { b = case { .score > 10 -> 1; true -> 0 } }   -- .score is maybe
+good = people & select { b = case { coalesce 0 .score > 10 -> 1; true -> 0 } }
 ```
 
 Because the arms share one phase, a `case` whose arms are aggregates is an
 aggregate and belongs in `agg` where `sum` belongs:
 
 ```cagara-fragment
-q = orders & agg { k = group .user_id, b = case { count > 3 => coalesce 0.0 (sum .amount); true => 0.0 } }
+q = orders & agg { k = group .user_id, b = case { count > 3 -> coalesce 0.0 (sum .amount); true -> 0.0 } }
 ```
 
 ### Casts
@@ -1854,7 +1858,7 @@ t = orders & select {
 
 `nothing` stays `nothing` and `just v` becomes `just (f v)`; the SQL is
 `CASE WHEN x IS NULL THEN NULL ELSE f(x) END`, so `f` never sees the NULL. `x`
-appears twice, so bind an expensive expression with `let` first.
+appears twice, so bind an expensive expression with a binding block first.
 
 Note that `toString` on a `date` and on a `timestamp` both render the value's
 text form directly; wrapping one in the other first is only about *which* form
@@ -2279,7 +2283,6 @@ common ones, with the fix:
 | `only one side is nullable` | wrap with `coalesce`, or use `just` |
 | `expected a non-null value, found a \`maybe\`` | handle it; for an aggregate input the nullable overload of `sum`/`avg`/`min`/`max` already takes it |
 | `a line starting with an identifier in column 0` | indent the continuation, or terminate the previous item with `;` |
-| `a lambda parameter's type annotation is written \`(x : ty) => body\`` | put the parameter and its type in parentheses |
 | `\`main\` must be a query` | make `main` a query, or omit it for a library |
 | `helper does not match its signature` | use a field-tail row: `query { id = int \| r }` |
 | `join predicates must say which input a column comes from` | use `.<x` / `.>x` |

@@ -116,8 +116,8 @@ pub struct LambdaParam {
     pub name: String,
     /// The parameter as written — `x` in `x => body`, `x : string` in
     /// `(x : string) => body`. The lambda's own span starts at the `(`, so this
-    /// is what an editor makes clickable, and `let` desugaring needs it too
-    /// (its lambda spans the binding's name through the end of the `let`).
+    /// is what an editor makes clickable, and binding-block desugaring needs it
+    /// too (its lambda spans the binding's name through the end of the block).
     pub span: Span,
     /// `(x : string) => body`. `None` for the bare form; the checker binds a
     /// fresh variable instead.
@@ -152,7 +152,7 @@ pub enum ExprKind {
     List(Vec<Expr>),
     /// `sql "template"` with `$1`, `$2` placeholders
     Sql(String),
-    /// `case { cond => value; ... }` — a multi-way conditional. Conds and
+    /// `case { cond -> value; ... }` — a multi-way conditional. Conds and
     /// values are in source order; one cond may be `true`, which is how the
     /// final `else` is written.
     Case(Vec<(Expr, Expr)>),
@@ -209,7 +209,7 @@ fn field_name(n: &SyntaxNode) -> Option<String> {
         .find(|t| {
             matches!(
                 t.kind(),
-                K::Ident | K::SqlKw | K::CaseKw | K::PrimitiveKw | K::ImportKw | K::AsKw | K::LetKw
+                K::Ident | K::SqlKw | K::CaseKw | K::PrimitiveKw | K::ImportKw | K::AsKw
             )
         })
         .map(|t| t.text().to_string())
@@ -606,14 +606,15 @@ impl Lower<'_> {
                     .collect();
                 ExprKind::Case(arms)
             }
-            K::LetExpr => {
-                // `let a = e1; b = e2 in body` is one node holding every binding,
-                // and desugars to the nested form: `(a => (b => body) e2) e1`.
-                // Folded from the right, so the last binding is the innermost
-                // scope — `b`'s value can see `a`, and the body sees both.
+            K::BlockExpr => {
+                // `{ a = e1; b = e2; body }` is one node holding every binding
+                // and the body, and desugars to the nested form:
+                // `(a => (b => body) e2) e1`. Folded from the right, so the last
+                // binding is the innermost scope — `b`'s value can see `a`, and
+                // the body sees both.
                 //
                 // The lambda's span runs from the binding name to the end of the
-                // `let`, which is exactly the local scope the LSP needs for hover,
+                // block, which is exactly the local scope the LSP needs for hover,
                 // go-to-definition, and completion.
                 let mut bindings: Vec<(SyntaxToken, SyntaxNode)> = Vec::new();
                 let mut pending: Option<SyntaxToken> = None;
@@ -621,11 +622,8 @@ impl Lower<'_> {
                 for child in n.children_with_tokens() {
                     match child {
                         rowan::NodeOrToken::Token(t) if t.kind() == K::Ident => {
-                            if t.text() != "in" {
-                                pending = Some(t);
-                            }
+                            pending = Some(t);
                         }
-                        rowan::NodeOrToken::Token(t) if t.kind() == K::LetKw => {}
                         rowan::NodeOrToken::Node(node) => match pending.take() {
                             Some(name) => bindings.push((name, node)),
                             None => body = Some(node),
@@ -647,7 +645,7 @@ impl Lower<'_> {
                         let mut inner: Option<Expr> = None;
                         let mut outer: Option<ExprKind> = None;
                         let total = bindings.len();
-                        // **Reversed**: `let a = e1; b = e2 in body` is
+                        // **Reversed**: `{ a = e1; b = e2; body }` is
                         // `(a => (b => body) e2) e1`, so `b`'s value is inside `a`'s
                         // scope and each binding can see the ones above it. Folding
                         // forwards would put `e1` inside `b`'s scope and leave `e2`
@@ -858,12 +856,12 @@ mod tests {
         let start = p.span.start as usize;
         assert_eq!(&src[start..start + 1], "x");
         assert!(matches!(p.ty.as_deref(), Some(TypeExpr::App { head, .. }) if head == "string"));
-        // The `let` desugaring builds a parameter too, and it must keep the
+        // The block desugaring builds a parameter too, and it must keep the
         // binding's own position.
-        let src = "g = let y = 1 in y\n";
+        let src = "g = { y = 1; y }\n";
         let (m, _) = lower_source(src);
         let ExprKind::App(f, _) = &m.defs[0].body.kind else {
-            panic!("`let` should desugar to an application")
+            panic!("a block should desugar to an application")
         };
         let ExprKind::Lambda(p, _) = &f.kind else {
             panic!("the applied value should be a lambda")

@@ -30,8 +30,10 @@ fn grouped(st: &Stage) -> bool {
 
 /// Deepest `Rel` nesting the lowerer will recurse through for stage kinds that
 /// cannot be peeled iteratively. Plain filter chains are handled without this
-/// recursion; the bound protects nested relational trees.
-pub(crate) const MAX_LOWER_DEPTH: usize = 16;
+/// recursion; the bound protects nested relational trees. The compiler runs
+/// every lowering on a 32 MiB compilation stack, so 32 leaves headroom for
+/// real report pipelines while still refusing runaway nesting.
+pub(crate) const MAX_LOWER_DEPTH: usize = 32;
 
 pub struct Lowerer {
     next: usize,

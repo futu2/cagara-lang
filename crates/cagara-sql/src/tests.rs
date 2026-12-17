@@ -3401,7 +3401,7 @@ fn deeply_nested_stages_are_a_diagnostic_not_a_stack_overflow() {
     assert!(compile(&build(8), Options::default()).is_ok());
     // Far past it is a diagnostic, whatever the stack size of the build, and
     // no depth may abort the process.
-    let n = 20;
+    let n = crate::lower::MAX_LOWER_DEPTH + 8;
     let err = match compile(&build(n), Options::default()) {
         Err(e) => e,
         Ok(_) => panic!("expected a depth diagnostic at {n}"),
@@ -3421,9 +3421,9 @@ fn deeply_nested_stages_are_a_diagnostic_not_a_stack_overflow() {
 /// and the counter never resets.
 ///
 /// Seven stages is the depth the old, doubled accounting accepted; it is
-/// therefore the regression's lower bound. Fifteen is the bound the constant
-/// promises, and sixteen must still be refused, so the fix cannot have removed
-/// the diagnostic rather than corrected it.
+/// therefore the regression's lower bound. The current default is
+/// `MAX_LOWER_DEPTH`, and a chain past it must still be refused, so the fix
+/// cannot have removed the diagnostic rather than corrected it.
 #[test]
 fn a_stage_costs_one_level_of_the_depth_budget() {
     let updates = |n: usize| {
@@ -3437,7 +3437,7 @@ fn a_stage_costs_one_level_of_the_depth_budget() {
     assert!(run(&updates(7)).iter().all(|(_, r)| r.is_ok()));
     // The depth `MAX_LOWER_DEPTH` actually promises. Ten is the shape that
     // blocked the port, so it is asserted exactly rather than approached.
-    for n in [10, 15] {
+    for n in [10, 15, crate::lower::MAX_LOWER_DEPTH] {
         let out = run(&updates(n));
         let bad: Vec<_> = out.iter().filter(|(_, r)| r.is_err()).collect();
         assert!(bad.is_empty(), "{n} stages must lower: {bad:?}");

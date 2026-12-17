@@ -5,6 +5,10 @@
 //! `cagara doc <path...|-> [--json] | --prelude | --check`
 //! `cagara build [--json] [--out DIR] <path>...`
 //! `cagara lsp`
+//! `cagara completions <shell>`
+//!
+//! The command line is parsed by `clap`; help, version and usage errors come
+//! from the command definitions below.
 //!
 //! Prints the SQL for the root file's `main` definition, or with `--only`
 //! another definition; `--types` prints inferred types instead. A file without
@@ -21,26 +25,25 @@ mod walk;
 
 use cagara_hir::check::SchemeView;
 use cagara_hir::{compile_checked_with, TypeCheck, Workspace};
+use cagara_sql::Dialect;
+use clap::{error::ErrorKind, Args, CommandFactory, Parser, Subcommand};
+use clap_complete::{generate, Shell};
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// The version this binary was built from, which is the workspace version.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const ABOUT: &str = "A small typed query language that compiles to SQL";
 
-/// The name `--version` reports for the binary.
-const NAME: &str = "cagara";
+const AFTER_HELP: &str = "\
+`--param NAME=VALUE` supplies a typed `param` use with a literal value;
+`--bind` emits the target's placeholder instead. `--no-config` ignores
+`cagara.toml` for this run; without it the nearest file at or above the
+working directory supplies the default dialect and the build output directory.";
 
 /// What this binary is, beyond its version: the commit it was built from, the
-/// profile, the target and the time.
-///
-/// `--version` stays a bare version line, because that is the one thing scripts
-/// parse and the reference documents. This is for the language server's first
-/// log line instead, which is where a stale compiler has to be recognisable —
-/// a binary that has been staged or copied cannot be told from a current one by
-/// its path or its timestamp.
+/// profile, the target and the time. The language server logs it on startup.
 const BUILD: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (",
@@ -53,28 +56,6 @@ const BUILD: &str = concat!(
     env!("CAGARA_BUILD_DATE"),
     ")"
 );
-
-const USAGE: &str =
-    "usage: cagara <file.cagara|-> [--dialect NAME] [--only DEF|alias.DEF] [--arg VALUE]…
-                                   [--param NAME=VALUE]… [--bind] [--pretty] [--optimize]
-                                   [--types] [--list]
-       cagara fmt [--check] <files...>   format files in place (`-` for stdin to stdout)
-       cagara doc <path...|-> [--json]   the reference a file carries in `---` comments
-       cagara doc --prelude              the built-in prelude, documented
-       cagara doc <path...> --check      list definitions with no doc comment (warns only)
-       cagara check [--json] [path]...   report every file under `path` that does not check
-                                         (default: the working directory)
-       cagara build [--json] [--out DIR] [--dialect NAME] [--param NAME=VALUE]… [--bind]
-                    [--pretty] [--optimize] <path>...
-                                         every root query under `path`, as SQL or JSON
-       cagara lsp    run the language server over stdio
-       cagara --version
-
-       `--param NAME=VALUE` supplies a typed `param` use with a literal value;
-       `--bind` emits the target's placeholder instead. `--no-config` (on
-       `cagara`, `doc`, `check` and `build`) ignores `cagara.toml` for this run;
-       without it the nearest file at or above the working directory supplies
-       the default dialect and the build output directory.";
 
 /// The path a source read from stdin is reported as, so a diagnostic still
 /// names a file. A real file of that name is not consulted: `open_source`
@@ -103,6 +84,256 @@ macro_rules! eprint {
     }};
 }
 pub(crate) use eprint;
+
+/// The command line, with the bare-file compile form as the default command.
+#[derive(Parser)]
+#[command(
+    name = "cagara",
+    version,
+    about = ABOUT,
+    after_help = AFTER_HELP,
+    args_conflicts_with_subcommands = true,
+    subcommand_precedence_over_arg = true,
+    propagate_version = true
+)]
+struct Cli {
+    #[command(flatten)]
+    compile: CompileArgs,
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Format source files in place
+    #[command(display_name = "cagara")]
+    Fmt(FmtArgs),
+    /// Print the documentation source files carry
+    #[command(display_name = "cagara")]
+    Doc(DocArgs),
+    /// Report every source file that does not check
+    #[command(display_name = "cagara")]
+    Check(CheckArgs),
+    /// Emit SQL for every query under a path
+    #[command(display_name = "cagara")]
+    Build(BuildArgs),
+    /// Run the language server over stdio
+    #[command(display_name = "cagara")]
+    Lsp(LspArgs),
+    /// Print a shell completion script
+    #[command(display_name = "cagara")]
+    Completions(CompletionsArgs),
+}
+
+/// The compile command: `cagara <file>`.
+#[derive(Args)]
+struct CompileArgs {
+    /// A Cagara source file, or `-` to read standard input
+    #[arg(value_name = "FILE")]
+    file: Option<PathBuf>,
+    /// Target SQL dialect
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_parser = parse_dialect,
+        allow_hyphen_values = true
+    )]
+    dialect: Option<Dialect>,
+    /// Compile only this definition (or `alias.name` from an imported module)
+    #[arg(
+        long,
+        value_name = "DEF|alias.DEF",
+        value_parser = parse_only,
+        allow_hyphen_values = true
+    )]
+    only: Option<String>,
+    /// Pass a literal argument to the selected definition
+    #[arg(
+        long = "arg",
+        value_name = "VALUE",
+        action = clap::ArgAction::Append,
+        allow_hyphen_values = true
+    )]
+    arg_values: Vec<String>,
+    /// Pretty-print the SQL
+    #[arg(long)]
+    pretty: bool,
+    /// Run the SQL optimizer after lowering
+    #[arg(long)]
+    optimize: bool,
+    /// Print inferred types instead of SQL
+    #[arg(long)]
+    types: bool,
+    /// Print every query definition, not just the entry point
+    #[arg(long)]
+    list: bool,
+    /// Supply a typed `(param "name" : t)` use with a literal value
+    #[arg(
+        long = "param",
+        value_name = "NAME=VALUE",
+        action = clap::ArgAction::Append,
+        value_parser = parse_param_arg,
+        allow_hyphen_values = true
+    )]
+    params: Vec<ParamArg>,
+    /// Emit the target's placeholders for `param` uses instead of values
+    #[arg(long)]
+    bind: bool,
+    /// Ignore `cagara.toml` for this run
+    #[arg(long)]
+    no_config: bool,
+}
+
+/// One `--param name=value` flag, already split and validated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParamArg {
+    pub(crate) name: String,
+    pub(crate) value: String,
+}
+
+#[derive(Args)]
+pub(crate) struct FmtArgs {
+    /// Report files that are not formatted instead of rewriting them
+    #[arg(long)]
+    pub(crate) check: bool,
+    /// Files or directories to format (`-` reads standard input)
+    #[arg(value_name = "FILE", required = true)]
+    pub(crate) files: Vec<PathBuf>,
+}
+
+#[derive(Args)]
+pub(crate) struct DocArgs {
+    /// Document the built-in prelude
+    #[arg(long)]
+    pub(crate) prelude: bool,
+    /// Report definitions with no doc comment (warns only)
+    #[arg(long)]
+    pub(crate) check: bool,
+    /// Print JSON instead of Markdown
+    #[arg(long)]
+    pub(crate) json: bool,
+    /// Ignore `cagara.toml` for this run
+    #[arg(long)]
+    pub(crate) no_config: bool,
+    /// Files or directories to document (`-` reads standard input)
+    #[arg(value_name = "PATH")]
+    pub(crate) paths: Vec<PathBuf>,
+}
+
+#[derive(Args)]
+pub(crate) struct CheckArgs {
+    /// Print the report as one JSON document
+    #[arg(long)]
+    pub(crate) json: bool,
+    /// Ignore `cagara.toml` for this run
+    #[arg(long)]
+    pub(crate) no_config: bool,
+    /// Files or directories to check (default: the working directory)
+    #[arg(value_name = "PATH")]
+    pub(crate) paths: Vec<PathBuf>,
+}
+
+#[derive(Args)]
+pub(crate) struct BuildArgs {
+    /// Print the report as one JSON document
+    #[arg(long)]
+    pub(crate) json: bool,
+    /// Directory to write one `.sql` file per definition into
+    #[arg(long, value_name = "DIR")]
+    pub(crate) out: Option<PathBuf>,
+    /// Target SQL dialect
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_parser = parse_dialect,
+        allow_hyphen_values = true
+    )]
+    pub(crate) dialect: Option<Dialect>,
+    /// Supply a typed `(param "name" : t)` use with a literal value
+    #[arg(
+        long = "param",
+        value_name = "NAME=VALUE",
+        action = clap::ArgAction::Append,
+        value_parser = parse_param_arg,
+        allow_hyphen_values = true
+    )]
+    pub(crate) params: Vec<ParamArg>,
+    /// Emit the target's placeholders for `param` uses instead of values
+    #[arg(long)]
+    pub(crate) bind: bool,
+    /// Pretty-print each statement
+    #[arg(long)]
+    pub(crate) pretty: bool,
+    /// Run the SQL optimizer after lowering
+    #[arg(long)]
+    pub(crate) optimize: bool,
+    /// Ignore `cagara.toml` for this run
+    #[arg(long)]
+    pub(crate) no_config: bool,
+    /// Files or directories to build
+    #[arg(value_name = "PATH", required = true)]
+    pub(crate) paths: Vec<PathBuf>,
+}
+
+#[derive(Args)]
+pub(crate) struct LspArgs {
+    /// Use stdio (the only transport)
+    #[arg(long)]
+    pub(crate) stdio: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct CompletionsArgs {
+    /// Shell to generate completions for
+    #[arg(value_name = "SHELL", value_enum)]
+    pub(crate) shell: Shell,
+}
+
+fn parse_dialect(name: &str) -> Result<Dialect, String> {
+    cagara_sql::dialect(name).ok_or_else(|| {
+        format!(
+            "unknown dialect `{name}`; the targets are {}",
+            cagara_sql::DIALECT_NAMES.join(", ")
+        )
+    })
+}
+
+/// Validate `--only`: a definition name, optionally `alias.name`.
+fn parse_only(only: &str) -> Result<String, String> {
+    let segments: Vec<&str> = only.split('.').collect();
+    if segments.len() > 2 || segments.iter().any(|s| !is_name_segment(s)) {
+        return Err(format!(
+            "`{only}` is not a definition name: write `DEF` or `alias.DEF`"
+        ));
+    }
+    Ok(only.to_string())
+}
+
+fn is_name_segment(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn parse_param_arg(flag: &str) -> Result<ParamArg, String> {
+    let (name, value) = parse_param(flag)?;
+    Ok(ParamArg { name, value })
+}
+
+/// Refuse a `--param` name given twice; one name takes one value.
+pub(crate) fn params_unique(params: &[ParamArg]) -> Result<Vec<(&str, &str)>, String> {
+    let mut out: Vec<(&str, &str)> = Vec::with_capacity(params.len());
+    for param in params {
+        if out.iter().any(|(name, _)| *name == param.name) {
+            return Err(format!(
+                "`--param {}` is given more than once; a parameter takes one value",
+                param.name
+            ));
+        }
+        out.push((param.name.as_str(), param.value.as_str()));
+    }
+    Ok(out)
+}
 
 fn main() -> ExitCode {
     // Every command runs on a thread with the compiler's documented stack
@@ -148,65 +379,70 @@ fn finish(result: std::io::Result<ExitCode>) -> ExitCode {
 }
 
 fn main_inner() -> std::io::Result<ExitCode> {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // `--version` is answered before the subcommand dispatch, so it works
-    // whatever else was passed: `cagara fmt --version` is still a version
-    // question. It is the only information flag, so `-V` means it too.
-    if args.iter().any(|a| is_version_flag(a)) {
-        return out(&format!("{NAME} {VERSION}")).map(|()| ExitCode::SUCCESS);
-    }
-    let mut rest = args.into_iter();
-    let first = rest.next();
-    if first.as_deref() == Some(OsStr::new("fmt")) {
-        return fmt::run(rest);
-    }
-    if first.as_deref() == Some(OsStr::new("doc")) {
-        return doc::run(rest);
-    }
-    if first.as_deref() == Some(OsStr::new("check")) {
-        return check::run(rest);
-    }
-    if first.as_deref() == Some(OsStr::new("build")) {
-        return build::run(rest);
-    }
-    if first.as_deref() == Some(OsStr::new("lsp")) {
-        let rest: Vec<OsString> = rest.collect();
-        if rest
-            .iter()
-            .any(|a| a == OsStr::new("-h") || a == OsStr::new("--help"))
-        {
-            return out(USAGE).map(|()| ExitCode::SUCCESS);
-        }
-        // Editors may pass `--stdio`; stdio is the only transport.
-        if let Some(a) = rest.iter().find(|a| *a != OsStr::new("--stdio")) {
-            return Ok(usage(&format!(
-                "unexpected argument `{}` for `cagara lsp`",
-                display(a)
-            )));
-        }
-        return match cagara_lsp::run(BUILD) {
-            Ok(()) => Ok(ExitCode::SUCCESS),
-            Err(e) => {
-                eprint!("cagara lsp: {e}");
-                Ok(ExitCode::FAILURE)
+    let cli = match Cli::try_parse_from(std::env::args_os()) {
+        Ok(cli) => cli,
+        Err(err) => return print_clap_error(err),
+    };
+    match cli.command {
+        Some(Cmd::Fmt(args)) => fmt::run(args),
+        Some(Cmd::Doc(args)) => doc::run(args),
+        Some(Cmd::Check(args)) => check::run(args),
+        Some(Cmd::Build(args)) => build::run(args),
+        Some(Cmd::Lsp(args)) => {
+            let _ = args.stdio;
+            match cagara_lsp::run(BUILD) {
+                Ok(()) => Ok(ExitCode::SUCCESS),
+                Err(e) => {
+                    eprint!("cagara lsp: {e}");
+                    Ok(ExitCode::FAILURE)
+                }
             }
-        };
+        }
+        Some(Cmd::Completions(args)) => completions(args.shell),
+        None => compile_command(cli.compile),
     }
-    compile(first.into_iter().chain(rest))
 }
 
-/// Whether `a` asks for the version (`--version` / `-V`).
-fn is_version_flag(a: &OsStr) -> bool {
-    a == OsStr::new("--version") || a == OsStr::new("-V")
+/// Print a clap error or help/version text with the command's exit code.
+///
+/// Help and version are successful output on stdout; a usage error is exit 2
+/// on stderr.
+fn print_clap_error(err: clap::Error) -> std::io::Result<ExitCode> {
+    let code = if err.use_stderr() {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    };
+    match err.print() {
+        Ok(()) => Ok(code),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(code),
+        Err(e) => Err(e),
+    }
 }
 
-/// `cagara FILE` options, parsed and validated.
+/// A validation error found after parsing: same shape and status as a clap
+/// usage error, with the command's usage line.
+pub(crate) fn usage_error(message: impl Into<String>) -> std::io::Result<ExitCode> {
+    let err = Cli::command().error(ErrorKind::ValueValidation, message.into());
+    print_clap_error(err)
+}
+
+fn completions(shell: Shell) -> std::io::Result<ExitCode> {
+    let mut out = Vec::new();
+    let mut cmd = Cli::command();
+    generate(shell, &mut cmd, "cagara", &mut out);
+    let mut stdout = std::io::stdout().lock();
+    match stdout.write_all(&out) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
+        Err(e) => Err(e),
+    }
+}
+
+/// `cagara FILE` options after the CLI and project defaults are resolved.
 struct Options {
     file: PathBuf,
-    /// The target to compile for; `--dialect`, the manifest, then ANSI, in that
-    /// order. `dialect_given` is what tells the last two apart.
-    dialect: cagara_sql::Dialect,
-    dialect_given: bool,
+    dialect: Dialect,
     only: Option<String>,
     pretty: bool,
     types: bool,
@@ -224,156 +460,51 @@ struct Options {
     /// The name to label the output with when `--arg` built a call: the
     /// definition the user asked for, not the wrapper.
     label: Option<String>,
-    /// Ignore `cagara.toml` for this run.
-    no_config: bool,
 }
 
-/// What parsing `cagara FILE`'s arguments produced.
-///
-/// Parsing does not print: `compile` owns the output so an I/O error (a closed
-/// reader) is handled the same way as everywhere else.
-enum Parsed {
-    Options(Options),
-    /// `--help`: print the usage text and succeed.
-    Help,
-    /// A usage error: print the message and the usage text, exit 2.
-    Usage(String),
-}
-
-fn parse_args(mut args: impl Iterator<Item = OsString>) -> Parsed {
-    let mut file: Option<PathBuf> = None;
-    let mut dialect_name = String::from("ansi");
-    let mut dialect_given = false;
-    let mut no_config = false;
-    let mut only: Option<String> = None;
-    let mut pretty = false;
-    let mut types = false;
-    let mut optimize = false;
-    let mut list = false;
-    let mut values: Vec<String> = Vec::new();
-    let mut param_values: Vec<(String, String)> = Vec::new();
-    let mut bind = false;
-
-    while let Some(a) = args.next() {
-        match a.to_str() {
-            Some("--dialect") => match args.next() {
-                Some(d) => match d.into_string() {
-                    Ok(d) => {
-                        dialect_name = d;
-                        dialect_given = true;
-                    }
-                    Err(d) => {
-                        return Parsed::Usage(format!(
-                            "`--dialect` is not valid UTF-8: `{}`",
-                            display(&d)
-                        ))
-                    }
-                },
-                None => return Parsed::Usage("--dialect needs a value".into()),
-            },
-            Some("--only") => match args.next() {
-                Some(d) => match d.into_string() {
-                    Ok(d) => only = Some(d),
-                    Err(d) => {
-                        return Parsed::Usage(format!(
-                            "`--only` is not valid UTF-8: `{}`",
-                            display(&d)
-                        ))
-                    }
-                },
-                None => return Parsed::Usage("--only needs a definition name".into()),
-            },
-            Some("--arg") => match args.next() {
-                Some(d) => match d.into_string() {
-                    Ok(d) => values.push(d),
-                    Err(d) => {
-                        return Parsed::Usage(format!(
-                            "`--arg` is not valid UTF-8: `{}`",
-                            display(&d)
-                        ))
-                    }
-                },
-                None => return Parsed::Usage("--arg needs a value".into()),
-            },
-            Some("--param") => {
-                if let Err(e) = take_param(&mut args, &mut param_values) {
-                    return Parsed::Usage(e);
-                }
-            }
-            Some("--bind") => bind = true,
-            Some("--no-config") => no_config = true,
-            Some("--list") => list = true,
-            Some("--pretty") => pretty = true,
-            Some("--types") => types = true,
-            Some("--optimize") => optimize = true,
-            Some("-h") | Some("--help") => return Parsed::Help,
-            _ if file.is_none() && !a.to_string_lossy().starts_with("--") => {
-                file = Some(PathBuf::from(a))
-            }
-            _ => return Parsed::Usage(format!("unexpected argument `{}`", display(&a))),
-        }
-    }
-    let Some(file) = file else {
-        return Parsed::Usage("missing input file".into());
+fn compile_command(args: CompileArgs) -> std::io::Result<ExitCode> {
+    let Some(file) = args.file else {
+        return usage_error("missing input file");
     };
-    // `-` is stdin, spelled as a path the rest of the shell understands: a
-    // pipeline (`git show x:q.cagara | cagara -`) and an editor filter both
-    // need it, and so does `fmt`, which already documents it.
+    // `-` is stdin, spelled as a path the workspace understands.
     let file = if file == Path::new("-") {
         PathBuf::from(STDIN_PATH)
     } else {
         file
     };
-    let Some(dialect) = cagara_sql::dialect(&dialect_name) else {
-        return Parsed::Usage(format!(
-            "unknown dialect `{dialect_name}`; the targets are {}",
-            cagara_sql::DIALECT_NAMES.join(", ")
-        ));
+    let param_pairs = match params_unique(&args.params) {
+        Ok(pairs) => pairs,
+        Err(message) => return usage_error(message),
     };
-    Parsed::Options(Options {
-        file,
-        dialect,
-        dialect_given,
-        only,
-        pretty,
-        types,
-        optimize,
-        list,
-        values,
-        param_values,
-        bind,
-        label: None,
-        no_config,
-    })
-}
-
-fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
-    let opts = match parse_args(args) {
-        Parsed::Options(opts) => opts,
-        Parsed::Help => {
-            out(USAGE)?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Parsed::Usage(message) => return Ok(usage(&message)),
-    };
-
-    let mut opts = opts;
     // The project's defaults sit between a flag and the built-in default: an
     // explicit `--dialect` wins, then `cagara.toml`, then ANSI. A manifest that
     // cannot be read or does not parse fails the run rather than falling back,
     // because the fallback would compile for a target the file did not name.
-    let config = match cagara_config::load(opts.no_config) {
+    let config = match cagara_config::load(args.no_config) {
         Ok(config) => config,
         Err(e) => {
             eprint!("{e}");
             return Ok(ExitCode::FAILURE);
         }
     };
-    if !opts.dialect_given {
-        if let Some(dialect) = config.dialect {
-            opts.dialect = dialect;
-        }
-    }
+    let dialect = args.dialect.or(config.dialect).unwrap_or(Dialect::Ansi);
+    let param_values: Vec<(String, String)> = param_pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+        .collect();
+    let mut opts = Options {
+        file,
+        dialect,
+        only: args.only,
+        pretty: args.pretty,
+        types: args.types,
+        optimize: args.optimize,
+        list: args.list,
+        values: args.arg_values,
+        param_values,
+        bind: args.bind,
+        label: None,
+    };
     // Two requests need a definition that is not in the file: arguments for a
     // definition (`--arg`), and a definition in an imported module
     // (`--only alias.name`). Both are one more line at the end of the file —
@@ -381,12 +512,12 @@ fn compile(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
     // support: it is compiled like any other definition, so a bad argument or
     // an unknown name is reported by the ordinary checker.
     let qualified = opts.only.clone().unwrap_or_else(|| ENTRY_POINT.to_string());
-    // Only `--arg` and a dotted `--only` need the wrapper: they name a *call*
-    // that is not written anywhere. A `--param` is a value the compiler resolves
-    // at the use, not a definition appended to the file, so it needs no wrapper.
     let needs_wrapper = !opts.values.is_empty() || qualified.contains('.');
     if needs_wrapper {
-        let body = call_with_literals(&qualified, &opts.values);
+        let body = match call_with_literals(&qualified, &opts.values) {
+            Ok(body) => body,
+            Err(message) => return usage_error(message),
+        };
         opts.only = Some(ARG_ENTRY.to_string());
         opts.label = Some(qualified);
         let ws = match open_with_body(&opts.file, &body) {
@@ -500,32 +631,6 @@ fn is_identifier(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Consume one `--param name=value` flag into `params`.
-///
-/// The CLI and `cagara build` take the same flag and must give the same answer
-/// to a missing value, a non-UTF-8 argument and a repeated name; the two loops
-/// had a copy each. The duplicate check is here rather than at the call site
-/// because "one value per name" is the flag's rule, not a subcommand's.
-pub(crate) fn take_param(
-    args: &mut impl Iterator<Item = OsString>,
-    params: &mut Vec<(String, String)>,
-) -> Result<(), String> {
-    let Some(raw) = args.next() else {
-        return Err("`--param` needs name=value".into());
-    };
-    let text = raw
-        .into_string()
-        .map_err(|d| format!("`--param` is not valid UTF-8: `{}`", display(&d)))?;
-    let (name, value) = parse_param(&text)?;
-    if params.iter().any(|(n, _)| *n == name) {
-        return Err(format!(
-            "`--param {name}` is given more than once; a parameter takes one value"
-        ));
-    }
-    params.push((name, value));
-    Ok(())
-}
-
 /// The `-- params: …` comment for a bind-mode statement, or nothing.
 ///
 /// A host needs to know which value each placeholder takes, and the line is a
@@ -563,30 +668,64 @@ pub(crate) fn parse_param(flag: &str) -> Result<(String, String), String> {
     Ok((name.to_string(), value.to_string()))
 }
 
-/// The call `--arg` writes: `definition value value …`, each value as the
-/// literal it looks like.
-fn call_with_literals(selected: &str, values: &[String]) -> String {
+/// The call `--arg` writes: `definition value value …`.
+///
+/// Every argument is written as a Cagara literal, never as raw user text.
+/// Numeric-looking values are canonicalized through their parsed value and
+/// parenthesized, because `f -1` reads as `f - 1` and `1e5` is not a float
+/// token in this language (its float needs a decimal point). Non-finite
+/// numbers are strings here: SQL has no literal for them, and the `--param`
+/// path reports them against the use's type instead.
+fn call_with_literals(selected: &str, values: &[String]) -> Result<String, String> {
     let mut call = String::from(selected);
-    for v in values {
+    for value in values {
         call.push(' ');
-        let numeric = v.parse::<i64>().is_ok() || v.parse::<f64>().is_ok();
-        if numeric || v == "true" || v == "false" {
-            call.push_str(v);
-        } else {
-            call.push('"');
-            for c in v.chars() {
-                match c {
-                    '\\' | '"' => {
-                        call.push('\\');
-                        call.push(c);
-                    }
-                    _ => call.push(c),
-                }
-            }
-            call.push('"');
+        if value == "true" || value == "false" {
+            call.push_str(value);
+            continue;
         }
+        if let Ok(n) = value.parse::<i64>() {
+            call.push_str(&format!("({n})"));
+            continue;
+        }
+        if let Ok(f) = value.parse::<f64>() {
+            if f.is_finite() {
+                call.push_str(&format!("({})", float_literal(f)));
+                continue;
+            }
+        }
+        call.push('"');
+        for c in value.chars() {
+            match c {
+                '\\' => call.push_str("\\\\"),
+                '"' => call.push_str("\\\""),
+                '\n' => call.push_str("\\n"),
+                '\t' => call.push_str("\\t"),
+                '\r' => {
+                    return Err(
+                        "`--arg` cannot carry a carriage return: Cagara's string literals end at \
+                         a line break"
+                            .into(),
+                    )
+                }
+                other => call.push(other),
+            }
+        }
+        call.push('"');
     }
-    call
+    Ok(call)
+}
+
+/// The shortest text that round-trips a finite `f64`, shaped like Cagara's
+/// float token: an exponent gets a decimal point before it (`1.0e300`).
+fn float_literal(value: f64) -> String {
+    let text = format!("{value:?}");
+    match text.find(['e', 'E']) {
+        Some(index) if !text[..index].contains('.') => {
+            format!("{}.0{}", &text[..index], &text[index..])
+        }
+        _ => text,
+    }
 }
 
 /// Why a `main` the file declares is not a query.
@@ -869,11 +1008,6 @@ fn report_sql(
         failed = true;
     }
     Ok(done(failed))
-}
-
-fn usage(msg: &str) -> ExitCode {
-    eprint!("error: {msg}\n{USAGE}");
-    ExitCode::from(2)
 }
 
 /// The text with the workspace's loaded path replaced by the name typed.

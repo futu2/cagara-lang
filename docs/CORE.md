@@ -409,9 +409,12 @@ what a caller reports:
   That is a *program* diagnostic, blamed on the expression.
 
 `normalize/budget.rs` bounds two shapes: `MAX_DEPTH = 64` definitions on one
-normalization path, and `MAX_WORK = 200_000` visited nodes. Exceeding either is
-`Control::Program`: the program is well-typed, but the compiler will not build a
-query from a definition that deep.
+normalization path, and `MAX_WORK = 200_000` visited nodes. Erasing the arena is
+charged against the same `MAX_WORK` count: the arena is a graph, while `Rel` is
+a tree, so a value shared in the arena is copied once per use and can multiply
+past the reduction's own charge. Exceeding either is `Control::Program` (the
+limit diagnostic): the program is well-typed, but the compiler will not build a
+query from a definition that deep or that large.
 
 A cycle is a different verdict, and a cheaper one: the active-definition path is
 checked when a definition is entered, so `a = b b = a` is refused before the

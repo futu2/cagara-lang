@@ -5,38 +5,14 @@
 //! to stdout (echoing it on failure, so editor filters never lose text). Output
 //! uses LF line endings; a leading UTF-8 BOM is preserved.
 
-use crate::{display, done, eprint, out, usage, USAGE};
-use std::ffi::{OsStr, OsString};
+use crate::{display, done, eprint, out, FmtArgs};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
-    let mut check = false;
-    let mut files = Vec::new();
-    for a in args {
-        match a.to_str() {
-            Some("--check") => check = true,
-            Some("-h") | Some("--help") => {
-                out(USAGE)?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            Some("-") => files.push(a),
-            _ if !a.to_string_lossy().starts_with('-') => files.push(a),
-            _ => {
-                return Ok(usage(&format!(
-                    "unexpected argument `{}` for `cagara fmt`",
-                    display(&a)
-                )))
-            }
-        }
-    }
-    if files.is_empty() {
-        return Ok(usage(
-            "`cagara fmt` needs files to format (or `-` for stdin)",
-        ));
-    }
+pub(crate) fn run(args: FmtArgs) -> std::io::Result<ExitCode> {
+    let check = args.check;
     let mut failed_before = false;
     // A directory means the sources under it, exactly as `cagara check` reads one.
     // Reading the argument directly made `cagara fmt examples/` fail with
@@ -44,30 +20,30 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
     // tree — the two commands disagreed about what a path is, for no reason.
     //
     // `-` is stdin and is never walked; it is not a path.
-    let mut expanded: Vec<OsString> = Vec::new();
-    for file in files {
-        if file == OsStr::new("-") {
+    let mut expanded: Vec<PathBuf> = Vec::new();
+    for file in args.files {
+        if file == Path::new("-") {
             expanded.push(file);
             continue;
         }
-        match crate::walk::sources_under(Path::new(&file)) {
+        match crate::walk::sources_under(&file) {
             Ok(found) if found.is_empty() => {
                 // A directory with no `.cagara` files under it. Not an error: a tree
                 // that has been cleaned, or one whose sources are elsewhere, is a
                 // normal thing to point at.
-                eprint!("{}: no `.cagara` files under it", display(&file));
+                eprint!("{}: no `.cagara` files under it", display(file.as_os_str()));
             }
-            Ok(found) => expanded.extend(found.into_iter().map(PathBuf::into_os_string)),
+            Ok(found) => expanded.extend(found),
             Err(e) => {
-                eprint!("{}: {e}", display(&file));
+                eprint!("{}: {e}", display(file.as_os_str()));
                 failed_before = true;
             }
         }
     }
     let mut failed = failed_before;
     for file in &expanded {
-        let stdin = file == OsStr::new("-");
-        let displayed = display(file);
+        let stdin = file == Path::new("-");
+        let displayed = display(file.as_os_str());
         let name = if stdin { "<stdin>" } else { displayed.as_str() };
         let read = if stdin {
             let mut s = String::new();
@@ -128,7 +104,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitC
             out(name)?;
             failed = true;
         } else if !stdin {
-            if let Err(e) = write_atomic(Path::new(file), formatted.as_bytes()) {
+            if let Err(e) = write_atomic(file, formatted.as_bytes()) {
                 eprint!("{name}: {e}");
                 failed = true;
             }

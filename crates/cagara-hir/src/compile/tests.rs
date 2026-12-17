@@ -1333,6 +1333,41 @@ fn a_definition_that_expands_past_the_budget_is_reported() {
     );
 }
 
+/// A query value used twice is shared in the arena, but erasure emits a tree:
+/// each `dup` level copies the whole relation below it. The erasure budget
+/// must report the shape as a limit instead of materializing a huge `Rel`.
+///
+/// The arena itself stays linear here (one node per level), so the normalizer's
+/// work charge cannot see this shape; the charge has to happen where the tree
+/// is emitted.
+#[test]
+fn a_query_that_expands_past_the_erasure_budget_is_reported() {
+    let mut src = String::from(
+        "t : query { a = int } = table \"s\" \"t\"\n\
+         dup = x => x & union x\n\
+         f0 = t & where (.a > 0)\n",
+    );
+    for i in 1..=18 {
+        src.push_str(&format!("f{i} = dup f{}\n", i - 1));
+    }
+    let ws = Workspace::from_source(&src);
+    let compiled = compile(&ws);
+    let last = compiled
+        .queries
+        .iter()
+        .find(|q| q.name == "f18")
+        .expect("f18 is compiled");
+    let Err(diag) = &last.result else {
+        panic!("f18 must exceed the erasure budget");
+    };
+    assert!(
+        diag.message.contains("relational nodes"),
+        "{}",
+        diag.message
+    );
+    assert_eq!(last.fault, Some(Fault::Limit));
+}
+
 /// An impossible window frame is reported, not lowered.
 ///
 /// `rows (following 1) (preceding 1)` asks for a frame that starts after it

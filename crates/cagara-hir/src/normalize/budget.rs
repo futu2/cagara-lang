@@ -41,7 +41,9 @@ pub(crate) const MAX_DEPTH: usize = 64;
 /// How many nodes one definition's normalization may visit or construct.
 ///
 /// This limit, counted as work, refuses an exponential expansion *during*
-/// normalization.
+/// normalization. The same constant bounds the nodes one definition's erasure
+/// may emit (`arena::CompiledQuery::erase`), because a value shared in the
+/// arena is copied once per use when the tree is emitted.
 pub(crate) const MAX_WORK: usize = 200_000;
 
 /// The budget for one definition's normalization.

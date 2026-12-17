@@ -693,8 +693,9 @@ fn full_join_is_emulated_for_the_mysql_family() {
     assert!(!m.contains("FULL JOIN"), "{m}");
     assert!(m.contains("NOT EXISTS"), "{m}");
     // The predicate is the same one with the sides exchanged, because the anti-join
-    // reads the right input as its left.
-    assert!(m.contains("t4.user_id = t3.id"), "{m}");
+    // reads the right input as its left. The right input is a repeated relation,
+    // so it is shared in a CTE and the anti-join reads its projected `u_id`.
+    assert!(m.contains("t4.user_id = t3.u_id"), "{m}");
     // And a target that has the join keeps it.
     let p = dialect(src, "q", "postgres").expect("postgres");
     assert!(p.contains("FULL JOIN"), "{p}");
@@ -2908,6 +2909,42 @@ fn omit_drops_a_column_in_place() {
     assert!(!s.contains("age"), "{s}");
 }
 
+/// Dropping a column that a carried sort key names keeps the key on the value
+/// it sorted by. A chain of omits must retarget on every stage: a bare
+/// `ORDER BY name` left behind would dangle or bind to a base column.
+#[test]
+fn omit_keeps_a_sort_key_pointing_at_the_value_it_sorted() {
+    let s = sql(
+        "q = users & update { x = .age + 1 } & order [asc .x] & omit \"x\" & omit \"name\"\n",
+        "q",
+    );
+    assert!(s.contains("ORDER BY age + 1 NULLS LAST"), "{s}");
+    assert!(!s.contains("ORDER BY x"), "{s}");
+
+    // A computed output column dropped by `omit` keeps its expression.
+    let s = sql(
+        "q = users & select { x = .age + 1, y = .name } & order [asc .x] & omit \"x\"\n",
+        "q",
+    );
+    assert!(s.contains("ORDER BY age + 1 NULLS LAST"), "{s}");
+    assert!(!s.contains("ORDER BY x"), "{s}");
+}
+
+/// Renaming every column retargets a carried sort key as well: the sort key
+/// names an output column, and that column now has the affixed name.
+#[test]
+fn prefix_and_suffix_keep_a_sort_key_pointing_at_the_value_it_sorted() {
+    for (stage, renamed) in [("prefix \"p_\"", "p_x"), ("suffix \"_s\"", "x_s")] {
+        let src = format!(
+            "q = users & select {{ x = .age + 1, y = .name }} & order [asc .x] & {stage}\n"
+        );
+        let s = sql(&src, "q");
+        assert!(s.contains("ORDER BY age + 1 NULLS LAST"), "{stage}: {s}");
+        assert!(!s.contains("ORDER BY x"), "{stage}: {s}");
+        assert!(s.contains(renamed), "{stage}: {s}");
+    }
+}
+
 /// A definition that is a function from a query to a query is a *stage*, however
 /// its body spells the function. All four spellings here must lower to the same
 /// SQL, which is what pins that they are one thing rather than four features.
@@ -3261,20 +3298,23 @@ fn key_stages_rename_columns() {
     );
 }
 
-/// A relation used twice becomes a CTE, so its work is shared. That is only
-/// valid when both uses want the same SQL: a use that *fuses* — a projection,
-/// a filter, an order — rewrites the stage it is handed, and the CTE body was
-/// built once without that context.
+/// A relation used twice becomes a CTE even when its uses project
+/// differently. The CTE is a complete relation, and each use's own stages
+/// apply on top of the reference, so sharing the input loses neither the
+/// window in one branch nor the plain projection in the other.
 ///
 /// This is the case that used to emit the left branch's window as a bare
 /// column: the input `s` was hoisted into a CTE whose body was built without
 /// the window, and the left branch was handed that body.
 #[test]
-fn a_reused_input_is_not_turned_into_a_cte_when_its_context_differs() {
+fn a_reused_input_is_shared_even_when_its_uses_project_differently() {
     let src = "s = users & where (.age > 20)\n\
                q = s & select { a = .id, r = rowNumber { order = [asc .id] } }\n\
                    & union (s & select { a = .id, r = .age })\n";
     let s = sql(src, "q");
+    assert!(s.contains("WITH cagara_cte1"), "{s}");
+    // The shared input's filter is computed once, not repeated in both branches.
+    assert_eq!(s.matches("age > 20").count(), 1, "{s}");
     // Both branches must be what the user wrote: the window is not optional,
     // and the other branch must still project the plain column.
     assert_eq!(s.matches("ROW_NUMBER()").count(), 1, "{s}");
@@ -3283,8 +3323,51 @@ fn a_reused_input_is_not_turned_into_a_cte_when_its_context_differs() {
         s.contains("ROW_NUMBER() OVER (ORDER BY id NULLS LAST) AS r"),
         "{s}"
     );
-    // The shared input's filter must not be dropped from either branch.
-    assert_eq!(s.matches("age > 20").count(), 2, "{s}");
+}
+
+/// Two sides of a join share their common input too: each side is a separate
+/// stage, so the shared relation is materialized once and joined twice.
+#[test]
+fn a_reused_input_is_shared_under_a_join() {
+    let src = "s = users & where (.age > 20)\n\
+               q = s & innerJoin (s & where (.active)) (.<id == .>id)\n";
+    let s = sql(src, "q");
+    assert!(s.contains("WITH cagara_cte1"), "{s}");
+    assert_eq!(s.matches("age > 20").count(), 1, "{s}");
+    assert!(
+        s.contains("FROM cagara_cte1 AS t1 INNER JOIN cagara_cte1 AS t2"),
+        "{s}"
+    );
+}
+
+/// A chain of shared set operations emits one CTE per level. The body of each
+/// CTE refers to the previous one, so the SQL grows linearly instead of
+/// doubling inside the outermost body.
+#[test]
+fn a_chain_of_shared_queries_emits_one_cte_per_level() {
+    let src = "base = users & where (.active)\n\
+               dup = x => x & union x\n\
+               f1 = dup base\n\
+               f2 = dup f1\n\
+               f3 = dup f2\n";
+    let s = sql(src, "f3");
+    for name in ["cagara_cte1", "cagara_cte2", "cagara_cte3"] {
+        assert!(s.contains(name), "missing {name}: {s}");
+    }
+    assert_eq!(s.matches("public.users").count(), 1, "{s}");
+    assert_eq!(s.matches("WHERE active").count(), 1, "{s}");
+}
+
+/// A pending order is not shared into a CTE. SQL does not promise that an
+/// `ORDER BY` inside a CTE reaches the outer query, so the node stays inline
+/// until the reference can carry the order back out.
+#[test]
+fn a_shared_ordered_query_stays_inline() {
+    let src = "s = users & order [asc .age] & where (.active)\n\
+               q = s & select { x = .id } & union (s & select { x = .age })\n";
+    let s = sql(src, "q");
+    assert!(!s.contains("WITH cagara_cte"), "{s}");
+    assert_eq!(s.matches("ORDER BY age NULLS LAST").count(), 2, "{s}");
 }
 
 /// The same input used twice in the *same* way is still shared: that is the

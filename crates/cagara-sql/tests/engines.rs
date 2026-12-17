@@ -603,6 +603,28 @@ const CASES: &[(&str, &[&str])] = &[
         "omit_b = nums & omit \"b\" & select {.id, .a} & order [asc .id]",
         &["1|7", "2|-7", "3|7", "4|-8"],
     ),
+    // A shared relation that itself contains a shared relation: two CTEs in
+    // one `WITH`, the second reading the first (not a `WITH` nested inside a
+    // CTE). Every engine must accept the chained definitions and agree on rows.
+    (
+        "cte_chain = let dup = x => x & union x in let a = nums & where (.a > 0) in dup (dup a) & select { .id } & order [asc .id]",
+        &["1", "3"],
+    ),
+    // A sort key carried across `omit`/`prefix` still names the value it was
+    // written for: the sort keys here are computed output names that the later
+    // stage drops or renames, and the rows must stay in the same order.
+    (
+        "omit_sort = nums & update { k = .a } & order [asc .k, asc .id] & omit \"k\" & select {.id}",
+        &["4", "2", "1", "3"],
+    ),
+    (
+        "omit_sort_chain = nums & update { k = .a } & order [asc .k, asc .id] & omit \"k\" & omit \"v\" & select {.id}",
+        &["4", "2", "1", "3"],
+    ),
+    (
+        "prefix_sort = nums & select { k = .id, v = .a } & order [asc .v, asc .k] & prefix \"n_\" & select {.n_k}",
+        &["4", "2", "1", "3"],
+    ),
     (
         "mk_prefix = nums & prefix \"n_\" & select {.n_id, .n_a} & order [asc .n_id]",
         &["1|7", "2|-7", "3|7", "4|-8"],

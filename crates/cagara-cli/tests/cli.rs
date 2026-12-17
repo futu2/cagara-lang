@@ -441,7 +441,7 @@ fn usage_errors_exit_2_and_compile_errors_exit_1() {
 
     let out = cagara([OsStr::new("--nope")]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
-    assert!(stderr(&out).contains("usage: cagara"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Usage: cagara"), "{}", stderr(&out));
 
     let out = cagara::<[&OsStr; 0], &OsStr>([]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
@@ -452,7 +452,7 @@ fn usage_errors_exit_2_and_compile_errors_exit_1() {
 fn help_succeeds_on_stdout() {
     let out = cagara(["--help"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stdout(&out).contains("usage: cagara"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("Usage: cagara"), "{}", stdout(&out));
 }
 
 /// `--dialect` without a value is a usage error rather than a hang or panic.
@@ -463,7 +463,11 @@ fn a_flag_missing_its_value_is_rejected() {
     for flag in ["--dialect", "--only"] {
         let out = run_with(&f, &[flag]);
         assert_eq!(out.status.code(), Some(2), "{flag}: {}", stderr(&out));
-        assert!(stderr(&out).contains("needs a"), "{flag}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("a value is required"),
+            "{flag}: {}",
+            stderr(&out)
+        );
     }
 }
 
@@ -643,7 +647,11 @@ fn fmt_reads_stdin_and_writes_stdout() {
 fn fmt_without_files_is_a_usage_error() {
     let out = cagara([OsStr::new("fmt")]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
-    assert!(stderr(&out).contains("needs files"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("required arguments"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 /// `--version` and `-V` print the version and nothing else, from any
@@ -1922,4 +1930,88 @@ fn the_check_report_counts_character_columns() {
         v["message"].as_str().unwrap_or("").contains("nope"),
         "{line}"
     );
+}
+
+/// `--arg` values become Cagara literals, not raw source text.
+///
+/// A negative number has to be parenthesized (otherwise `f -1` is `f - 1`);
+/// a float spelling Rust accepts but Cagara does not (`1e5`) is canonicalized;
+/// a non-finite number and a line break are passed as strings, or refused.
+#[test]
+fn arg_values_are_written_as_cagara_literals() {
+    let dir = TempDir::new("arg-literals");
+    let f = dir.write(
+        "q.cagara",
+        "i : int -> int = x => x\n\
+         fl : float -> float = x => x\n\
+         s : string -> string = x => x\n",
+    );
+    for (name, value, shown) in [
+        ("i", "-5", "int"),
+        ("fl", "1e5", "float"),
+        ("fl", "1.", "float"),
+        ("s", "NaN", "string"),
+        ("s", "inf", "string"),
+        ("s", "a\nb", "string"),
+        ("s", "--version", "string"),
+    ] {
+        let out = run_with(&f, &["--only", name, "--arg", value, "--types"]);
+        assert!(out.status.success(), "{name} {value:?}: {}", stderr(&out));
+        assert!(
+            stdout(&out).contains(&format!("{name} : {shown}")),
+            "{name} {value:?}: {}",
+            stdout(&out)
+        );
+    }
+    // A value carrying a carriage return cannot be spelled in a source string.
+    let out = run_with(&f, &["--only", "s", "--arg", "a\rb", "--types"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+}
+
+/// `--only` names a definition, not an arbitrary expression spliced into the
+/// generated wrapper.
+#[test]
+fn only_accepts_definition_names_only() {
+    let dir = TempDir::new("only-expression");
+    let f = dir.write("q.cagara", "main = values [{ x = 1 }]\n");
+    let out = run_with(&f, &["--only", "values [{ x = 1.0 }]", "--types"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("not a definition name"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// A float parameter is emitted as a finite, canonical SQL number; NaN and
+/// infinity are refused against the flag rather than reaching the statement.
+#[test]
+fn float_params_are_canonical_and_finite() {
+    let dir = TempDir::new("float-param");
+    let f = dir.write(
+        "q.cagara",
+        "t : query { x = float } = table \"s\" \"t\"\n\
+         main = t & where (.x < (param \"p\" : float))\n",
+    );
+    let out = run_with(&f, &["--param", "p=1e5"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("100000.0"), "{}", stdout(&out));
+
+    for bad in ["NaN", "inf", "1e400"] {
+        let out = run_with(&f, &["--param", &format!("p={bad}")]);
+        assert_eq!(out.status.code(), Some(1), "{bad}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("not a finite `float`"),
+            "{bad}: {}",
+            stderr(&out)
+        );
+    }
+}
+
+/// The completion subcommand prints a script for the named shell.
+#[test]
+fn completions_write_a_script() {
+    let out = cagara([OsStr::new("completions"), OsStr::new("bash")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("_cagara"), "{}", stdout(&out));
 }

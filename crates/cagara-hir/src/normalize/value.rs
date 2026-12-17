@@ -1921,6 +1921,24 @@ fn definition_reaches(
 /// Only the types a literal can spell are accepted: a value supplied on the
 /// command line is text, and text has no `list`, `json`, `maybe` or `decimal`
 /// spelling here. Those are exactly the parameters `--bind` exists for.
+/// The shortest text that round-trips a finite `f64`, with a decimal point
+/// before an exponent.
+///
+/// The value reaches SQL as `Expr::Number`, so its text is a SQL literal, not
+/// the CLI spelling: `--param p=1e5` and `--param p=100000` must name the same
+/// value, and `format!("{value:?}")` gives the shortest round-trip form.
+/// Rust writes `1e300` without a point; SQL engines read that as a float, but
+/// the data reader uses the same `1.0e300` shape so both paths agree.
+fn float_literal(value: f64) -> String {
+    let text = format!("{value:?}");
+    match text.find(['e', 'E']) {
+        Some(index) if !text[..index].contains('.') => {
+            format!("{}.0{}", &text[..index], &text[index..])
+        }
+        _ => text,
+    }
+}
+
 fn param_literal(
     name: &str,
     raw: &str,
@@ -1934,12 +1952,21 @@ fn param_literal(
             )
         })?),
         ScalarType::Float => {
-            raw.parse::<f64>().map_err(|_| {
+            let value: f64 = raw.parse().map_err(|_| {
                 Control::Program(
                     Error::new(format!("`--param {name}={raw}` is not a `float`")).at(origin),
                 )
             })?;
-            crate::ir::Lit::Float(raw.to_string())
+            if !value.is_finite() {
+                return Err(Control::Program(
+                    Error::new(format!(
+                        "`--param {name}={raw}` is not a finite `float`; infinity and NaN have \
+                         no SQL literal"
+                    ))
+                    .at(origin),
+                ));
+            }
+            crate::ir::Lit::Float(float_literal(value))
         }
         ScalarType::Bool => match raw {
             "true" => crate::ir::Lit::Bool(true),

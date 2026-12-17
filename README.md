@@ -94,6 +94,8 @@ cagara doc <path...|-> [--json] | --prelude | --check
 cagara check [--json] [path]...   # default: the working directory
 cagara build [--json] [--out DIR] [--dialect NAME] [--param NAME=VALUE]... [--bind] <path>...
 cagara lsp
+cagara completions <SHELL>   # bash, zsh, fish, elvish or powershell completions
+cagara --help                # per-command help: cagara fmt --help
 cagara --version
 ```
 

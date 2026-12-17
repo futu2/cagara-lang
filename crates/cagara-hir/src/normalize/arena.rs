@@ -42,12 +42,22 @@
 //! builds a node, and each normalization attempt owns its arena. A refused
 //! normalization therefore throws its arena away whole instead of returning a
 //! prefix of one.
+//!
+//! Erasure charges too. The arena is a graph, so a value used twice is one
+//! node, but `Rel` is a tree: erasing that value twice copies its whole
+//! subtree. A chain of `dup = x => x & union x` therefore doubles the erased
+//! tree at every level while reduction stays linear. [`CompiledQuery::erase`]
+//! counts every node it emits against [`super::budget::MAX_WORK`], the same
+//! bound reduction uses, so the shape is refused as a documented limit before
+//! it becomes megabytes of SQL.
 
 use crate::check::NodeRef;
 use crate::checked::CheckedExpr;
 use crate::core::{Error, Origin, RowType, ScalarType};
 use crate::ir::{JoinKind, SetKind};
 use crate::rules::Place;
+
+use super::budget::MAX_WORK;
 
 /// A handle to one node of a [`Builder`].
 ///
@@ -790,12 +800,29 @@ impl CompiledQuery {
     /// Every node is stamped with its own `Rel::At(origin)`, so a diagnostic
     /// downstream names the stage that wrote the node.
     pub(crate) fn erase(&self) -> Result<crate::ir::Rel, crate::core::Error> {
-        self.erase_at(self.root)
+        let mut erased = 0usize;
+        self.erase_at(self.root, &mut erased)
     }
 
-    /// Erase one node.
-    pub(crate) fn erase_at(&self, id: NodeId) -> Result<crate::ir::Rel, crate::core::Error> {
+    /// Erase one node, charging it against the output budget.
+    ///
+    /// The arena is a graph and `Rel` is a tree, so one shared node can be
+    /// emitted many times. Counting emissions rather than arena nodes is what
+    /// bounds the tree the backend is handed.
+    pub(crate) fn erase_at(
+        &self,
+        id: NodeId,
+        erased: &mut usize,
+    ) -> Result<crate::ir::Rel, crate::core::Error> {
         let node = &self.nodes[id.index()];
+        *erased += 1;
+        if *erased > MAX_WORK {
+            return Err(crate::core::Error::limit(format!(
+                "this definition expands to more than {MAX_WORK} relational nodes while it \
+                 is erased; it is too large to build a query from"
+            ))
+            .at(node.origin));
+        }
         let loc = crate::ir::Loc {
             module: node.origin.module,
             span: node.origin.span,
@@ -804,16 +831,17 @@ impl CompiledQuery {
             rel @ crate::ir::Rel::At(..) => rel,
             rel => crate::ir::Rel::At(loc, Box::new(rel)),
         };
-        let child = |index: usize| -> Result<Box<crate::ir::Rel>, crate::core::Error> {
-            match node.inputs.get(index) {
-                Some(&input) => Ok(Box::new(self.erase_at(input)?)),
-                None => Err(crate::core::Error::new(format!(
-                    "{:?} has no child {index}",
-                    node.kind
-                ))
-                .at(node.origin)),
-            }
-        };
+        let child =
+            |index: usize, erased: &mut usize| -> Result<Box<crate::ir::Rel>, crate::core::Error> {
+                match node.inputs.get(index) {
+                    Some(&input) => Ok(Box::new(self.erase_at(input, erased)?)),
+                    None => Err(crate::core::Error::new(format!(
+                        "{:?} has no child {index}",
+                        node.kind
+                    ))
+                    .at(node.origin)),
+                }
+            };
         let rel = match (&node.payload, node.kind) {
             (
                 Payload::Table {
@@ -840,53 +868,57 @@ impl CompiledQuery {
                     .collect(),
             },
             (Payload::Predicate(pred), _) => {
-                crate::ir::Rel::Where(child(0)?, crate::checked::erase_expr(pred.clone()))
+                crate::ir::Rel::Where(child(0, erased)?, crate::checked::erase_expr(pred.clone()))
             }
             (Payload::Fields(fields), QueryNodeKind::Select) => {
-                crate::ir::Rel::Select(child(0)?, erase_fields(fields)?)
+                crate::ir::Rel::Select(child(0, erased)?, erase_fields(fields)?)
             }
             (Payload::Fields(fields), QueryNodeKind::Update) => {
-                crate::ir::Rel::Update(child(0)?, erase_fields(fields)?)
+                crate::ir::Rel::Update(child(0, erased)?, erase_fields(fields)?)
             }
             (Payload::Fields(fields), QueryNodeKind::Agg) => {
-                crate::ir::Rel::Agg(child(0)?, erase_fields(fields)?)
+                crate::ir::Rel::Agg(child(0, erased)?, erase_fields(fields)?)
             }
             (Payload::Keys(keys), _) => crate::ir::Rel::Order(
-                child(0)?,
+                child(0, erased)?,
                 keys.iter()
                     .map(|(key, ascending)| (crate::checked::erase_expr(key.clone()), *ascending))
                     .collect::<Vec<_>>(),
             ),
             (Payload::Affix { affix, prefix }, _) => {
-                let inner = child(0)?;
+                let inner = child(0, erased)?;
                 if *prefix {
                     crate::ir::Rel::Prefix(inner, affix.clone())
                 } else {
                     crate::ir::Rel::Suffix(inner, affix.clone())
                 }
             }
-            (Payload::Key(key), _) => crate::ir::Rel::Omit(child(0)?, key.clone()),
-            (Payload::Count(n), QueryNodeKind::Limit) => crate::ir::Rel::Limit(child(0)?, *n),
-            (Payload::Count(n), QueryNodeKind::Offset) => crate::ir::Rel::Offset(child(0)?, *n),
-            (Payload::None, QueryNodeKind::Distinct) => crate::ir::Rel::Distinct(child(0)?),
+            (Payload::Key(key), _) => crate::ir::Rel::Omit(child(0, erased)?, key.clone()),
+            (Payload::Count(n), QueryNodeKind::Limit) => {
+                crate::ir::Rel::Limit(child(0, erased)?, *n)
+            }
+            (Payload::Count(n), QueryNodeKind::Offset) => {
+                crate::ir::Rel::Offset(child(0, erased)?, *n)
+            }
+            (Payload::None, QueryNodeKind::Distinct) => crate::ir::Rel::Distinct(child(0, erased)?),
             (Payload::Unnest(expr), QueryNodeKind::Unnest) => {
-                crate::ir::Rel::Unnest(child(0)?, crate::checked::erase_expr(expr.clone()))
+                crate::ir::Rel::Unnest(child(0, erased)?, crate::checked::erase_expr(expr.clone()))
             }
             (Payload::On(on), QueryNodeKind::MarkExists) => crate::ir::Rel::MarkExists {
-                input: child(0)?,
-                right: child(1)?,
+                input: child(0, erased)?,
+                right: child(1, erased)?,
                 on: crate::checked::erase_expr(on.clone()),
             },
             (Payload::On(on), QueryNodeKind::Join(kind)) => crate::ir::Rel::Join {
                 kind,
-                left: child(0)?,
-                right: child(1)?,
+                left: child(0, erased)?,
+                right: child(1, erased)?,
                 on: crate::checked::erase_expr(on.clone()),
             },
             (Payload::None, QueryNodeKind::Set(kind)) => crate::ir::Rel::Set {
                 kind,
-                left: child(0)?,
-                right: child(1)?,
+                left: child(0, erased)?,
+                right: child(1, erased)?,
             },
             (payload, kind) => {
                 return Err(crate::core::Error::new(format!(

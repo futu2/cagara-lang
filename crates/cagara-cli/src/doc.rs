@@ -16,17 +16,12 @@
 //! from the source means an undocumented definition still shows its type, and
 //! a documented one cannot disagree with the checker.
 
-use crate::eprint;
+use crate::{eprint, DocArgs};
 use cagara_hir::{check, Workspace};
 use cagara_syntax::docs::{item_doc, module_doc, Docs, FieldDoc};
-use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
-const DOC_USAGE: &str = "usage: cagara doc <path...|-> [--json]
-       cagara doc --prelude [--json]
-       cagara doc <path...|-> --check    report undocumented definitions (warns, does not fail)";
 
 /// One module's documentation, in the shape the renderers read.
 ///
@@ -53,13 +48,6 @@ struct DocumentedDef {
     line: usize,
 }
 
-/// What parsing `cagara doc`'s arguments produced.
-enum Parsed {
-    Options(Options),
-    Help,
-    Usage(String),
-}
-
 struct Options {
     /// One entry per file to document: the path to load, and the name to show.
     paths: Vec<(PathBuf, String)>,
@@ -70,14 +58,36 @@ struct Options {
     no_config: bool,
 }
 
-pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
-    let opts = match parse(args) {
-        Parsed::Options(opts) => opts,
-        Parsed::Help => return crate::out(DOC_USAGE).map(|()| ExitCode::SUCCESS),
-        Parsed::Usage(message) => {
-            eprint!("error: {message}\n{DOC_USAGE}");
-            return Ok(ExitCode::from(2));
-        }
+pub(crate) fn run(args: DocArgs) -> io::Result<ExitCode> {
+    let paths: Vec<(PathBuf, String)> = args
+        .paths
+        .into_iter()
+        .map(|path| {
+            if path == Path::new("-") {
+                (PathBuf::from(crate::STDIN_PATH), "-".to_string())
+            } else {
+                let shown = path.display().to_string();
+                (path, shown)
+            }
+        })
+        .collect();
+    // The combinations the parser used to refuse before any file is opened.
+    // They are validation, not parsing, now that clap owns the flags.
+    if args.prelude && !paths.is_empty() {
+        return crate::usage_error("`--prelude` documents the built-in prelude, not a file");
+    }
+    if !args.prelude && paths.is_empty() {
+        return crate::usage_error("missing input file");
+    }
+    if args.check && args.json {
+        return crate::usage_error("`--check` reports warnings to stderr; drop `--json`");
+    }
+    let opts = Options {
+        paths,
+        prelude: args.prelude,
+        check: args.check,
+        json: args.json,
+        no_config: args.no_config,
     };
     // A project file is still a project file: a broken manifest is reported
     // here rather than ignored, even though documentation needs none of it.
@@ -427,49 +437,6 @@ fn string(s: &str) -> String {
 
 fn option(v: Option<&str>) -> String {
     v.map_or_else(|| "null".to_string(), string)
-}
-
-fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
-    let mut paths = Vec::new();
-    let mut prelude = false;
-    let mut check = false;
-    let mut json = false;
-    let mut no_config = false;
-    for a in args {
-        match a.to_str() {
-            Some("--prelude") => prelude = true,
-            Some("--no-config") => no_config = true,
-            Some("--check") => check = true,
-            Some("--json") => json = true,
-            Some("-h") | Some("--help") => return Parsed::Help,
-            // `-` is stdin, spelled as a path the rest of the shell
-            // understands: `git show x:q.cagara | cagara doc -`.
-            Some("-") => paths.push((PathBuf::from(crate::STDIN_PATH), "-".to_string())),
-            _ if !a.to_string_lossy().starts_with('-') => {
-                paths.push((PathBuf::from(&a), a.to_string_lossy().into_owned()));
-            }
-            _ => {
-                return Parsed::Usage(format!("unexpected argument `{}`", a.to_string_lossy()));
-            }
-        }
-    }
-    match (prelude, paths.is_empty()) {
-        (true, false) => {
-            return Parsed::Usage("`--prelude` documents the built-in prelude, not a file".into())
-        }
-        (false, true) => return Parsed::Usage("missing input file".into()),
-        _ => {}
-    }
-    if check && json {
-        return Parsed::Usage("`--check` reports warnings to stderr; drop `--json`".into());
-    }
-    Parsed::Options(Options {
-        paths,
-        prelude,
-        check,
-        json,
-        no_config,
-    })
 }
 
 #[cfg(test)]

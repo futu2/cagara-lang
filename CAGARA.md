@@ -2316,6 +2316,8 @@ cagara build [--json] [--out DIR] [--dialect NAME] [--pretty] [--optimize]
              [--param NAME=VALUE]… [--bind] [--no-config] <path>...
                                  # every root query under a path, as SQL or JSON
 cagara lsp                       # language server over stdio
+cagara completions <SHELL>       # bash, zsh, fish, elvish or powershell completion script
+cagara --help                    # per-command help: cagara fmt --help
 cagara --version                 # also -V; exit 0
 ```
 
@@ -2342,14 +2344,16 @@ cagara --version                 # also -V; exit 0
   default).
 - `--arg VALUE` (repeatable) supplies a definition's arguments, applied in order, so a report can be
   a function: `cagara report.cagara --only revenue --arg 2024-01-01`. Each value is the literal it
-  looks like — a number, `true`/`false`, otherwise a string (which widens to `date`/`timestamp`
+  looks like — a number (normalized to Cagara's literal grammar), `true`/`false`, otherwise a
+  string (which widens to `date`/`timestamp`
   where the parameter says so). A function `main` or a dotted `--only alias.fn` asked for without
   arguments names the number it needs; a local `--only fn` only reports that it is not a query.
 - `--param name=value` (repeatable) supplies the value for a `(param "name" : t)` use. The type is
   the source's ascription, so the flag carries only the value. `int`, `float` and `bool` values are
-  parsed at the flag and rejected when malformed (`--param n=1.5` → not an `int`); `string`, `date`
-  and `timestamp` values are passed through as their SQL string literal, so the compiler does not
-  check a date/timestamp spelling. The value appears in the SQL as a literal
+  parsed at the flag and rejected when malformed (`--param n=1.5` → not an `int`); a `float` must
+  be finite and is written in canonical form (so `1e5` becomes `100000.0`, and `NaN` is refused);
+  `string`, `date` and `timestamp` values are passed through as their SQL string literal, so the
+  compiler does not check a date/timestamp spelling. The value appears in the SQL as a literal
   (`--param since=2024-01-01` → `WHERE (created_at >= '2024-01-01')`). The types a literal can
   spell are `int`, `float`, `bool`, `string`, `date` and `timestamp`.
 - `--bind` leaves `param` uses to the host instead, emitting the target's placeholders and

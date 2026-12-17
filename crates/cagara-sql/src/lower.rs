@@ -42,7 +42,6 @@ pub struct Lowerer {
     /// but not found here would be hoisted twice, and one found here but not
     /// counted would be wrapped as a CTE reference without a definition.
     cte_names: HashMap<Rel, String>,
-    building: Vec<Rel>,
     ctes: Vec<sqlglot_rust::ast::Cte>,
     /// Table names in the query: a generated CTE hides a same-named table
     /// for the whole statement, so its name must avoid all of them.
@@ -78,7 +77,6 @@ impl Lowerer {
             next_cte: 0,
             counts,
             cte_names: HashMap::new(),
-            building: Vec::new(),
             ctes: Vec::new(),
             tables,
             depth: 0,
@@ -120,6 +118,7 @@ impl Lowerer {
         if st.distinct {
             st = self.wrap(st);
         }
+        let before = st.items.clone();
         st.items = st
             .items
             .into_iter()
@@ -132,6 +131,10 @@ impl Lowerer {
                 (renamed, e)
             })
             .collect();
+        // A sort key names an output column; renaming every column renames
+        // that column too. Without this the key kept the pre-rename name and
+        // either dangled or bound to a base column of the same name.
+        self.retarget_order(&mut st, &before);
         st
     }
 
@@ -309,21 +312,30 @@ impl Lowerer {
     /// Lower one node.
     ///
     /// A relation used more than once is hoisted into a CTE so its work is
-    /// shared. That is only sound when both uses want the same SQL. A use that
-    /// *fuses* — a projection, an update, a filter, an order — rewrites the
-    /// stage it is handed, folding a window or aggregate into it or wrapping
-    /// it, and the CTE body was built once without that context. Sharing it
-    /// would hand that caller the bare body, silently dropping the folding.
+    /// shared. A parent that fuses into a child — a projection, a filter, an
+    /// order, a join — doesn't stop that: the CTE is a complete relation, and
+    /// the parent's stages apply on top of the CTE reference exactly as they
+    /// would apply on top of the child's own stage. The earlier conservative
+    /// rule that refused every fused child lost the sharing in every common
+    /// shape (a shared base under two projections or a join) and let a chain
+    /// of shared set operations expand exponentially inside one CTE body.
     ///
-    /// So a node whose own lowering depends on how its result will be used is
-    /// never hoisted; it is lowered in place. `count_rel` records, per node,
-    /// whether any use fuses into it, and `is_cte_candidate` requires that
-    /// none does.
+    /// Hoisting is refused for a node whose lowering carries a pending order:
+    /// SQL does not promise that an `ORDER BY` inside a CTE survives the outer
+    /// query, and the CTE reference has no way to carry the order back out.
+    /// Such a node is lowered in place.
+    ///
+    /// Nested hoisting is allowed. The body is lowered before the outer CTE is
+    /// pushed, so an inner CTE is emitted before the outer one that references
+    /// it, which is the order SQL's `WITH` requires.
     pub fn query(&mut self, rel: &Rel) -> Result<Stage, String> {
-        if self.building.is_empty() && self.is_cte_candidate(rel) {
+        if self.is_cte_candidate(rel) && !has_order(rel) {
             if let Some(name) = self.cte_names.get(rel).cloned() {
                 return self.cte_stage(&name, rel);
             }
+            // Build the body first: any CTEs the body hoists are pushed
+            // before the outer one, so they are defined before it in `WITH`.
+            let body = self.rel_inner(rel)?;
             self.next_cte += 1;
             let mut name = format!("cagara_cte{}", self.next_cte);
             // Unquoted identifiers are case-folded by most engines, so
@@ -333,9 +345,6 @@ impl Lowerer {
                 name = format!("cagara_cte{}", self.next_cte);
             }
             self.cte_names.insert(rel.clone(), name.clone());
-            self.building.push(rel.clone());
-            let body = self.rel_inner(rel)?;
-            self.building.pop();
             self.ctes.push(sqlglot_rust::ast::Cte {
                 name: name.clone(),
                 name_quote_style: QuoteStyle::None,
@@ -428,7 +437,7 @@ impl Lowerer {
     }
 
     fn rel_peeled(&mut self, rel: &Rel) -> Result<Stage, String> {
-        // Peel a run of `where` / `at` stages iteratively.
+        // Peel a run of filter/projection stages iteratively.
         //
         // Every arm below starts with `self.rel(r)`, so a pipeline (one node
         // per stage) used one stack frame per stage. On the main thread's
@@ -438,9 +447,9 @@ impl Lowerer {
         // peeled stages are re-applied innermost-first, which is exactly the
         // order the recursion produced, so the result is unchanged.
         //
-        // `where` and the transparent `at` are peeled here; the remaining kinds
-        // still recurse and are bounded by `MAX_LOWER_DEPTH`.
-        // `where` and `update` are both *peelable*: each is a clause over its
+        // `where`, `update`, `select`, `omit` and the transparent `at` are
+        // peeled here; the remaining kinds still recurse and are bounded by
+        // `MAX_LOWER_DEPTH`. Each of these stages is a clause over its
         // input that needs no recursion of its own, so a run of them can be
         // collected and re-applied without a stack frame per stage. `update` is
         // the one that matters most in a report — a pipeline alternates
@@ -455,12 +464,21 @@ impl Lowerer {
             let mut stages: Vec<&Rel> = Vec::new();
             let mut base = rel;
             // The outermost `At` seen on the way down, which is the location of the
-            // stage this run of `where`s belongs to. The peel is what makes a long
+            // stage this run of stages belongs to. The peel is what makes a long
             // pipeline cost one stack frame instead of one per stage; it also means
             // `lower_at` is never reached for these nodes, so the location is
             // recorded here or not at all.
             let mut outer_loc: Option<cagara_hir::ir::Loc> = None;
+            // Whether a stage has already been peeled off. The node this call
+            // starts at was already offered to `query`, so its CTE decision is
+            // made; every node *below* a peeled stage is reached here without
+            // going through `query`, and a shared one must still get its CTE
+            // instead of being folded into the outer pipeline and duplicated.
+            let mut descended = false;
             loop {
+                if descended && self.is_cte_candidate(base) && !has_order(base) {
+                    break;
+                }
                 match base {
                     Rel::At(loc, inner) => {
                         outer_loc = outer_loc.or(Some(*loc));
@@ -475,6 +493,7 @@ impl Lowerer {
                     }
                     _ => break,
                 }
+                descended = true;
             }
             let saved = self.loc;
             if let Some(loc) = outer_loc {
@@ -1110,7 +1129,13 @@ impl Lowerer {
         if st.needs_barrier(Fuse::Omit, false) {
             st = self.wrap(st);
         }
+        let before = st.items.clone();
         st.items.retain(|(n, _)| n != key);
+        // A sort key on the dropped output column must keep pointing at the
+        // expression that column held, or at the source column it named.
+        // Dropping the select item alone leaves a bare `ORDER BY name` that
+        // either dangles or resolves to a different base column.
+        self.retarget_order(&mut st, &before);
         Ok(st)
     }
 
@@ -1594,16 +1619,15 @@ impl Lowerer {
         Statement::Select(outer.into_statement())
     }
 
-    /// Is this node worth sharing as a CTE? It must occur more than once, and
-    /// every occurrence must be in a position that does not fuse into it —
-    /// otherwise one call site's shape would be imposed on the other.
+    /// Is this node worth sharing as a CTE? A leaf table is not (the
+    /// reference is as cheap as the CTE would be), and anything used away from
+    /// its definition is. `query` adds the one correctness restriction: a node
+    /// carrying a pending order stays inline.
     fn is_cte_candidate(&self, rel: &Rel) -> bool {
         if matches!(rel.bare(), Rel::Table { .. }) {
             return false;
         }
-        self.counts
-            .iter()
-            .any(|u| u.count > 1 && !u.fused && &u.rel == rel)
+        self.counts.iter().any(|u| u.count > 1 && &u.rel == rel)
     }
 
     fn cte_stage(&self, name: &str, rel: &Rel) -> Result<Stage, String> {
@@ -1644,18 +1668,13 @@ fn item(items: &[(String, Expr)], n: &str) -> Result<Expr, String> {
         .ok_or_else(|| format!("internal: join input has no column `{n}`"))
 }
 
-/// A node worth sharing as a CTE: how often it occurs, and whether every
-/// occurrence is reached in a context-free position.
+/// A node counted for CTE sharing: its shape and how often it occurs.
 struct Use {
     rel: Rel,
     count: usize,
-    /// True when some occurrence sits where the parent fuses into it, which
-    /// makes its SQL depend on that parent. Such a node cannot be shared.
-    fused: bool,
 }
 
-/// Record every distinct `Rel` shape, how often it occurs, and whether any
-/// occurrence is used by a parent that fuses into it.
+/// Record every distinct `Rel` shape and how often it occurs.
 ///
 /// Two separately written but identical sub-pipelines occur "twice" and may
 /// share one CTE, so the key is [`Rel`]'s structural `PartialEq`. The CTE name
@@ -1666,37 +1685,34 @@ struct Use {
 /// stage count, and nesting multiplies that past what the parser bounds, so a
 /// recursive walk overflowed the stack before lowering could report anything.
 fn count_rel(rel: &Rel, uses: &mut Vec<Use>) {
-    let mut stack = vec![(rel, false)];
-    while let Some((r, fused_by_parent)) = stack.pop() {
+    let mut stack = vec![rel];
+    while let Some(r) = stack.pop() {
         match uses.iter_mut().find(|u| &u.rel == r) {
-            Some(u) => {
-                u.count += 1;
-                u.fused |= fused_by_parent;
-            }
+            Some(u) => u.count += 1,
             None => uses.push(Use {
                 rel: r.clone(),
                 count: 1,
-                fused: fused_by_parent,
             }),
         }
-        // A child of a fusing parent is itself fused: the parent rewrites or
-        // wraps the stage the child produced.
-        let fuses = fuses_into_child(r);
-        stack.extend(r.children().into_iter().map(|c| (c, fuses)));
+        stack.extend(r.children());
     }
 }
 
-/// Does this node's lowering rewrite the stage its input produced, so that the
-/// input's SQL depends on this parent?
+/// Does this relation carry a sort stage anywhere below it?
 ///
-/// Almost every stage kind does. A `select` *replaces* its input's columns in
-/// the same SELECT, an `agg` groups in place, a `where` appends to the WHERE,
-/// an `order` sets the ORDER BY, and so on: the input's work is not
-/// materialised, it is continued. Only the kinds that must build a new `FROM`
-/// with their inputs as subqueries — a set operation, and a join on the side it
-/// cannot inline — give their inputs a context-free life of their own.
-fn fuses_into_child(rel: &Rel) -> bool {
-    !matches!(rel.bare(), Rel::Table { .. } | Rel::Set { .. })
+/// A sort inside a CTE body does not order the outer query: SQL guarantees no
+/// order for a derived table or a CTE result. Until the CTE reference can
+/// carry the order back out, a shared node with an order stays inline so every
+/// caller continues to see the order its pipeline states.
+fn has_order(rel: &Rel) -> bool {
+    let mut stack = vec![rel];
+    while let Some(r) = stack.pop() {
+        if matches!(r.bare(), Rel::Order(..)) {
+            return true;
+        }
+        stack.extend(r.children());
+    }
+    false
 }
 
 /// Every table named in the query, walked without recursion for the same

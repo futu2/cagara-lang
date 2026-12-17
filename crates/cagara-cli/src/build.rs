@@ -31,15 +31,15 @@
 //! files only: stdin is one program, not a tree.
 //!
 //! The run takes its defaults from `cagara.toml` (`config`), so a project states
-//! its dialect, its parameters and its output directory once. `--dialect`,
-//! `--out` and `--no-config` are the per-run exceptions.
+//! its dialect and its output directory once. `--dialect`, `--out` and
+//! `--no-config` are the per-run exceptions; a parameter is declared in the
+//! source and supplied with `--param` on this run.
 
 use crate::check::Found;
-use crate::{display, done, eprint, out, usage, USAGE};
+use crate::{done, eprint, out, BuildArgs};
 use cagara_hir::{check, compile_checked_with, Workspace};
 use cagara_sql::Dialect;
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -63,15 +63,6 @@ struct Options {
     bind: bool,
     /// Ignore `cagara.toml` for this run.
     no_config: bool,
-}
-
-/// What parsing the arguments produced.
-enum Parsed {
-    Options(Options),
-    /// `--help`: print the usage text and succeed.
-    Help,
-    /// A usage error: print the message and the usage text, exit 2.
-    Usage(String),
 }
 
 /// One built query: what to call it and the statement it lowers to.
@@ -98,11 +89,31 @@ struct Built {
     diagnostics: Vec<Found>,
 }
 
-pub(crate) fn run(args: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
-    let opts = match parse(args) {
-        Parsed::Options(opts) => opts,
-        Parsed::Help => return out(USAGE).map(|()| ExitCode::SUCCESS),
-        Parsed::Usage(message) => return Ok(usage(&message)),
+pub(crate) fn run(args: BuildArgs) -> io::Result<ExitCode> {
+    if args.paths.iter().any(|path| path == Path::new("-")) {
+        return crate::usage_error(
+            "`cagara build` reads files and directories, not stdin (build one file with \
+             `cagara -`)",
+        );
+    }
+    let param_pairs = match crate::params_unique(&args.params) {
+        Ok(pairs) => pairs,
+        Err(message) => return crate::usage_error(message),
+    };
+    let param_values: Vec<(String, String)> = param_pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+        .collect();
+    let opts = Options {
+        paths: args.paths,
+        dialect: args.dialect,
+        pretty: args.pretty,
+        optimize: args.optimize,
+        json: args.json,
+        out: args.out,
+        param_values,
+        bind: args.bind,
+        no_config: args.no_config,
     };
     // The project's defaults sit between a flag and the built-in default.
     let config = match cagara_config::load(opts.no_config) {
@@ -390,90 +401,6 @@ fn json_document(built: &[Built], dialect: Dialect, diagnostics: &[Found]) -> St
         "diagnostics": diagnostics,
     }))
     .expect("a JSON value always serializes")
-}
-
-fn parse(args: impl Iterator<Item = OsString>) -> Parsed {
-    let mut dialect_name: Option<String> = None;
-    let mut pretty = false;
-    let mut optimize = false;
-    let mut json = false;
-    let mut out = None;
-    let mut no_config = false;
-    let mut param_values: Vec<(String, String)> = Vec::new();
-    let mut bind = false;
-    let mut paths: Vec<PathBuf> = Vec::new();
-    let mut args = args;
-    while let Some(a) = args.next() {
-        match a.to_str() {
-            Some("--json") => json = true,
-            Some("--pretty") => pretty = true,
-            Some("--optimize") => optimize = true,
-            Some("--dialect") => match args.next() {
-                Some(value) => match value.into_string() {
-                    Ok(value) => dialect_name = Some(value),
-                    Err(value) => {
-                        return Parsed::Usage(format!(
-                            "`--dialect` is not valid UTF-8: `{}`",
-                            display(&value)
-                        ))
-                    }
-                },
-                None => return Parsed::Usage("`--dialect` needs a value".into()),
-            },
-            Some("--no-config") => no_config = true,
-            Some("--param") => {
-                if let Err(e) = crate::take_param(&mut args, &mut param_values) {
-                    return Parsed::Usage(e);
-                }
-            }
-            Some("--bind") => bind = true,
-            Some("--out") => match args.next() {
-                Some(value) => out = Some(PathBuf::from(value)),
-                None => return Parsed::Usage("`--out` needs a directory".into()),
-            },
-            Some("-h") | Some("--help") => return Parsed::Help,
-            Some("-") => {
-                return Parsed::Usage(
-                    "`cagara build` reads files and directories, not stdin (build one file with \
-                     `cagara -`)"
-                        .into(),
-                )
-            }
-            _ if a.to_string_lossy().starts_with('-') => {
-                return Parsed::Usage(format!(
-                    "unexpected argument `{}` for `cagara build`",
-                    display(&a)
-                ))
-            }
-            _ => paths.push(PathBuf::from(a)),
-        }
-    }
-    let dialect = match &dialect_name {
-        Some(name) => match cagara_sql::dialect(name) {
-            Some(dialect) => Some(dialect),
-            None => {
-                return Parsed::Usage(format!(
-                    "unknown dialect `{name}`; the targets are {}",
-                    cagara_sql::DIALECT_NAMES.join(", ")
-                ))
-            }
-        },
-        None => None,
-    };
-    if paths.is_empty() {
-        return Parsed::Usage("`cagara build` needs a file or a directory".into());
-    }
-    Parsed::Options(Options {
-        paths,
-        dialect,
-        pretty,
-        optimize,
-        json,
-        out,
-        param_values,
-        bind,
-        no_config,
-    })
 }
 
 #[cfg(test)]

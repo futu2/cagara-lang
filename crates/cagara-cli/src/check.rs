@@ -6,10 +6,9 @@
 //! mode need. It compiles nothing to SQL: a file is checked as a *library*, so a
 //! directory of table declarations is reportable without one of them being `main`.
 
-use crate::{display, done, eprint, out, usage, USAGE};
+use crate::{done, eprint, out, CheckArgs};
 use cagara_hir::{check, Workspace};
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -180,27 +179,10 @@ fn fixes(ws: &Workspace, d: &cagara_hir::workspace::Diag) -> Vec<(String, String
 /// Exit codes: `0` all files check, `1` at least one diagnostic, `2` a usage
 /// error. The distinction is what lets a hook say "this is broken" and "you
 /// called me wrong" differently.
-pub(crate) fn run(args: impl Iterator<Item = OsString>) -> std::io::Result<ExitCode> {
-    let mut json = false;
-    let mut no_config = false;
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for a in args {
-        match a.to_str() {
-            Some("--json") => json = true,
-            Some("--no-config") => no_config = true,
-            Some("-h") | Some("--help") => {
-                out(USAGE)?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            _ if a.to_string_lossy().starts_with("--") => {
-                return Ok(usage(&format!(
-                    "unexpected argument `{}` for `cagara check`",
-                    display(&a)
-                )))
-            }
-            _ => paths.push(PathBuf::from(a)),
-        }
-    }
+pub(crate) fn run(args: CheckArgs) -> std::io::Result<ExitCode> {
+    let json = args.json;
+    let no_config = args.no_config;
+    let mut paths = args.paths;
     if paths.is_empty() {
         // `cagara check` exists for a pre-commit hook and a project-wide "is
         // this tree sound", and both are run from the project. Checking the

@@ -91,6 +91,27 @@ pub(crate) fn refusal_for(name: &str, d: Dialect) -> Option<String> {
         .or_else(|| decimal_cast_refusal(&upper, d))
 }
 
+/// Markers created by the lowerer/intrinsics and consumed only by the final
+/// text pass. They must pass through intrinsic lowering untouched.
+fn is_finalize_marker(upper: &str) -> bool {
+    matches!(
+        upper,
+        "CAGARA_BQ_ARRAY"
+            | "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS"
+            | "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS_DISTINCT"
+            | "CAGARA_BQ_ARRAY_SUBQUERY"
+            | "CAGARA_BQ_IN_UNNEST"
+            | "CAGARA_ARRAY_SUBQUERY"
+            | "CAGARA_LAMBDA"
+            | "CAGARA_ANSI_UNNEST"
+            | "CAGARA_ANSI_UNNEST_FLAT"
+            | "CAGARA_PG_UNNEST_ORD"
+            | "CAGARA_ARRAY_JOIN"
+            | "CAGARA_LATERAL_VIEW"
+            | "CAGARA_VALUES"
+    )
+}
+
 fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     let f = fam(to);
     let Expr::Function {
@@ -107,6 +128,23 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     };
     let upper = name.to_ascii_uppercase();
     if !upper.starts_with("CAGARA_") {
+        return Ok(Expr::Function {
+            name,
+            args,
+            distinct,
+            filter,
+            over,
+            order_by,
+            within_group,
+        });
+    }
+    // A marker that is deliberately left for `dialect::finalize` (a BigQuery
+    // array/IGNORE NULLS spelling, a DuckDB lambda, a Trino/ANSI unnest, …) is
+    // still a `CAGARA_*` function. Intrinsic lowering can see one a second time
+    // after it has already rewritten a subquery that contains it; leaving it
+    // untouched keeps that second visit harmless instead of turning the marker
+    // into "unknown SQL intrinsic".
+    if is_finalize_marker(&upper) {
         return Ok(Expr::Function {
             name,
             args,

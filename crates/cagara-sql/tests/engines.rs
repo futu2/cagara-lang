@@ -610,6 +610,23 @@ const CASES: &[(&str, &[&str])] = &[
         "cte_chain = let dup = x => x & union x in let a = nums & where (.a > 0) in dup (dup a) & select { .id } & order [asc .id]",
         &["1", "3"],
     ),
+    // A literal key in ROLLUP/CUBE is a constant expression, not a select-list
+    // ordinal: two grouping sets, one with the constant and one subtotal NULL.
+    (
+        "rollup_literal = g & agg { n = count, k = rollup 1 } & order [asc .k]",
+        &["3|1", "3|NULL"],
+    ),
+    // `nullsFirst` on a window order key must place the NULL row first.
+    (
+        "win_nullsfirst = nums & select { id = .id, r = rowNumber { order = [nullsFirst (asc .v)] } } & order [asc .id]",
+        &["1|2", "2|1", "3|4", "4|3"],
+    ),
+    // The emulated full join keeps a right-hand column named `exists`; the
+    // marker used by the anti-join must not replace its value.
+    (
+        "fulljoin_exists = values [{ id = 1, exists = \"a\" }, { id = 2, exists = \"b\" }] & fullJoin (values [{ id = 2, exists = \"c\" }, { id = 3, exists = \"d\" }]) (.<id == .>id) & select { id = coalesce .id .right_id, e = coalesce .exists .right_exists } & order [asc .id]",
+        &["1|a", "2|c", "3|d"],
+    ),
     // A sort key carried across `omit`/`prefix` still names the value it was
     // written for: the sort keys here are computed output names that the later
     // stage drops or renames, and the rows must stay in the same order.

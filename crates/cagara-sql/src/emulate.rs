@@ -65,8 +65,9 @@ fn step(r: &Rel, d: Dialect) -> Option<Rel> {
             on,
         } if support(Cap::FullJoin, d) == Support::Emulated => full_join(left, right, on),
         Rel::Agg(input, fs)
-            if support(Cap::GroupingSets, d) == Support::Emulated
-                && fs.iter().any(|(_, e)| e.any(&is_grouping)) =>
+            if fs.iter().any(|(_, e)| e.any(&is_grouping))
+                && (support(Cap::GroupingSets, d) == Support::Emulated
+                    || fs.iter().any(|(_, e)| has_literal_grouping(e))) =>
         {
             grouping_sets(input, fs)
         }
@@ -80,6 +81,20 @@ fn step(r: &Rel, d: Dialect) -> Option<Rel> {
 
 fn is_grouping(e: &Expr) -> bool {
     matches!(e, Expr::Grouping(..))
+}
+
+/// A `rollup`/`cube` key that is a bare constant. SQL reads a bare integer in
+/// GROUP BY (including inside ROLLUP/CUBE) as a select-list position, which can
+/// point at an aggregate and be rejected, or at another column and group by the
+/// wrong thing. Emulate the grouping sets instead: the branches write the
+/// constant into the projection and NULL into the subtotal, with no ordinal to
+/// misread. This is done even on targets with native ROLLUP/CUBE, because the
+/// ambiguity is in the SQL spelling of the constant key, not in the capability.
+fn has_literal_grouping(e: &Expr) -> bool {
+    let mut keys = Vec::new();
+    collect_groups(e, &mut keys);
+    keys.iter()
+        .any(|(shape, k)| shape.is_some() && matches!(k, Expr::Lit(_)))
 }
 
 /// `l FULL JOIN r ON p` as `(l LEFT JOIN r ON p) UNION ALL (r without a match)`.
@@ -125,11 +140,37 @@ fn full_join(left: &Rel, right: &Rel, on: &Expr) -> Rel {
     // filter on its own column. The predicate's sides are exchanged because the
     // test now runs from the right relation, and the `exists` column is dropped
     // by the projection below like every other field that branch does not name.
+    //
+    // `MarkExists` *replaces* an input column named `exists` with its boolean
+    // marker. A right row that carries its own `exists` column would lose its
+    // value in this branch, so move that column aside first and read the fresh
+    // name in the projection; the predicate's right-side references move with
+    // it. The outer left join keeps the original relation.
+    let mut taken = lc.clone();
+    taken.extend(rc.iter().cloned());
+    taken.extend(joined.iter().cloned());
+    let right_exists = rc
+        .iter()
+        .any(|c| c == "exists")
+        .then(|| fresh_column("__cagara_exists", &taken));
+    let (anti_input, anti_on) = match &right_exists {
+        Some(fresh) => (
+            Rel::Omit(
+                Box::new(Rel::Update(
+                    Box::new(right.clone()),
+                    vec![(fresh.clone(), Expr::Col(Side::Single, "exists".to_string()))],
+                )),
+                "exists".to_string(),
+            ),
+            rename_side(&swap_sides(on), Side::Left, "exists", fresh),
+        ),
+        None => (right.clone(), swap_sides(on)),
+    };
     let unmatched = Rel::Where(
         Box::new(Rel::MarkExists {
-            input: Box::new(right.clone()),
+            input: Box::new(anti_input),
             right: Box::new(left.clone()),
-            on: swap_sides(on),
+            on: anti_on,
         }),
         // `not .exists`, the spelling `antiJoin` itself is defined with.
         Expr::Tpl(
@@ -149,7 +190,13 @@ fn full_join(left: &Rel, right: &Rel, on: &Expr) -> Rel {
             let e = if i < lc.len() {
                 null()
             } else {
-                Expr::Col(Side::Single, rc[i - lc.len()].clone())
+                let source = &rc[i - lc.len()];
+                let name: &str = if source == "exists" {
+                    right_exists.as_deref().unwrap_or(source.as_str())
+                } else {
+                    source.as_str()
+                };
+                Expr::Col(Side::Single, name.to_string())
             };
             (n, e)
         })
@@ -158,6 +205,21 @@ fn full_join(left: &Rel, right: &Rel, on: &Expr) -> Rel {
         kind: SetKind::UnionAll,
         left: Box::new(outer),
         right: Box::new(Rel::Select(Box::new(unmatched), fields)),
+    }
+}
+
+/// A column name not already taken, starting from `base`.
+fn fresh_column(base: &str, taken: &[String]) -> String {
+    if !taken.iter().any(|c| c == base) {
+        return base.to_string();
+    }
+    let mut n = 1u32;
+    loop {
+        let name = format!("{base}{n}");
+        if !taken.iter().any(|c| c == &name) {
+            return name;
+        }
+        n += 1;
     }
 }
 
@@ -348,34 +410,59 @@ fn union_columns(left: &[String], right: &[String]) -> Vec<String> {
 /// appear in a join predicate — the checker refuses it — so there is nothing to
 /// do for one, and it is left as written.
 fn swap_sides(e: &Expr) -> Expr {
+    map_columns(e, &|side, name| match side {
+        Side::Left => Expr::Col(Side::Right, name.to_string()),
+        Side::Right => Expr::Col(Side::Left, name.to_string()),
+        Side::Single => Expr::Col(Side::Single, name.to_string()),
+    })
+}
+
+/// The same expression with `from` on one join side renamed to `to`.
+fn rename_side(e: &Expr, side: Side, from: &str, to: &str) -> Expr {
+    map_columns(e, &|s, name| {
+        let name = if s == side && name == from {
+            to.to_string()
+        } else {
+            name.to_string()
+        };
+        Expr::Col(s, name)
+    })
+}
+
+/// Rewrite every column occurrence in an expression through `f`.
+fn map_columns(e: &Expr, f: &dyn Fn(Side, &str) -> Expr) -> Expr {
     match e {
-        Expr::Col(Side::Left, n) => Expr::Col(Side::Right, n.clone()),
-        Expr::Col(Side::Right, n) => Expr::Col(Side::Left, n.clone()),
-        Expr::Col(Side::Single, n) => Expr::Col(Side::Single, n.clone()),
+        Expr::Col(side, name) => f(*side, name),
         Expr::Lit(_) | Expr::Param { .. } => e.clone(),
-        Expr::Tpl(sql, args) => Expr::Tpl(sql.clone(), args.iter().map(swap_sides).collect()),
+        Expr::Tpl(sql, args) => Expr::Tpl(
+            sql.clone(),
+            args.iter().map(|a| map_columns(a, f)).collect(),
+        ),
         Expr::In(value, list, negated) => Expr::In(
-            Box::new(swap_sides(value)),
-            list.iter().map(swap_sides).collect(),
+            Box::new(map_columns(value, f)),
+            list.iter().map(|a| map_columns(a, f)).collect(),
             *negated,
         ),
         Expr::Agg(sql, args, filter, order) => Expr::Agg(
             sql.clone(),
-            args.iter().map(swap_sides).collect(),
-            filter.as_ref().map(|p| Box::new(swap_sides(p))),
-            order.iter().map(|(e, asc)| (swap_sides(e), *asc)).collect(),
+            args.iter().map(|a| map_columns(a, f)).collect(),
+            filter.as_ref().map(|p| Box::new(map_columns(p, f))),
+            order
+                .iter()
+                .map(|(e, asc)| (map_columns(e, f), *asc))
+                .collect(),
         ),
-        Expr::Group(k) => Expr::Group(Box::new(swap_sides(k))),
-        Expr::Grouping(shape, k) => Expr::Grouping(*shape, Box::new(swap_sides(k))),
+        Expr::Group(k) => Expr::Group(Box::new(map_columns(k, f))),
+        Expr::Grouping(shape, k) => Expr::Grouping(*shape, Box::new(map_columns(k, f))),
         Expr::Win(sql, args, spec) => Expr::Win(
             sql.clone(),
-            args.iter().map(swap_sides).collect(),
+            args.iter().map(|a| map_columns(a, f)).collect(),
             Box::new(WinSpec {
-                partition: spec.partition.iter().map(swap_sides).collect(),
+                partition: spec.partition.iter().map(|a| map_columns(a, f)).collect(),
                 order: spec
                     .order
                     .iter()
-                    .map(|(k, asc)| (swap_sides(k), *asc))
+                    .map(|(k, asc)| (map_columns(k, f), *asc))
                     .collect(),
                 frame: spec.frame,
             }),

@@ -508,7 +508,7 @@ fn block(sel: &mut SelectStatement, to: Dialect) -> Result<(), String> {
         e.clone()
     };
     nulls_last_with(&mut sel.order_by, to, &resolve);
-    for e in [&mut sel.where_clause, &mut sel.having]
+    for e in [&mut sel.where_clause, &mut sel.having, &mut sel.qualify]
         .into_iter()
         .flatten()
     {
@@ -1648,7 +1648,19 @@ fn source(src: &mut TableSource, to: Dialect) -> Result<(), String> {
                 *arg = expr(std::mem::replace(arg, Expr::Null), to)?;
             }
         }
-        _ => {}
+        // These two lower through their own `TableSource` variants on the
+        // targets that spell unnest beside the FROM item. The expression in
+        // `UNNEST(expr)` is an ordinary expression slot: walking only table
+        // functions left the internal list markers in the generated statement.
+        TableSource::Unnest { expr: e, .. } => {
+            **e = expr(std::mem::replace(e, Expr::Null), to)?;
+        }
+        TableSource::Lateral { source: inner } => source(inner, to)?,
+        // Pivot/unpivot are never produced by the lowerer; their nested
+        // source still deserves the same visit if a future construct does.
+        TableSource::Pivot { source: inner, .. } | TableSource::Unpivot { source: inner, .. } => {
+            source(inner, to)?;
+        }
     }
     Ok(())
 }

@@ -740,8 +740,24 @@ pub(crate) fn window_spec<'a>(
                 };
                 for item in items {
                     match item {
-                        Value::SortKey(key, ascending, _) => {
-                            order.push(((**key).clone(), *ascending))
+                        Value::SortKey(key, ascending, nulls_first) => {
+                            // Window ordering uses the same portable expansion
+                            // as the `order` stage: `nullsFirst` is an extra
+                            // `isNull` key in front of the requested key. The
+                            // SQL backend cannot spell a null placement on a
+                            // window key, so dropping this flag silently made
+                            // every window sort NULLs last.
+                            if *nulls_first {
+                                let is_null = crate::checked::CheckedExpr::template(
+                                    "$1 IS NULL",
+                                    vec![(**key).clone()],
+                                    crate::core::ScalarType::Bool,
+                                    key.origin(),
+                                )
+                                .map_err(Control::Program)?;
+                                order.push((is_null, false));
+                            }
+                            order.push(((**key).clone(), *ascending));
                         }
                         other => order.push((ev.as_expr(other.clone(), module, expr)?, true)),
                     }

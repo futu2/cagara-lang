@@ -2519,7 +2519,7 @@ fn a_filter_over_a_window_is_qualify_where_the_target_has_it() {
     assert_eq!(
         s,
         "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS r FROM public.users \
-         QUALIFY ROW_NUMBER() OVER (ORDER BY id NULLS LAST) > 1 LIMIT 2"
+         QUALIFY ROW_NUMBER() OVER (ORDER BY id) > 1 LIMIT 2"
     );
     // A `distinct` also runs after the window, so it keeps the derived table.
     let s = dialect(
@@ -5251,4 +5251,92 @@ fn a_long_chain_of_sql_replacements_compiles_quickly() {
         elapsed < std::time::Duration::from_secs(2),
         "52 nested sql REPLACEs must compile in well under a second; took {elapsed:?}"
     );
+}
+
+/// A `QUALIFY` predicate is an expression slot like WHERE/HAVING: the dialect
+/// pass must rewrite intrinsics inside it, or an internal `CAGARA_*` marker
+/// reaches an engine that has QUALIFY.
+#[test]
+fn a_window_filter_rewrites_its_predicate_for_the_target() {
+    let src =
+        "q = users & select { id = .id, name = .name, r = rowNumber { order = [asc .id] } }\n\
+               & where ((length .name) > 3)\n";
+    for d in ["duckdb", "bigquery", "snowflake"] {
+        let s = dialect(src, "q", d).unwrap_or_else(|m| panic!("{d}: {m}"));
+        assert!(s.contains("QUALIFY"), "{d}: {s}");
+        assert!(!s.contains("CAGARA_"), "{d}: {s}");
+        assert!(s.contains("LENGTH"), "{d}: {s}");
+    }
+}
+
+/// The expression inside a table-source `UNNEST(...)` is a dialect expression
+/// slot too; skipping the source variant left list/concat intrinsics unrewritten
+/// on targets that spell unnest in the FROM clause.
+#[test]
+fn unnest_table_sources_are_rewritten() {
+    let src = "t : query { id = int, xs = list int, ys = list int } = table \"m\" \"t\"\n\
+               q = t & unnest (.xs <> .ys) & select { id = .id, v = .value }\n";
+    for d in ["postgres", "duckdb", "bigquery"] {
+        let s = dialect(src, "q", d).unwrap_or_else(|m| panic!("{d}: {m}"));
+        assert!(!s.contains("CAGARA_"), "{d}: {s}");
+        assert!(s.contains("UNNEST"), "{d}: {s}");
+    }
+}
+
+/// The MySQL-family `fullJoin` emulation uses `MarkExists`, which replaces an
+/// input column named `exists`. A right row carrying its own `exists` column
+/// must keep its value in the unmatched branch.
+#[test]
+fn full_join_emulation_keeps_a_right_column_named_exists() {
+    let src = "l : query { id = int } = table \"m\" \"l\"\n\
+               r : query { id = int, exists = string } = table \"m\" \"r\"\n\
+               q = l & fullJoin r (.<id == .>id)\n";
+    let m = dialect(src, "q", "mysql").expect("mysql");
+    assert!(m.contains("UNION ALL"), "{m}");
+    assert!(!m.contains("AS `exists`"), "{m}");
+    assert!(m.contains("`exists`"), "{m}");
+
+    // When both inputs carry `exists`, the right one is the renamed
+    // `right_exists` output and the join predicate still reads both columns.
+    let both = "l : query { id = int, exists = string } = table \"m\" \"l\"\n\
+                r : query { id = int, exists = string } = table \"m\" \"r\"\n\
+                q = l & fullJoin r (.<exists == .>exists)\n";
+    let m = dialect(both, "q", "mysql").expect("mysql");
+    assert!(m.contains("right_exists"), "{m}");
+    // `NULL AS \`exists\`` is the left row's null-extended own column; the
+    // marker itself must not be aliased to that name anywhere (`) AS \`exists\``).
+    assert!(!m.contains(") AS `exists`"), "{m}");
+    assert!(m.contains("t3.`exists` AS right_exists"), "{m}");
+    assert!(m.contains("`exists` = t2.`exists`"), "{m}");
+}
+
+/// A window order key honors `nullsFirst` through the same portable extra
+/// `isNull` key the `order` stage uses.
+#[test]
+fn a_window_order_key_can_put_nulls_first() {
+    let s = sql(
+        "q = users & select { r = rowNumber { order = [nullsFirst (asc .age)] } }\n",
+        "q",
+    );
+    assert!(
+        s.contains("(age IS NULL) DESC NULLS LAST, age NULLS LAST"),
+        "{s}"
+    );
+}
+
+/// A bare literal inside ROLLUP/CUBE must not become a bare GROUP BY integer:
+/// SQL reads that as a select-list ordinal, which can point at an aggregate and
+/// be rejected. The grouping sets are emulated instead, with the constant in
+/// the projection and NULL in the subtotal branch.
+#[test]
+fn a_literal_grouping_set_key_is_not_an_ordinal() {
+    let roll = sql("q = users & agg { n = count, k = rollup 1 }\n", "q");
+    assert!(!roll.contains("ROLLUP("), "{roll}");
+    assert!(!roll.contains("GROUP BY 1"), "{roll}");
+    assert!(roll.contains("1 AS k"), "{roll}");
+    assert!(roll.contains("NULL AS k"), "{roll}");
+    assert!(roll.contains("UNION ALL"), "{roll}");
+    let cube = sql("q = users & agg { n = count, k = cube 1 }\n", "q");
+    assert!(!cube.contains("CUBE("), "{cube}");
+    assert!(!cube.contains("GROUP BY 1"), "{cube}");
 }

@@ -265,7 +265,12 @@ impl<'w> Checker<'w> {
             Ty::Con(_, args) => args.iter().any(|a| self.occurs(v, a)),
             Ty::Fun(a, b) => self.occurs(v, &a) || self.occurs(v, &b),
             Ty::Row(fs, tail) => fs.iter().any(|(_, t)| self.occurs(v, t)) || self.occurs(v, &tail),
-            Ty::MapKey(_, row) => self.occurs(v, &row),
+            // A mapper is a type-level term like any other: a cycle through
+            // the mapper (`?r ~ keyMap ?r ?s`) is an infinite type even when
+            // the row operand itself is a fresh variable. Walking only `row`
+            // let such a cycle be bound, after which `zonk` and printing
+            // recursed forever.
+            Ty::MapKey(km, row) => self.occurs(v, &km) || self.occurs(v, &row),
             Ty::Stuck(_, args) => args.iter().any(|a| self.occurs(v, a)),
             _ => false,
         }

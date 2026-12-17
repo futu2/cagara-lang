@@ -98,6 +98,9 @@ fn records(text: &str) -> Result<Vec<Record>, Error> {
     let mut field = String::new();
     let mut quoted = false;
     let mut in_quotes = false;
+    // A closing quote ends the field: only a delimiter or a record terminator
+    // may follow. Without this, `"x"y` was silently read as `xy`.
+    let mut after_quote = false;
     // Whether this record has consumed a character other than its terminator.
     // It is how a blank line is told from a one-field row.
     let mut started = false;
@@ -121,11 +124,18 @@ fn records(text: &str) -> Result<Vec<Record>, Error> {
                         field.push('"');
                     } else {
                         in_quotes = false;
+                        after_quote = true;
                     }
                 }
                 _ => field.push(c),
             }
             continue;
+        }
+        if after_quote && !matches!(c, ',' | '\r' | '\n') {
+            return Err(Error::new(format!(
+                "row {row} of the CSV file has text after a closing quote; \
+                 a quoted field ends at its closing quote, before a comma or the end of the row"
+            )));
         }
         match c {
             '"' => {
@@ -137,13 +147,16 @@ fn records(text: &str) -> Result<Vec<Record>, Error> {
                 }
                 quoted = true;
                 in_quotes = true;
+                after_quote = false;
                 started = true;
             }
             ',' => {
                 end_field(&mut record, &mut field, &mut quoted);
+                after_quote = false;
                 started = true;
             }
             '\r' | '\n' => {
+                after_quote = false;
                 if c == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }
@@ -208,6 +221,23 @@ mod tests {
             [Cell::Str("170290003760669".into()), Cell::Str("Ada".into())]
         );
         assert_eq!(t.rows.len(), 2);
+    }
+
+    #[test]
+    fn text_after_a_closing_quote_is_rejected() {
+        for bad in ["a\n\"x\"y\n", "a\n\"x\" y\n"] {
+            let e = parse(bad).expect_err("a field cannot continue after its closing quote");
+            assert!(e.to_string().contains("after a closing quote"), "{e}");
+        }
+        // The delimiters that may follow a closing quote still work.
+        assert_eq!(
+            parse("a,b\n\"x\",y\n").unwrap().rows[0],
+            [Cell::Str("x".into()), Cell::Str("y".into())]
+        );
+        assert_eq!(
+            parse("a\n\"x\"\n").unwrap().rows[0],
+            [Cell::Str("x".into())]
+        );
     }
 
     #[test]

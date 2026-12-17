@@ -246,16 +246,17 @@ impl<'a> Parser<'a> {
     /// spelling, so the field name is the SQL column name and needs no escape.
     fn at_field_name(&self) -> bool {
         self.at_inner(Token::Ident)
-            || matches!(
-                self.peek(),
-                Some(
-                    Token::SqlKw
-                        | Token::CaseKw
-                        | Token::PrimitiveKw
-                        | Token::ImportKw
-                        | Token::AsKw
-                )
-            )
+            || (!self.at_boundary()
+                && matches!(
+                    self.peek(),
+                    Some(
+                        Token::SqlKw
+                            | Token::CaseKw
+                            | Token::PrimitiveKw
+                            | Token::ImportKw
+                            | Token::AsKw
+                    )
+                ))
     }
 
     /// Tokens that close or separate an enclosing construct: recovery stops
@@ -355,6 +356,18 @@ impl<'a> Parser<'a> {
 
     fn error(&mut self, message: impl Into<String>) {
         self.error_kinded(message, ParseErrorKind::Syntax);
+    }
+
+    /// A syntax error at a token already consumed, rather than at the cursor.
+    fn error_at(&mut self, offset: usize, message: impl Into<String>) {
+        if self.bailed {
+            return;
+        }
+        self.errors.push(ParseError {
+            offset,
+            message: message.into(),
+            kind: ParseErrorKind::Syntax,
+        });
     }
 
     fn error_kinded(&mut self, message: impl Into<String>, kind: ParseErrorKind) {
@@ -618,11 +631,23 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.finish();
             }
-            // A number in type position: a `decimal p s` parameter.
+            // A number in type position: a `decimal p s` parameter. It is a
+            // `u32` in the AST; an oversized literal used to become
+            // `TypeExpr::Error`, which the checker silently replaced with a
+            // fresh type variable and accepted the definition.
             Some(Token::Int) => {
+                let lexeme = self.peek_lex(0);
+                let fits = lexeme.is_some_and(|l| l.text.parse::<u32>().is_ok());
                 self.start(K::TyNat);
                 self.bump();
                 self.finish();
+                if !fits {
+                    let offset = lexeme.map_or(self.end, |l| l.offset);
+                    self.error_at(
+                        offset,
+                        "type parameter is too large (the limit is 4294967295)",
+                    );
+                }
             }
             // A string in type position: the affix of a key mapper, as in
             // `keyMap (prefix "u_") r`. Only meaningful there, and the checker
@@ -1403,6 +1428,19 @@ mod tests {
 
     /// An unclosed `{-` is reported, with the spelling it is looking for.
     #[test]
+    fn a_type_parameter_out_of_range_is_reported() {
+        let p = parse("x : 4294967296 = 1\n");
+        assert!(
+            p.errors
+                .iter()
+                .any(|e| e.message.contains("type parameter is too large")),
+            "{:?}",
+            p.errors
+        );
+        assert!(parse("x : 4294967295 = 1\n").errors.is_empty());
+    }
+
+    #[test]
     fn an_unclosed_block_comment_names_its_delimiter() {
         let p = parse("x : int = 1\n{- unterminated\n");
         let msgs: Vec<&str> = p.errors.iter().map(|e| e.message.as_str()).collect();
@@ -1444,6 +1482,27 @@ mod tests {
         let p = parse("a = 1\n;\nb = 2\n");
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(defs(&p), ["a", "b"]);
+    }
+
+    /// A column-zero item header ends an unterminated record type instead of
+    /// being swallowed as a field name; the file still has an import item.
+    #[test]
+    fn a_column_zero_import_ends_an_unterminated_record_type() {
+        let src = "x : query {\nimport \"m\"\ny = 1\n";
+        let p = parse(src);
+        assert!(
+            p.syntax().descendants().any(|n| n.kind() == K::ImportDecl),
+            "the import was swallowed: {}",
+            sexp(&p.syntax())
+        );
+        assert!(
+            !p.errors
+                .iter()
+                .any(|e| e.message.contains("`=` in record type")),
+            "the import was treated as a field: {:?}",
+            p.errors
+        );
+        assert_eq!(p.syntax().text().to_string(), src);
     }
 
     /// An unindented continuation is parsed as part of the current item and

@@ -3574,6 +3574,26 @@ fn directional_affix_witness_is_shared_with_result_mapper() {
 }
 
 #[test]
+fn a_label_variable_cannot_also_be_a_row_variable() {
+    // `?k` is the row parameter in `query ?k`; using the same variable as the
+    // symbol label of a mapper used to bind it to `keyMap (labelPrefix ?k) ?r`
+    // and overflow the stack while printing the cyclic type.
+    let e = ty_err(
+        "f = (p : query ?k -> query (keyMap (prependSym ?k) ?r)) => p\n",
+        "f",
+    )
+    .expect("one variable cannot be both a row and a column label");
+    assert!(e.contains("symbol label"), "{e}");
+    assert!(e.contains("Row"), "{e}");
+    // The row and the label are still allowed to be different variables.
+    let t = ty(
+        "f = (p : query (keyMap (prependSym ?k) ?r) -> query (keyMap (prependSym ?k) ?r)) => p\n",
+        "f",
+    );
+    assert!(t.contains("keyMap"), "{t}");
+}
+
+#[test]
 fn deferred_mapkey_polymorphic_helpers() {
     // A helper that adds a prefix (row is polymorphic)
     assert_eq!(

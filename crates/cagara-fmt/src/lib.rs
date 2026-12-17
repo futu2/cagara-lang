@@ -325,9 +325,11 @@ impl Fmt<'_> {
     // ── comments ─────────────────────────────────────────────
 
     /// Own-line comments in a trivia run, each on a fresh line and keeping
-    /// one blank line before it if the source had one. A comment on the same
-    /// line as the previous token is its trailing comment and skipped here.
-    /// Also returns whether a blank line ends the run.
+    /// one blank line before it if the source had one. A single-line comment
+    /// on the same line as the previous token is its trailing comment and
+    /// skipped here; a block comment that spans lines cannot be a trailing
+    /// comment, so it stays in this pass. Also returns whether a blank line
+    /// ends the run.
     fn comment_run(&self, trivia: &[SyntaxToken], has_prev: bool) -> (Vec<Doc>, bool) {
         let (mut out, mut newlines, mut first) = (Vec::new(), 0, true);
         for t in trivia {
@@ -335,7 +337,15 @@ impl Fmt<'_> {
                 newlines += t.text().matches('\n').count();
                 continue;
             }
-            if !(has_prev && first && newlines == 0) {
+            // `trailing()` can only attach a comment that fits on one line and
+            // does not span lines; a multi-line block comment is left here for
+            // the leading pass. Skipping it on the `same line` test alone made
+            // both passes refuse it and the formatter dropped the comment.
+            let trailing_emitted = has_prev
+                && first
+                && newlines == 0
+                && !(t.kind() == K::BlockComment && t.text().contains('\n'));
+            if !trailing_emitted {
                 out.push(if newlines >= 2 {
                     Doc::BlankLine
                 } else {

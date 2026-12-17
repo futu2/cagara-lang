@@ -232,6 +232,23 @@ pub(crate) fn table_from_rows(rows: Vec<Row>) -> Result<Table, Error> {
             // column, so one fractional value makes the column's lists `list
             // float` rather than leaving one row `list int`.
             [CellKind::List] => {
+                // A list has one element type, recursively. Comparing only the
+                // top-level `List` kind accepted `[1, "a"]` and rows whose
+                // lists disagreed, leaving the type checker to reject
+                // compiler-generated data with no row/column to point at.
+                let mut shape = Shape::Unknown;
+                for (row_index, row) in rows.iter().enumerate() {
+                    let row_shape = shape_of_list(&row[index], row_index + 1, column)?;
+                    shape = merge_shapes(shape, row_shape).map_err(|(left, right)| {
+                        Error::new(format!(
+                            "row {}, column `{column}`: this list holds {} while earlier rows \
+                             hold {}; a list's elements must have one type",
+                            row_index + 1,
+                            right.name(),
+                            left.name()
+                        ))
+                    })?;
+                }
                 let mut elements: Vec<CellKind> = Vec::new();
                 for row in &rows {
                     collect_kinds(&row[index], &mut elements);
@@ -271,6 +288,73 @@ pub(crate) fn table_from_rows(rows: Vec<Row>) -> Result<Table, Error> {
         )));
     }
     Ok(Table { columns, rows })
+}
+
+/// The shape of a list's elements, recursively. `Int` and `Float` merge to
+/// `Float` the way scalar columns do; any other mixture is an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Shape {
+    Unknown,
+    Bool,
+    Int,
+    Float,
+    Str,
+    List(Box<Shape>),
+}
+
+impl Shape {
+    fn name(&self) -> String {
+        match self {
+            Shape::Unknown => "only nulls".to_string(),
+            Shape::Bool => "a boolean".to_string(),
+            Shape::Int => "a whole number".to_string(),
+            Shape::Float => "a fractional number".to_string(),
+            Shape::Str => "text".to_string(),
+            Shape::List(inner) => format!("a list of {}", inner.name()),
+        }
+    }
+}
+
+/// The shape of one list cell, checking its elements match each other.
+fn shape_of_list(cell: &Cell, row: usize, column: &str) -> Result<Shape, Error> {
+    let Cell::List(items) = cell else {
+        return Ok(Shape::Unknown);
+    };
+    let mut shape = Shape::Unknown;
+    for item in items {
+        let item_shape = match item {
+            Cell::List(_) => shape_of_list(item, row, column)?,
+            Cell::Null => Shape::Unknown,
+            Cell::Bool(_) => Shape::Bool,
+            Cell::Int(_) => Shape::Int,
+            Cell::Float(_) => Shape::Float,
+            Cell::Str(_) => Shape::Str,
+        };
+        shape = merge_shapes(shape, item_shape).map_err(|(left, right)| {
+            Error::new(format!(
+                "row {row}, column `{column}`: this list holds {} and {}; a list's elements \
+                 must have one type",
+                left.name(),
+                right.name()
+            ))
+        })?;
+    }
+    Ok(Shape::List(Box::new(shape)))
+}
+
+/// Unify two element shapes. `Unknown` (only nulls so far) takes the other
+/// shape; numeric kinds widen to float; lists unify element-wise.
+fn merge_shapes(left: Shape, right: Shape) -> Result<Shape, (Shape, Shape)> {
+    match (left, right) {
+        (Shape::Unknown, other) | (other, Shape::Unknown) => Ok(other),
+        (Shape::Int, Shape::Float) | (Shape::Float, Shape::Int) => Ok(Shape::Float),
+        (Shape::List(a), Shape::List(b)) => match merge_shapes(*a, *b) {
+            Ok(inner) => Ok(Shape::List(Box::new(inner))),
+            Err((a, b)) => Err((Shape::List(Box::new(a)), Shape::List(Box::new(b)))),
+        },
+        (a, b) if a == b => Ok(a),
+        (a, b) => Err((a, b)),
+    }
 }
 
 /// The type of a column as the file wrote it, ignoring the absent value.
@@ -361,6 +445,31 @@ mod tests {
 
     fn table(text: &str) -> Table {
         parse_json(text).unwrap()
+    }
+
+    #[test]
+    fn list_elements_must_have_one_type() {
+        for bad in [
+            r#"[{"xs": [1, "a"]}]"#,
+            r#"[{"xs": [1]}, {"xs": ["a"]}]"#,
+            r#"[{"xs": [[1], ["a"]]}]"#,
+        ] {
+            let e = parse_json(bad).expect_err("heterogeneous lists must be refused");
+            let message = e.to_string();
+            assert!(
+                message.contains("row") && message.contains("`xs`"),
+                "the error names the row and column: {message}"
+            );
+        }
+        // Int and float still widen, at every depth.
+        let t = table(r#"[{"xs": [1, 2.5], "ys": [[1], [2.5]]}]"#);
+        assert_eq!(
+            t.rows[0][0],
+            Cell::List(vec![Cell::Float("1.0".into()), Cell::Float("2.5".into())])
+        );
+        assert!(
+            matches!(&t.rows[0][1], Cell::List(items) if matches!(&items[0], Cell::List(inner) if inner == &[Cell::Float("1.0".into())]))
+        );
     }
 
     #[test]

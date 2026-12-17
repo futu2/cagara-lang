@@ -79,6 +79,52 @@ fn every_target_receives_the_literal_the_source_wrote() {
     }
 }
 
+/// A string ending in a backslash must not make the post-generation scanner
+/// think the closing quote is escaped. PostgreSQL, DuckDB and Trino read that
+/// backslash literally, and the scanner then masked every internal
+/// `CAGARA_*` marker after the literal, emitting it to the database.
+#[test]
+fn a_trailing_backslash_does_not_hide_finalize_markers() {
+    let src = r#"main = values [{ s = "tail\\" }]"#;
+    for to in [Dialect::DuckDb, Dialect::Postgres, Dialect::Trino] {
+        let sql = compile_source(src, to);
+        assert!(
+            !sql.contains("CAGARA_"),
+            "{to:?} leaked an internal marker: {sql}"
+        );
+    }
+
+    // The same literal ahead of a DuckDB lambda marker.
+    let src = r#"t : query { id = int, xs = list int } = values [ { id = 1, xs = [1, 2] } ]
+main = t & select { s = "tail\\", ys = listMap (x => x * 2) .xs }"#;
+    let sql = compile_source(src, Dialect::DuckDb);
+    assert!(
+        !sql.contains("CAGARA_") && sql.contains("lambda "),
+        "DuckDB lambda marker was masked: {sql}"
+    );
+}
+
+fn compile_source(src: &str, to: Dialect) -> String {
+    let ws = Workspace::from_source(src);
+    assert!(ws.diags.is_empty(), "{:?}", ws.diags);
+    let queries = root_queries(&ws);
+    let (_, rel) = queries
+        .iter()
+        .find(|(name, _)| name == "main")
+        .unwrap_or_else(|| panic!("no `main`: {:?}", queries));
+    let rel = rel
+        .as_ref()
+        .unwrap_or_else(|d| panic!("`main`: {}", d.message));
+    compile(
+        rel,
+        Options {
+            dialect: to,
+            ..Options::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{to:?}: {e}"))
+}
+
 /// Every single-quoted literal in `sql`, in source order, without the quotes.
 ///
 /// The programs here contain no escaped quote outside a literal, so a literal

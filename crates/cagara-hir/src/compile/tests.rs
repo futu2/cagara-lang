@@ -2268,6 +2268,27 @@ fn a_modifier_over_a_non_aggregate_is_a_program_error() {
     );
 }
 
+/// `distinctAgg count` has no argument to deduplicate. It used to rewrite the
+/// template text to `COUNT(DISTINCT *)`, which every SQL engine rejects, and
+/// `cagara check` reported no error.
+#[test]
+fn distinct_agg_refuses_an_aggregate_with_no_argument() {
+    let src = "t : query { x = int } = table \"s\" \"t\"\n\
+               q = t & agg { n = distinctAgg count }\n\
+               main = q\n";
+    let ws = Workspace::from_source(src);
+    let tc = crate::check::check(&ws);
+    let compilation = compile_checked(&ws, &tc);
+    let d = compilation
+        .diagnostics
+        .iter()
+        .find(|d| d.severity == crate::workspace::Severity::Error)
+        .unwrap_or_else(|| panic!("no error for `distinctAgg count`: {:?}", compilation));
+    assert_eq!(d.kind, crate::workspace::DiagKind::AggregatePlacement);
+    assert!(d.message.contains("distinctAgg"), "{}", d.message);
+    assert!(d.message.contains("countDistinct"), "{}", d.message);
+}
+
 /// A predicate whose type the definition left open is checked at its *uses*.
 ///
 /// `where`'s two signatures differ only in the nullability of the predicate's

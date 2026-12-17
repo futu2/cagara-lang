@@ -1961,13 +1961,16 @@ fn republish_all_docs(sender: &Sender<Message>, state: &mut State) -> Res<()> {
 /// not change, nothing is republished.
 fn refresh_manifest_dialect(sender: &Sender<Message>, state: &mut State) -> Res<()> {
     let (dialect, notes) = resolve_start_dialect(state.client_settings.as_ref(), &state.cwd);
+    // A manifest can break without changing the fallback target: ANSI is both
+    // the default and the broken-manifest fallback. Report the note before
+    // deciding whether a republish is needed, as the settings path does.
+    for note in notes {
+        note.send(sender)?;
+    }
     if dialect == state.dialect {
         return Ok(());
     }
     state.dialect = dialect;
-    for note in notes {
-        note.send(sender)?;
-    }
     republish_all_docs(sender, state)
 }
 
@@ -4228,6 +4231,36 @@ mod tests {
         std::fs::write(&manifest, "[defaults]\ndialect = \"mysql\"\n").unwrap();
         super::notification(&tx, &mut state, event()).unwrap();
         assert_eq!(state.dialect, cagara_sql::Dialect::Mysql);
+    }
+
+    #[test]
+    fn a_broken_manifest_warns_even_when_the_dialect_stays_ansi() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let manifest = dir.path().join("cagara.toml");
+        std::fs::write(&manifest, "not toml\n").unwrap();
+        let mut state = super::State::new();
+        state.cwd = dir.path().to_path_buf();
+        state.dialect = cagara_sql::Dialect::Ansi;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        super::notification(
+            &tx,
+            &mut state,
+            Notification::new(
+                "workspace/didChangeWatchedFiles".into(),
+                json!({ "changes": [{
+                    "uri": format!("file://{}", manifest.display()),
+                    "type": 2
+                }] }),
+            ),
+        )
+        .unwrap();
+        assert_eq!(state.dialect, cagara_sql::Dialect::Ansi);
+        let warned = rx.try_iter().any(|m| {
+            matches!(m, Message::Notification(n)
+                if n.method == "window/showMessage"
+                    && n.params["message"].as_str().is_some_and(|s| s.contains("cagara.toml")))
+        });
+        assert!(warned, "the broken manifest warning was dropped");
     }
 
     /// A watched data file is part of the graph: changing its header changes

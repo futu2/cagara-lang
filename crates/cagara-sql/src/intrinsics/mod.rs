@@ -304,6 +304,36 @@ fn node(e: Expr, to: Dialect) -> Result<Expr, String> {
     }
     let lowered = if over.is_none() {
         intrinsic(&upper, &args, f, to)
+    } else if upper == "CAGARA_ARRAY_AGG" {
+        // `arrayAgg` is the one intrinsic that is an aggregate, so `over spec
+        // (arrayAgg .x)` is a windowed aggregate like `sum`. The target's
+        // function name is chosen by `intrinsic`; put the window back on the
+        // call it builds instead of refusing a construct the checker accepted.
+        match intrinsic(&upper, &args, f, to) {
+            Some(Expr::Function {
+                name,
+                args,
+                distinct,
+                filter,
+                order_by,
+                within_group,
+                over: _,
+            }) => Some(Expr::Function {
+                name,
+                args,
+                distinct,
+                filter,
+                over,
+                order_by,
+                within_group,
+            }),
+            Some(_) => {
+                return Err(format!(
+                    "the SQL intrinsic `{upper}` cannot be used as a window function"
+                ))
+            }
+            None => None,
+        }
     } else {
         // An intrinsic is a scalar date/string function; a windowed call is a
         // different mistake from an unknown name or a wrong arity, so it gets

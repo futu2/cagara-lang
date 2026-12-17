@@ -1278,7 +1278,7 @@ impl<'w> Checker<'w> {
                         if !args.is_empty() {
                             return Err(Fail::from("`symbol` needs a bare type variable"));
                         }
-                        let k = self.rigid(head, names);
+                        let k = self.symbol_var(head, names)?;
                         Ok(Ty::Con("keyLabel", vec![k]))
                     }
                     _ => {
@@ -1437,7 +1437,7 @@ impl<'w> Checker<'w> {
                     if !args.is_empty() {
                         return Err(Fail::from("`renameSym` needs bare symbol variables"));
                     }
-                    Ok(self.rigid(head, names))
+                    self.symbol_var(head, names)
                 };
                 // `(from, to)`, the order `KeyMap::Rename` and `to_ty` use. The
                 // two labels were briefly stored `(to, from)` here while the
@@ -1487,7 +1487,7 @@ impl<'w> Checker<'w> {
                 if !la.is_empty() {
                     return Err(Fail::from(format!("`{head}` needs a bare symbol variable")));
                 }
-                let k = self.rigid(lh, names);
+                let k = self.symbol_var(lh, names)?;
                 let tag = if head == "prependSym" {
                     "labelPrefix"
                 } else {
@@ -1544,6 +1544,22 @@ impl<'w> Checker<'w> {
                 )))
             }
         }
+    }
+
+    /// A `symbol ?k` label variable. A signature may use the same name for a
+    /// row and a label (`query ?k -> ... prependSym ?k`), and without this
+    /// check the label silently borrows the row variable's binding; the
+    /// resulting type is cyclic and used to overflow the stack later.
+    fn symbol_var(&mut self, name: &str, names: &mut HashMap<String, Ty>) -> Result<Ty, Fail> {
+        let t = self.rigid_with_kind(name, names, Kind::Type);
+        let found = kind_of(&t, &self.vars);
+        if found != Kind::Type {
+            return Err(Fail::from(format!(
+                "`?{name}` is used as a symbol label but has kind {found:?}; a column label is \
+                 an ordinary type variable, so give the label its own `?` variable"
+            )));
+        }
+        Ok(t)
     }
 
     pub(crate) fn rigid_with_kind(

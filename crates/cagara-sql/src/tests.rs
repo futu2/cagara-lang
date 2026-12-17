@@ -3669,6 +3669,35 @@ fn a_later_order_becomes_the_leading_sort_key() {
     assert_eq!(s.matches("ORDER BY").count(), 1, "{s}");
 }
 
+/// `over spec (arrayAgg .x)` is accepted by the checker as a windowed
+/// aggregate, and lowers to the target's list aggregate with OVER. It used to
+/// fail in intrinsic lowering as if the intrinsic were a scalar function.
+#[test]
+fn array_agg_can_be_a_window_function() {
+    let src = "q = orders & select { .id, xs = over { partition = [.user_id], order = [asc .id] } (arrayAgg .amount) }\n";
+    let ansi = sql(src, "q");
+    assert!(
+        ansi.contains("ARRAY_AGG(amount) OVER"),
+        "ANSI windowed arrayAgg: {ansi}"
+    );
+    assert!(
+        ansi.contains("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+        "an ordered aggregate window still gets the running frame: {ansi}"
+    );
+    let duckdb = sql_with(
+        src,
+        "q",
+        Options {
+            dialect: Dialect::DuckDb,
+            ..Options::default()
+        },
+    );
+    assert!(
+        duckdb.contains("list(amount) OVER") || duckdb.contains("LIST(amount) OVER"),
+        "DuckDB windowed arrayAgg: {duckdb}"
+    );
+}
+
 /// An ordered aggregate window gets the running frame written out.
 ///
 /// SQL's default with an `ORDER BY` is `RANGE … CURRENT ROW`, which folds peer
@@ -3684,6 +3713,18 @@ fn an_ordered_aggregate_window_gets_a_running_frame() {
     assert!(
         s.contains("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
         "{s}"
+    );
+    // The running frame is a rule of `over` of an aggregate, not of the SQL
+    // function names the compiler happens to know: a user-defined aggregate
+    // template must get it too.
+    let custom = sql(
+        "myConcat : expr col ?r string -> expr agg ?r string = sql \"GROUP_CONCAT($1)\"\n\
+         q = users & select { .id, xs = over { order = [asc .age] } (myConcat .name) }\n",
+        "q",
+    );
+    assert!(
+        custom.contains("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+        "a custom aggregate is still an aggregating window: {custom}"
     );
     let r = sql(
         "q = users & select { .id, n = rowNumber { order = [asc .age] } }\n",

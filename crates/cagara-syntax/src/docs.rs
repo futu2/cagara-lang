@@ -219,7 +219,11 @@ impl<'a> Docs<'a> {
     /// `before`, which callers pass as the offset of the first item (or the end
     /// of the file when there is no item).
     pub fn module(&self, before: usize) -> Option<String> {
-        let end = self.line_of(before);
+        // `before` is a byte boundary, not a line number. Every line whose
+        // start is strictly before it is in scope; using the *containing* line
+        // index excluded the last line of a file with no trailing newline.
+        let before = before.min(self.len);
+        let end = self.lines.partition_point(|(_, start)| *start < before);
         let mut last: Option<Range<usize>> = None;
         let mut i = 0;
         while i < end {
@@ -365,6 +369,24 @@ mod tests {
         assert_eq!(
             Docs::new(src).module(at(src, "import")).as_deref(),
             Some("The file.")
+        );
+    }
+
+    #[test]
+    fn a_file_doc_without_a_trailing_newline_is_found() {
+        // The whole file is the `before == src.len()` case, and an unterminated
+        // last line used to fall outside the loop because `line_of` returned
+        // its index rather than the number of lines before the boundary.
+        let src = "--! Only prose.";
+        let (text, module) = lower(src);
+        assert_eq!(module_doc(&text, &module).as_deref(), Some("Only prose."));
+        assert_eq!(
+            Docs::new(src).module(src.len()).as_deref(),
+            Some("Only prose.")
+        );
+        assert_eq!(
+            Docs::new("--! Only prose.\n").module(16).as_deref(),
+            Some("Only prose.")
         );
     }
 

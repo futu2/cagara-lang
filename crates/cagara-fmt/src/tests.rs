@@ -58,6 +58,25 @@ main =
     ),
 ];
 
+/// A block comment that spans lines cannot ride at the end of the line before
+/// it, so the formatter must still emit it rather than think `trailing()`
+/// already did. It used to be dropped, and `verify_shape` then rejected the
+/// file as unformattable.
+#[test]
+fn an_inline_multiline_block_comment_survives() {
+    check(
+        "x = 1 {- a\nb -}   +   2\n",
+        "x =\n  1\n  {- a\nb -}\n  + 2\n",
+    );
+}
+
+/// A block comment on one line is still a trailing comment, and moving it onto
+/// its own line would be a needless change.
+#[test]
+fn an_inline_single_line_block_comment_stays_trailing() {
+    check("x = 1 {- a -} + 2\n", "x =\n  1 {- a -}\n  + 2\n");
+}
+
 /// Each construct is actually reformatted, by feeding it a deliberately
 /// unformatted spelling and requiring a change.
 #[test]

@@ -411,6 +411,16 @@ fn backslash_escapes(d: Dialect) -> bool {
         )
 }
 
+/// Does a *generated* SQL literal use backslash as an escape? This is the
+/// scanner's question, not the same as [`backslash_escapes`]: sqlglot already
+/// doubles a ClickHouse backslash, and ClickHouse still reads it as an escape
+/// in the output. PostgreSQL, DuckDB, Trino, ANSI and T-SQL read a backslash
+/// literally by default, so a scanner that assumed otherwise would let a
+/// trailing backslash swallow the closing quote and every marker after it.
+fn sql_backslash_escapes(d: Dialect) -> bool {
+    backslash_escapes(d) || d == Dialect::ClickHouse
+}
+
 fn block(sel: &mut SelectStatement, to: Dialect) -> Result<(), String> {
     // Inner blocks first: CTE bodies, then the FROM / JOIN inputs.
     for cte in &mut sel.ctes {
@@ -648,9 +658,10 @@ fn trino_paging_expr(expr: &mut Expr, to: Dialect) {
 }
 
 /// Marks every char that belongs to a quoted run — the delimiters included.
-/// Inside a run `\` escapes the next char and a doubled quote is one quote, so
-/// a caller can skip a literal wholesale instead of re-deriving the rules.
-fn quoted_mask(chars: &[char]) -> Vec<bool> {
+/// Inside a run a doubled quote is one quote, and when `backslash_escapes` is
+/// set `\` escapes the next char too, so a caller can skip a literal wholesale
+/// instead of re-deriving the target's rules.
+fn quoted_mask(chars: &[char], backslash_escapes: bool) -> Vec<bool> {
     let mut mask = vec![false; chars.len()];
     let mut i = 0;
     while i < chars.len() {
@@ -665,7 +676,7 @@ fn quoted_mask(chars: &[char]) -> Vec<bool> {
         while i < chars.len() {
             let c = chars[i];
             mask[i] = true;
-            if c == '\\' {
+            if c == '\\' && backslash_escapes {
                 // The backslash and the char it escapes are inside the run.
                 if chars.get(i + 1).is_some() {
                     mask[i + 1] = true;
@@ -718,11 +729,11 @@ fn quoted_mask(chars: &[char]) -> Vec<bool> {
 /// The scan is quote-aware, and a marker whose text cannot be read back is left
 /// alone rather than guessed at (the lowering is the only producer, so that
 /// would be an internal error rather than user input).
-fn native_values_sql(sql: &str) -> String {
+fn native_values_sql(sql: &str, bs: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 16);
     let mut i = 0;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -730,13 +741,13 @@ fn native_values_sql(sql: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_VALUES") {
-            let args = split_top_level_arguments(&inner);
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_VALUES", bs) {
+            let args = split_top_level_arguments(&inner, bs);
             let names = args.first().and_then(|first| {
                 let first = first.trim();
                 let inner = first.strip_prefix("VALUES_COLUMNS(")?.strip_suffix(')')?;
                 Some(
-                    split_top_level_arguments(inner)
+                    split_top_level_arguments(inner, bs)
                         .into_iter()
                         .map(|name| {
                             let name = name.trim();
@@ -802,12 +813,12 @@ fn native_values_sql(sql: &str) -> String {
 }
 
 /// Split a marker call's inner text at top-level commas, quote-aware.
-fn split_top_level_arguments(inner: &str) -> Vec<String> {
+fn split_top_level_arguments(inner: &str, bs: bool) -> Vec<String> {
     let chars: Vec<char> = inner.chars().collect();
     let mut out = Vec::new();
     let mut start = 0;
     let mut depth = 0usize;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -831,16 +842,18 @@ fn split_top_level_arguments(inner: &str) -> Vec<String> {
 }
 
 pub(crate) fn finalize(sql: String, to: Dialect) -> String {
+    let bs = sql_backslash_escapes(to);
     let sql = match to {
-        Dialect::BigQuery => bigquery_arrays(&backslash_escaped_literals(
-            &explicit_set_operation_distinct(&sql),
-        )),
+        Dialect::BigQuery => bigquery_arrays(
+            &backslash_escaped_literals(&explicit_set_operation_distinct(&sql, bs)),
+            bs,
+        ),
         // Spark, Databricks and Hive read a backslash as an escape and do not
         // read the standard doubled quote: measured on Spark 3.5.3,
         // `SELECT 'it''s'` is the two-character `'it'` next to `'s'` (it
         // concatenates), not `it's`.
         Dialect::Spark | Dialect::Databricks | Dialect::Hive => {
-            backslash_escaped_literals(&spark_unnest(&sql))
+            backslash_escaped_literals(&spark_unnest(&sql, bs))
         }
         // ClickHouse defaults are not SQL defaults in two ways that change
         // answers rather than spellings, so the query states them:
@@ -857,23 +870,25 @@ pub(crate) fn finalize(sql: String, to: Dialect) -> String {
         // Both are measured on ClickHouse 24.8. `explicit_set_operation_distinct`
         // is shared with BigQuery: ClickHouse also rejects a bare `UNION`.
         Dialect::ClickHouse => {
-            let sql = clickhouse_unnest(&explicit_set_operation_distinct(&sql));
+            let sql = clickhouse_unnest(&explicit_set_operation_distinct(&sql, bs), bs);
             format!("{sql} SETTINGS join_use_nulls = 1, prefer_column_name_to_alias = 1")
         }
         // DuckDB 2 reads `lambda x: body`; sqlglot 0.13 writes the deprecated
         // `x -> body` and has no dialect hook for the spelling. The backend
         // leaves a marker call where a lambda belongs, and this pass turns it
         // into the syntax the current DuckDB accepts.
-        Dialect::DuckDb => duckdb_lambdas(&native_values_sql(&sql)),
+        Dialect::DuckDb => duckdb_lambdas(&native_values_sql(&sql, bs), bs),
         // Trino's UNNEST names its one column with a column list; sqlglot's
         // TableSource has only a table alias, so the lowerer leaves a marker
         // call and this pass appends `(value)`.
         Dialect::Trino | Dialect::Presto | Dialect::Athena => {
-            trino_unnest(&native_values_sql(&sql))
+            trino_unnest(&native_values_sql(&sql, bs), bs)
         }
-        Dialect::Postgres => array_subqueries(&pg_unnest_ord(&native_values_sql(&sql))),
-        Dialect::Ansi => ansi_list_unnest(&sql),
-        Dialect::Materialize | Dialect::RisingWave => array_subqueries(&ansi_list_unnest(&sql)),
+        Dialect::Postgres => array_subqueries(&pg_unnest_ord(&native_values_sql(&sql, bs), bs), bs),
+        Dialect::Ansi => ansi_list_unnest(&sql, bs),
+        Dialect::Materialize | Dialect::RisingWave => {
+            array_subqueries(&ansi_list_unnest(&sql, bs), bs)
+        }
         _ => sql,
     };
     sql
@@ -918,11 +933,11 @@ pub(crate) fn bind_refusal(to: Dialect) -> String {
 /// so the backend wraps the expression subquery in a marker. The marker keeps
 /// both conversions out of the generic generator and the scan is quote-aware
 /// and balanced.
-fn bigquery_arrays(sql: &str) -> String {
+fn bigquery_arrays(sql: &str, bs: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 4);
     let mut i = 0;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -930,7 +945,7 @@ fn bigquery_arrays(sql: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_ARRAY_SUBQUERY") {
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_ARRAY_SUBQUERY", bs) {
             // The inner text is sqlglot's expression subquery, `(SELECT …)`.
             // `ARRAY` takes the statement without its own parentheses.
             let inner = inner.trim();
@@ -939,40 +954,41 @@ fn bigquery_arrays(sql: &str) -> String {
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(inner);
             out.push_str("ARRAY(");
-            out.push_str(&bigquery_arrays(inner));
+            out.push_str(&bigquery_arrays(inner, bs));
             out.push(')');
             i = next;
             continue;
         }
         if let Some((inner, next)) =
-            marker_arguments(&chars, i, "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS_DISTINCT")
+            marker_arguments(&chars, i, "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS_DISTINCT", bs)
         {
             out.push_str("ARRAY_AGG(DISTINCT ");
-            out.push_str(&bigquery_arrays(&inner));
+            out.push_str(&bigquery_arrays(&inner, bs));
             out.push_str(" IGNORE NULLS)");
             i = next;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS")
+        if let Some((inner, next)) =
+            marker_arguments(&chars, i, "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS", bs)
         {
             out.push_str("ARRAY_AGG(");
-            out.push_str(&bigquery_arrays(&inner));
+            out.push_str(&bigquery_arrays(&inner, bs));
             out.push_str(" IGNORE NULLS)");
             i = next;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_ARRAY") {
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_ARRAY", bs) {
             out.push('[');
-            out.push_str(&bigquery_arrays(&inner));
+            out.push_str(&bigquery_arrays(&inner, bs));
             out.push(']');
             i = next;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_IN_UNNEST") {
-            if let Some((value, list)) = split_top_level_comma(&inner) {
-                out.push_str(&bigquery_arrays(value.trim()));
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_BQ_IN_UNNEST", bs) {
+            if let Some((value, list)) = split_top_level_comma(&inner, bs) {
+                out.push_str(&bigquery_arrays(value.trim(), bs));
                 out.push_str(" IN UNNEST(");
-                out.push_str(&bigquery_arrays(list.trim()));
+                out.push_str(&bigquery_arrays(list.trim(), bs));
                 out.push(')');
                 i = next;
                 continue;
@@ -985,10 +1001,10 @@ fn bigquery_arrays(sql: &str) -> String {
 }
 
 /// Split one marker's arguments at the first top-level comma.
-fn split_top_level_comma(inner: &str) -> Option<(&str, &str)> {
+fn split_top_level_comma(inner: &str, bs: bool) -> Option<(&str, &str)> {
     let chars: Vec<char> = inner.chars().collect();
     let mut depth = 0usize;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -1017,11 +1033,11 @@ fn split_top_level_comma(inner: &str) -> Option<(&str, &str)> {
 /// but no ordinality column. The flat map needs the ordinal to keep the
 /// flattened list's order, so the marker carries the unnest and `finalize`
 /// writes the clause.
-fn pg_unnest_ord(sql: &str) -> String {
+fn pg_unnest_ord(sql: &str, bs: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 48);
     let mut i = 0;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -1029,9 +1045,9 @@ fn pg_unnest_ord(sql: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_PG_UNNEST_ORD") {
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_PG_UNNEST_ORD", bs) {
             out.push_str("UNNEST(");
-            out.push_str(&pg_unnest_ord(&inner));
+            out.push_str(&pg_unnest_ord(&inner, bs));
             out.push_str(") WITH ORDINALITY AS cagara_unnest(v, ord)");
             i = next;
             continue;
@@ -1047,11 +1063,11 @@ fn pg_unnest_ord(sql: &str) -> String {
 /// PostgreSQL, Materialize and RisingWave spell the array constructor over a
 /// subquery this way; sqlglot's expression subquery renders only the
 /// parentheses, so the marker carries the `ARRAY` and `finalize` writes it.
-fn array_subqueries(sql: &str) -> String {
+fn array_subqueries(sql: &str, bs: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -1059,14 +1075,14 @@ fn array_subqueries(sql: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_ARRAY_SUBQUERY") {
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_ARRAY_SUBQUERY", bs) {
             let inner = inner.trim();
             let inner = inner
                 .strip_prefix('(')
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(inner);
             out.push_str("ARRAY(");
-            out.push_str(&array_subqueries(inner));
+            out.push_str(&array_subqueries(inner, bs));
             out.push(')');
             i = next;
             continue;
@@ -1084,11 +1100,11 @@ fn array_subqueries(sql: &str) -> String {
 /// also expands the body as a correlated `LATERAL UNNEST`, whose own ordinality
 /// keeps the inner order. sqlglot's table function has only a table alias, so
 /// the column list is written here.
-fn ansi_list_unnest(sql: &str) -> String {
+fn ansi_list_unnest(sql: &str, bs: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 32);
     let mut i = 0;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -1096,22 +1112,22 @@ fn ansi_list_unnest(sql: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_ANSI_UNNEST_FLAT") {
-            let Some((list, rest)) = split_top_level_comma(&inner) else {
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_ANSI_UNNEST_FLAT", bs) {
+            let Some((list, rest)) = split_top_level_comma(&inner, bs) else {
                 out.push_str("CAGARA_ANSI_UNNEST_FLAT(");
                 out.push_str(&inner);
                 out.push(')');
                 i = next;
                 continue;
             };
-            let Some((body, names)) = split_top_level_comma(rest) else {
+            let Some((body, names)) = split_top_level_comma(rest, bs) else {
                 out.push_str("CAGARA_ANSI_UNNEST_FLAT(");
                 out.push_str(&inner);
                 out.push(')');
                 i = next;
                 continue;
             };
-            let Some((elem, idx)) = split_top_level_comma(names) else {
+            let Some((elem, idx)) = split_top_level_comma(names, bs) else {
                 out.push_str("CAGARA_ANSI_UNNEST_FLAT(");
                 out.push_str(&inner);
                 out.push(')');
@@ -1121,13 +1137,13 @@ fn ansi_list_unnest(sql: &str) -> String {
             let elem = generated_name(elem);
             let idx = generated_name(idx);
             out.push_str("UNNEST(");
-            out.push_str(&ansi_list_unnest(list.trim()));
+            out.push_str(&ansi_list_unnest(list.trim(), bs));
             out.push_str(") WITH ORDINALITY AS cagara_unnest(");
             out.push_str(elem);
             out.push_str(", ");
             out.push_str(idx);
             out.push_str("), LATERAL UNNEST(");
-            out.push_str(&ansi_list_unnest(body.trim()));
+            out.push_str(&ansi_list_unnest(body.trim(), bs));
             out.push_str(") WITH ORDINALITY AS cagara_unnest_inner(");
             out.push_str(idx);
             out.push_str("_elem, ");
@@ -1136,15 +1152,15 @@ fn ansi_list_unnest(sql: &str) -> String {
             i = next;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_ANSI_UNNEST") {
-            let Some((list, names)) = split_top_level_comma(&inner) else {
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_ANSI_UNNEST", bs) {
+            let Some((list, names)) = split_top_level_comma(&inner, bs) else {
                 out.push_str("CAGARA_ANSI_UNNEST(");
                 out.push_str(&inner);
                 out.push(')');
                 i = next;
                 continue;
             };
-            let Some((elem, idx)) = split_top_level_comma(names) else {
+            let Some((elem, idx)) = split_top_level_comma(names, bs) else {
                 out.push_str("CAGARA_ANSI_UNNEST(");
                 out.push_str(&inner);
                 out.push(')');
@@ -1152,7 +1168,7 @@ fn ansi_list_unnest(sql: &str) -> String {
                 continue;
             };
             out.push_str("UNNEST(");
-            out.push_str(&ansi_list_unnest(list.trim()));
+            out.push_str(&ansi_list_unnest(list.trim(), bs));
             out.push_str(") WITH ORDINALITY AS cagara_unnest(");
             out.push_str(generated_name(elem));
             out.push_str(", ");
@@ -1181,11 +1197,11 @@ fn generated_name(text: &str) -> &str {
 /// parentheses, so a comma or a `)` inside a nested call, a string, or another
 /// marker does not end the argument. Nested markers are rewritten first by
 /// recursing into the body; the result is the spelling DuckDB 2 requires.
-fn duckdb_lambdas(sql: &str) -> String {
+fn duckdb_lambdas(sql: &str, bs: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -1193,11 +1209,11 @@ fn duckdb_lambdas(sql: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some((param, body, next)) = parse_lambda_marker(&chars, i) {
+        if let Some((param, body, next)) = parse_lambda_marker(&chars, i, bs) {
             out.push_str("lambda ");
             out.push_str(param.trim());
             out.push_str(": ");
-            out.push_str(duckdb_lambdas(body.trim()).trim());
+            out.push_str(duckdb_lambdas(body.trim(), bs).trim());
             i = next;
             continue;
         }
@@ -1210,7 +1226,7 @@ fn duckdb_lambdas(sql: &str) -> String {
 /// Read one `CAGARA_LAMBDA(param, body)` at `start`, if one is there.
 ///
 /// Returns the two argument slices and the index just past the closing `)`.
-fn parse_lambda_marker(chars: &[char], start: usize) -> Option<(String, String, usize)> {
+fn parse_lambda_marker(chars: &[char], start: usize, bs: bool) -> Option<(String, String, usize)> {
     const NAME: &str = "CAGARA_LAMBDA";
     let name: Vec<char> = NAME.chars().collect();
     if chars.get(start..start + name.len()) != Some(name.as_slice()) {
@@ -1227,7 +1243,7 @@ fn parse_lambda_marker(chars: &[char], start: usize) -> Option<(String, String, 
     i += 1;
     let scan_start = i;
     let mut depth = 1usize;
-    let mask = quoted_mask(&chars[scan_start..]);
+    let mask = quoted_mask(&chars[scan_start..], bs);
     let mut comma = None;
     while i < chars.len() {
         let c = chars[i];
@@ -1261,11 +1277,11 @@ fn parse_lambda_marker(chars: &[char], start: usize) -> Option<(String, String, 
 /// The table alias is the one part sqlglot's `TableSource::TableFunction` can
 /// express and the column list is the part it cannot; the lowerer emits the
 /// marker only for the three Trino spellings.
-fn trino_unnest(sql: &str) -> String {
+fn trino_unnest(sql: &str, bs: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -1273,7 +1289,7 @@ fn trino_unnest(sql: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_UNNEST") {
+        if let Some((inner, next)) = marker_arguments(&chars, i, "CAGARA_UNNEST", bs) {
             let mut j = next;
             while chars.get(j).is_some_and(|c| c.is_whitespace()) {
                 j += 1;
@@ -1294,7 +1310,7 @@ fn trino_unnest(sql: &str) -> String {
                 if j > start {
                     let alias: String = chars[start..j].iter().collect();
                     out.push_str("UNNEST(");
-                    out.push_str(&trino_unnest(&inner));
+                    out.push_str(&trino_unnest(&inner, bs));
                     out.push_str(") AS ");
                     out.push_str(&alias);
                     out.push_str("(value)");
@@ -1310,7 +1326,7 @@ fn trino_unnest(sql: &str) -> String {
 }
 
 /// The text inside `NAME(...)` at `start`, and the index just past its `)`.
-fn marker_arguments(chars: &[char], start: usize, name: &str) -> Option<(String, usize)> {
+fn marker_arguments(chars: &[char], start: usize, name: &str, bs: bool) -> Option<(String, usize)> {
     let name: Vec<char> = name.chars().collect();
     if chars.get(start..start + name.len()) != Some(name.as_slice()) {
         return None;
@@ -1325,7 +1341,7 @@ fn marker_arguments(chars: &[char], start: usize, name: &str) -> Option<(String,
     let inner_start = i + 1;
     i += 1;
     let mut depth = 1usize;
-    let mask = quoted_mask(&chars[inner_start..]);
+    let mask = quoted_mask(&chars[inner_start..], bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i - inner_start).copied().unwrap_or(false) {
@@ -1354,12 +1370,12 @@ fn marker_arguments(chars: &[char], start: usize, name: &str) -> Option<(String,
 /// named by the `AS value` on the array expression rather than by a table alias.
 /// The lowerer leaves the marker where the join would be; ClickHouse accepts the
 /// clause after the other joins and before WHERE, which is that position.
-fn clickhouse_unnest(sql: &str) -> String {
+fn clickhouse_unnest(sql: &str, bs: bool) -> String {
     const MARKER: &str = "CROSS JOIN CAGARA_ARRAY_JOIN";
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -1367,9 +1383,9 @@ fn clickhouse_unnest(sql: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, MARKER) {
+        if let Some((inner, next)) = marker_arguments(&chars, i, MARKER, bs) {
             out.push_str("ARRAY JOIN ");
-            out.push_str(&clickhouse_unnest(&inner));
+            out.push_str(&clickhouse_unnest(&inner, bs));
             out.push_str(" AS value");
             i = next;
             continue;
@@ -1386,12 +1402,12 @@ fn clickhouse_unnest(sql: &str) -> String {
 /// Spark's generator is a clause, not a join, and its column is named by the
 /// `AS value` after the table alias. `Stage::has_generator` keeps a later join
 /// from being placed after this clause.
-fn spark_unnest(sql: &str) -> String {
+fn spark_unnest(sql: &str, bs: bool) -> String {
     const MARKER: &str = "CROSS JOIN CAGARA_LATERAL_VIEW";
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut i = 0;
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -1399,7 +1415,7 @@ fn spark_unnest(sql: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some((inner, next)) = marker_arguments(&chars, i, MARKER) {
+        if let Some((inner, next)) = marker_arguments(&chars, i, MARKER, bs) {
             let mut j = next;
             while chars.get(j).is_some_and(|c| c.is_whitespace()) {
                 j += 1;
@@ -1420,7 +1436,7 @@ fn spark_unnest(sql: &str) -> String {
                 if j > start {
                     let alias: String = chars[start..j].iter().collect();
                     out.push_str("LATERAL VIEW explode(");
-                    out.push_str(&spark_unnest(&inner));
+                    out.push_str(&spark_unnest(&inner, bs));
                     out.push_str(") ");
                     out.push_str(&alias);
                     out.push_str(" AS value");
@@ -1460,6 +1476,33 @@ fn backslash_escaped_literals(sql: &str) -> String {
     let mut in_literal = false;
     while i < chars.len() {
         let c = chars[i];
+        // An identifier can contain an apostrophe (a quoted CSV column, for
+        // instance), and that apostrophe must not open a string literal for
+        // this scan. Copy a backtick/double-quote identifier as one run.
+        if !in_literal && (c == '`' || c == '"') {
+            let quote = c;
+            out.push(c);
+            i += 1;
+            while i < chars.len() {
+                let d = chars[i];
+                out.push(d);
+                i += 1;
+                if d == '\\' && i < chars.len() {
+                    out.push(chars[i]);
+                    i += 1;
+                    continue;
+                }
+                if d == quote {
+                    if chars.get(i) == Some(&quote) {
+                        out.push(quote);
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
         if c != '\'' {
             out.push(c);
             i += 1;
@@ -1486,13 +1529,13 @@ fn backslash_escaped_literals(sql: &str) -> String {
 }
 
 /// Add `DISTINCT` to a set operation that has neither `ALL` nor `DISTINCT`.
-fn explicit_set_operation_distinct(sql: &str) -> String {
+fn explicit_set_operation_distinct(sql: &str, bs: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len() + 32);
     let mut i = 0;
     // A quoted run is copied as is: no keyword is looked for inside it, and the
     // mask already knows a `\\` escape or a doubled quote from the end of it.
-    let mask = quoted_mask(&chars);
+    let mask = quoted_mask(&chars, bs);
     while i < chars.len() {
         let c = chars[i];
         if mask.get(i).copied().unwrap_or(false) {
@@ -2158,25 +2201,34 @@ mod tests {
     #[test]
     fn duckdb_lambdas_are_rewritten_quote_aware() {
         assert_eq!(
-            duckdb_lambdas("SELECT list_transform(xs, CAGARA_LAMBDA(x, (x + 1)))"),
+            duckdb_lambdas(
+                "SELECT list_transform(xs, CAGARA_LAMBDA(x, (x + 1)))",
+                false
+            ),
             "SELECT list_transform(xs, lambda x: (x + 1))"
         );
         assert_eq!(
-            duckdb_lambdas("CAGARA_LAMBDA(x, coalesce(x, 0))"),
+            duckdb_lambdas("CAGARA_LAMBDA(x, coalesce(x, 0))", false),
             "lambda x: coalesce(x, 0)"
         );
         assert_eq!(
-            duckdb_lambdas("CAGARA_LAMBDA(x, list_transform(ys, CAGARA_LAMBDA(y, (y + x))))"),
+            duckdb_lambdas(
+                "CAGARA_LAMBDA(x, list_transform(ys, CAGARA_LAMBDA(y, (y + x))))",
+                false
+            ),
             "lambda x: list_transform(ys, lambda y: (y + x))"
         );
         // A user string or identifier is not a marker.
         assert_eq!(
-            duckdb_lambdas("SELECT 'CAGARA_LAMBDA(x, 1)', \"CAGARA_LAMBDA\" FROM t"),
+            duckdb_lambdas(
+                "SELECT 'CAGARA_LAMBDA(x, 1)', \"CAGARA_LAMBDA\" FROM t",
+                false
+            ),
             "SELECT 'CAGARA_LAMBDA(x, 1)', \"CAGARA_LAMBDA\" FROM t"
         );
         // Pretty printing may put whitespace between the name and its arguments.
         assert_eq!(
-            duckdb_lambdas("CAGARA_LAMBDA\n  (x, (x + 1))"),
+            duckdb_lambdas("CAGARA_LAMBDA\n  (x, (x + 1))", false),
             "lambda x: (x + 1)"
         );
     }
@@ -2186,23 +2238,23 @@ mod tests {
     #[test]
     fn unnest_markers_become_the_targets_clause() {
         assert_eq!(
-            trino_unnest("FROM t CROSS JOIN CAGARA_UNNEST(xs) AS t1"),
+            trino_unnest("FROM t CROSS JOIN CAGARA_UNNEST(xs) AS t1", false),
             "FROM t CROSS JOIN UNNEST(xs) AS t1(value)"
         );
         assert_eq!(
-            trino_unnest("CAGARA_UNNEST(coalesce(xs, ys)) AS t1"),
+            trino_unnest("CAGARA_UNNEST(coalesce(xs, ys)) AS t1", false),
             "UNNEST(coalesce(xs, ys)) AS t1(value)"
         );
         assert_eq!(
-            trino_unnest("SELECT 'CAGARA_UNNEST(xs) AS t1'"),
+            trino_unnest("SELECT 'CAGARA_UNNEST(xs) AS t1'", false),
             "SELECT 'CAGARA_UNNEST(xs) AS t1'"
         );
         assert_eq!(
-            clickhouse_unnest("FROM t CROSS JOIN CAGARA_ARRAY_JOIN(xs)"),
+            clickhouse_unnest("FROM t CROSS JOIN CAGARA_ARRAY_JOIN(xs)", true),
             "FROM t ARRAY JOIN xs AS value"
         );
         assert_eq!(
-            clickhouse_unnest("CROSS JOIN CAGARA_ARRAY_JOIN(arrayConcat(xs, ys))"),
+            clickhouse_unnest("CROSS JOIN CAGARA_ARRAY_JOIN(arrayConcat(xs, ys))", true),
             "ARRAY JOIN arrayConcat(xs, ys) AS value"
         );
     }
@@ -2212,22 +2264,29 @@ mod tests {
     /// filtered list.
     #[test]
     fn bigquery_list_markers_become_its_syntax() {
-        assert_eq!(bigquery_arrays("CAGARA_BQ_ARRAY(1, 2)"), "[1, 2]");
+        assert_eq!(bigquery_arrays("CAGARA_BQ_ARRAY(1, 2)", true), "[1, 2]");
         assert_eq!(
-            bigquery_arrays("CAGARA_BQ_IN_UNNEST(2, xs)"),
+            bigquery_arrays("CAGARA_BQ_IN_UNNEST(2, xs)", true),
             "2 IN UNNEST(xs)"
         );
         assert_eq!(
-            bigquery_arrays("CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS(CASE WHEN k > 1 THEN k END)"),
+            bigquery_arrays(
+                "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS(CASE WHEN k > 1 THEN k END)",
+                true
+            ),
             "ARRAY_AGG(CASE WHEN k > 1 THEN k END IGNORE NULLS)"
         );
         assert_eq!(
-            bigquery_arrays("CAGARA_BQ_ARRAY_SUBQUERY((SELECT x + 1 FROM UNNEST(xs) AS x))"),
+            bigquery_arrays(
+                "CAGARA_BQ_ARRAY_SUBQUERY((SELECT x + 1 FROM UNNEST(xs) AS x))",
+                true
+            ),
             "ARRAY(SELECT x + 1 FROM UNNEST(xs) AS x)"
         );
         assert_eq!(
             bigquery_arrays(
-                "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS_DISTINCT(CASE WHEN k > 1 THEN k END)"
+                "CAGARA_BQ_ARRAY_AGG_IGNORE_NULLS_DISTINCT(CASE WHEN k > 1 THEN k END)",
+                true,
             ),
             "ARRAY_AGG(DISTINCT CASE WHEN k > 1 THEN k END IGNORE NULLS)"
         );
@@ -2278,27 +2337,34 @@ mod tests {
     /// literal or inside one, and the interesting cases are where the run ends.
     #[test]
     fn quoted_mask_marks_whole_literals() {
-        let mask = |sql: &str| -> String {
-            quoted_mask(&sql.chars().collect::<Vec<_>>())
+        let mask = |sql: &str, bs: bool| -> String {
+            quoted_mask(&sql.chars().collect::<Vec<_>>(), bs)
                 .into_iter()
                 .map(|quoted| if quoted { '1' } else { '0' })
                 .collect()
         };
 
         // Nothing quoted.
-        assert_eq!(mask("SELECT 1"), "00000000");
+        assert_eq!(mask("SELECT 1", true), "00000000");
         // A literal is the delimiters and everything between them.
-        assert_eq!(mask("'a b'"), "11111");
-        // A backslash escapes the next char, so the quote is not the end.
-        assert_eq!(mask(r"'a\'b'"), "111111");
-        // A doubled quote is one quote and the run continues.
-        assert_eq!(mask("'it''s'"), "1111111");
+        assert_eq!(mask("'a b'", true), "11111");
+        // Where backslash is an escape it protects the quote.
+        assert_eq!(mask(r"'a\'b'", true), "111111");
+        // Where it is an ordinary char the quote closes the literal, and the
+        // later quote opens a new one. PostgreSQL, DuckDB and Trino read it
+        // this way; the old universal escape assumption masked the rest of
+        // the statement and left internal markers in the SQL.
+        assert_eq!(mask(r"'a\'b'", false), "111101");
+        // A doubled quote is one quote and the run continues, both ways.
+        assert_eq!(mask("'it''s'", true), "1111111");
+        assert_eq!(mask("'it''s'", false), "1111111");
         // All three delimiters; the space between two runs is not in either.
-        assert_eq!(mask(r#""a" `b`"#), "1110111");
+        assert_eq!(mask(r#""a" `b`"#, true), "1110111");
         // An unclosed literal runs to the end of the text.
-        assert_eq!(mask("'abc"), "1111");
-        // Outside a literal a backslash is an ordinary char, not an escape.
-        assert_eq!(mask(r"a\'b"), "0011");
+        assert_eq!(mask("'abc", false), "1111");
+        // Outside a literal a backslash is an ordinary char, not a escape.
+        assert_eq!(mask(r"a\'b", true), "0011");
+        assert_eq!(mask(r"a\'b", false), "0011");
     }
 
     /// A keyword inside a string is not a set operation, and a backslash-escaped
@@ -2307,27 +2373,38 @@ mod tests {
     #[test]
     fn set_operation_distinct_only_rewrites_top_level_keywords() {
         assert_eq!(
-            explicit_set_operation_distinct("SELECT 'a UNION b' UNION SELECT 1"),
+            explicit_set_operation_distinct("SELECT 'a UNION b' UNION SELECT 1", true),
             "SELECT 'a UNION b' UNION DISTINCT SELECT 1"
         );
         assert_eq!(
-            explicit_set_operation_distinct("SELECT 1 UNION SELECT 2"),
+            explicit_set_operation_distinct("SELECT 1 UNION SELECT 2", false),
             "SELECT 1 UNION DISTINCT SELECT 2"
         );
         // Every top-level operation is rewritten, and the explicit spelling stays.
         assert_eq!(
-            explicit_set_operation_distinct("SELECT 1 UNION SELECT 2 UNION ALL SELECT 3"),
+            explicit_set_operation_distinct("SELECT 1 UNION SELECT 2 UNION ALL SELECT 3", false),
             "SELECT 1 UNION DISTINCT SELECT 2 UNION ALL SELECT 3"
         );
         // `\'` does not close the literal, so the keyword in it is left alone.
         assert_eq!(
-            explicit_set_operation_distinct(r"SELECT 'a\' UNION b' UNION SELECT 1"),
+            explicit_set_operation_distinct(r"SELECT 'a\' UNION b' UNION SELECT 1", true),
             r"SELECT 'a\' UNION b' UNION DISTINCT SELECT 1"
         );
         // A doubled quote does not close it either.
         assert_eq!(
-            explicit_set_operation_distinct("SELECT 'it''s UNION' UNION SELECT 1"),
+            explicit_set_operation_distinct("SELECT 'it''s UNION' UNION SELECT 1", true),
             "SELECT 'it''s UNION' UNION DISTINCT SELECT 1"
+        );
+    }
+
+    /// An apostrophe inside a quoted identifier is not the start of a string
+    /// literal, so a later literal still gets its quote rewritten for the
+    /// targets that use backslash escapes.
+    #[test]
+    fn an_apostrophe_in_an_identifier_does_not_hide_literal_escaping() {
+        assert_eq!(
+            backslash_escaped_literals("SELECT `it's`, 'a''b' FROM t"),
+            "SELECT `it's`, 'a\\'b' FROM t"
         );
     }
 
@@ -2337,12 +2414,24 @@ mod tests {
         // `native_values_sql` is the scan that rewrites a named marker; the
         // mask is what tells it a literal from SQL.
         assert_eq!(
-            native_values_sql(r"SELECT 'CAGARA_VALUES(VALUES_COLUMNS(\'a\'), (1)) AS t1'"),
-            r"SELECT 'CAGARA_VALUES(VALUES_COLUMNS(\'a\'), (1)) AS t1'"
+            native_values_sql(
+                r"SELECT 'CAGARA_VALUES(VALUES_COLUMNS(''a''), (1)) AS t1'",
+                false
+            ),
+            r"SELECT 'CAGARA_VALUES(VALUES_COLUMNS(''a''), (1)) AS t1'"
         );
         assert_eq!(
-            native_values_sql("CAGARA_VALUES(VALUES_COLUMNS('a', 'b'), (1, 2)) AS t1"),
+            native_values_sql(
+                "CAGARA_VALUES(VALUES_COLUMNS('a', 'b'), (1, 2)) AS t1",
+                false
+            ),
             r#"(VALUES (1, 2)) AS t1("a", "b")"#
+        );
+        // A literal ending in a backslash (ordinary in PostgreSQL/DuckDB/Trino)
+        // does not hide the marker after it.
+        assert_eq!(
+            native_values_sql(r"CAGARA_VALUES(VALUES_COLUMNS('s'), ('a\')) AS t1", false),
+            r#"(VALUES ('a\')) AS t1("s")"#
         );
     }
 }

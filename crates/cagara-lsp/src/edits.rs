@@ -29,9 +29,13 @@ pub fn between(old: &str, new: &str) -> Vec<TextEdit> {
     let old_lines = split(old);
     let new_lines = split(new);
     let end_of_old = end_position(&old_lines);
+    // Diff the same LF-split lines the ranges below index. `diff_lines`
+    // tokenises on `\r`, `\r\n` and `\n` while `split` and the LSP position
+    // mapping here count only `\n`; a lone `\r` then made hunk indices point
+    // past the end of `old_lines`/`new_lines` and panicked.
     let diff = TextDiff::configure()
         .algorithm(Algorithm::Patience)
-        .diff_lines(old, new);
+        .diff_slices(&old_lines, &new_lines);
     diff.grouped_ops(0)
         .into_iter()
         .filter_map(|group| {
@@ -221,6 +225,18 @@ mod tests {
             }
         );
         assert_eq!(apply("a\né", &edits), "a\néé");
+    }
+
+    #[test]
+    fn a_cr_inside_a_comment_does_not_misindex_the_diff() {
+        // The formatter preserves a lone CR inside a block comment. `similar`'s
+        // line tokenizer treats CR as a line break while this module and the
+        // LSP position mapping count only LF; the hunk indices used to point
+        // past the end of the split vectors and panic.
+        let old = "x = 1 {- a\rb -}  +  2\n";
+        let new = cagara_fmt::format(old).expect("parses").text;
+        let edits = between(old, &new);
+        assert_eq!(apply(old, &edits), new);
     }
 
     #[test]

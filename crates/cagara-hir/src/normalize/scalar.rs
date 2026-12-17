@@ -341,12 +341,47 @@ fn saturated_modifier<'a>(
             CheckedExpr::agg_template_filtered(sql, args, Some(*p), ty, origin)
         }
         ModifierKind::Distinct => {
-            CheckedExpr::agg_template_filtered(distinct_template(&sql), args, filter, ty, origin)
+            if args.is_empty() {
+                return Err(Control::Program(
+                    crate::core::Error::kinded(
+                        crate::workspace::DiagKind::AggregatePlacement,
+                        "`distinctAgg` needs an aggregate with an argument to deduplicate; \
+                         this aggregate has none, so write `count` for the row count, \
+                         `countDistinct .column` for distinct values, or `distinct` for \
+                         distinct rows",
+                    )
+                    .at(origin),
+                ));
+            }
+            let sql = distinct_template(&sql).map_err(|message| {
+                Control::Program(
+                    crate::core::Error::kinded(
+                        crate::workspace::DiagKind::AggregatePlacement,
+                        message,
+                    )
+                    .at(origin),
+                )
+            })?;
+            CheckedExpr::agg_template_filtered(sql, args, filter, ty, origin)
         }
         ModifierKind::Over => {
-            let Some(spec) = m.spec else {
+            let Some(mut spec) = m.spec else {
                 return Err(Control::unsupported(origin, "`over` needs a window spec"));
             };
+            // Every `over` aggregates, so an ordered window with no frame the
+            // reader named is the running frame the language defines. SQL's
+            // own default is `RANGE … CURRENT ROW`, which includes peers and
+            // changes the answer whenever an order key repeats. This belongs
+            // to the language's meaning of `over`, not to the spelling of the
+            // aggregate template: a user-defined `sql` aggregate has no name
+            // this layer could recognise.
+            if spec.frame.is_none() && !spec.order.is_empty() {
+                spec.frame = Some(crate::ir::Frame {
+                    unit: crate::ir::FrameUnit::Rows,
+                    start: crate::ir::Bound::UnboundedPreceding,
+                    end: crate::ir::Bound::CurrentRow,
+                });
+            }
             // A window template has no place for a filter (`SUM(x) FILTER (WHERE
             // p) OVER (…)` is not what the prelude's window declarations
             // describe), so the predicate folds into the argument — the portable
@@ -472,13 +507,19 @@ fn filtered_template(
 }
 
 /// `SUM($1)` becomes `SUM(DISTINCT $1)`; an aggregate that is already distinct
-/// is left alone, so `distinctAgg (distinctAgg a)` is `a`.
-fn distinct_template(sql: &str) -> String {
+/// is left alone, so `distinctAgg (distinctAgg a)` is `a`. A template with no
+/// call shape cannot carry `DISTINCT` at all; refuse it rather than silently
+/// returning the aggregate unchanged.
+fn distinct_template(sql: &str) -> Result<String, String> {
     match sql.find('(') {
         Some(i) if !sql[i..].to_ascii_uppercase().starts_with("(DISTINCT") => {
-            format!("{}(DISTINCT {}", &sql[..i], &sql[i + 1..])
+            Ok(format!("{}(DISTINCT {}", &sql[..i], &sql[i + 1..]))
         }
-        _ => sql.to_string(),
+        Some(_) => Ok(sql.to_string()),
+        None => Err(format!(
+            "`distinctAgg` cannot make the aggregate template `{sql}` distinct: \
+             it has no argument list to put `DISTINCT` in"
+        )),
     }
 }
 

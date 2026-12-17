@@ -878,32 +878,6 @@ fn lit(l: &ir::Lit) -> Expr {
     }
 }
 
-/// Does a window's frame change its answer?
-///
-/// `SUM`/`AVG`/`COUNT`/`MIN`/`MAX` aggregate over the frame, so the default
-/// frame decides whether `over { partition = […], order = […] } (sum .x)` is a
-/// running total (one row at a time) or a partition total. SQL's own default
-/// with an `ORDER BY` is `RANGE … CURRENT ROW`, which folds *peer* rows into
-/// the same value: two rows with equal order keys share a total, so a running
-/// sum is wrong per row. The lowerer therefore writes the `ROWS` frame out.
-///
-/// Ranking functions (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`,
-/// `PERCENT_RANK`, `CUME_DIST`) and `LAG`/`LEAD` ignore the frame, so they stay
-/// frameless and their SQL stays short.
-fn frame_sensitive(sql: &str) -> bool {
-    let head = sql.trim_start().to_ascii_uppercase();
-    [
-        "SUM(",
-        "AVG(",
-        "CAGARA_EXACT_AVG(",
-        "COUNT(",
-        "MIN(",
-        "MAX(",
-    ]
-    .iter()
-    .any(|f| head.starts_with(f))
-}
-
 fn bound(b: Bound) -> String {
     match b {
         Bound::UnboundedPreceding => "UNBOUNDED PRECEDING".into(),
@@ -1089,18 +1063,11 @@ pub fn lower_expr(e: &ir::Expr, r: &Resolver) -> Result<Expr, String> {
                     .collect::<Result<_, String>>()?;
                 over.push(format!("ORDER BY {}", os.join(", ")));
             }
-            // An ordered aggregate window without an explicit frame gets the
-            // running frame. Leaving it to SQL means `RANGE … CURRENT ROW`,
-            // whose peer-inclusion makes a running total wrong whenever the
-            // order key repeats.
-            let frame = spec.frame.or_else(|| {
-                (!spec.order.is_empty() && frame_sensitive(sql)).then_some(ir::Frame {
-                    unit: ir::FrameUnit::Rows,
-                    start: Bound::UnboundedPreceding,
-                    end: Bound::CurrentRow,
-                })
-            });
-            if let Some(f) = frame {
+            // An ordered aggregate window with no explicit frame already
+            // carries the language's running frame from normalization. The
+            // lowerer only writes what the IR says; deciding it by the SQL
+            // template's spelling missed user-defined aggregates.
+            if let Some(f) = spec.frame {
                 // The unit is part of the clause: `ROWS` counts rows, `RANGE` counts
                 // the order key's values, `GROUPS` counts peer groups. Writing `ROWS`
                 // for all three would silently change what `1 PRECEDING` means.

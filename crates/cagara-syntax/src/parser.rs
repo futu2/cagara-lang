@@ -52,8 +52,16 @@ pub fn parse(input: &str) -> Parse {
 /// are infix operators and how tightly they bind; [`crate::ops()`] supplies the
 /// language's fixed table.
 pub fn parse_with(input: &str, ops: &Ops) -> Parse {
+    let toks = lex(input);
+    let sig: Vec<usize> = toks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| (!l.kind.is_trivia()).then_some(i))
+        .collect();
     let mut p = Parser {
-        toks: lex(input),
+        toks,
+        sig,
+        sig_pos: 0,
         pos: 0,
         b: GreenNodeBuilder::new(),
         errors: Vec::new(),
@@ -113,7 +121,18 @@ pub fn parse_with(input: &str, ops: &Ops) -> Parse {
 }
 
 struct Parser<'a> {
+    /// Every lexeme, trivia included, in source order. `pos` is the raw cursor
+    /// used by the tree builder and by the few scanners that need source
+    /// adjacency.
     toks: Vec<Lexeme<'a>>,
+    /// Raw indices of the non-trivia tokens in `toks`. The parser only ever
+    /// asks for significant tokens, so peeking through this list is O(1)
+    /// instead of scanning and filtering trivia on every `at`/`peek` call.
+    sig: Vec<usize>,
+    /// Index into `sig` of the next significant token.
+    sig_pos: usize,
+    /// Raw cursor into `toks`; trivia before the next significant token is
+    /// emitted into the tree by `eat_trivia` as `pos` advances.
     pos: usize,
     b: GreenNodeBuilder<'static>,
     errors: Vec<ParseError>,
@@ -131,9 +150,9 @@ struct Parser<'a> {
     bailed: bool,
     /// The operator table this parse uses.
     ///
-    /// Lambda and case-arm arrows are distinct tokens (`=>` and `->`), `in`
-    /// is a keyword, and `:` terminates an expression unconditionally, so the
-    /// parser needs no bracket-depth or parse-context flags.
+    /// Lambda and case-arm arrows are distinct tokens (`=>` and `->`), and
+    /// `:` terminates an expression unconditionally, so the parser needs no
+    /// bracket-depth or parse-context flags.
     ops: &'a Ops,
 }
 
@@ -198,15 +217,9 @@ impl<'a> Parser<'a> {
     }
 
     fn peek_lex(&self, n: usize) -> Option<Lexeme<'a>> {
-        // `min` rather than a plain index: `pos` can sit one past the last
-        // token, and "no more tokens" should be an empty slice, not a panic.
-        self.toks
-            .get(self.pos.min(self.toks.len())..)
-            .unwrap_or_default()
-            .iter()
-            .filter(|l| !l.kind.is_trivia())
-            .nth(n)
-            .copied()
+        let at = self.sig_pos.checked_add(n)?;
+        let raw = *self.sig.get(at)?;
+        self.toks.get(raw).copied()
     }
 
     fn peek(&self) -> Option<Token> {
@@ -315,6 +328,9 @@ impl<'a> Parser<'a> {
             self.b
                 .token(CagaraLanguage::kind_to_raw(l.kind.into()), l.text);
             self.pos += 1;
+            if !l.kind.is_trivia() {
+                self.sig_pos += 1;
+            }
         }
     }
 
@@ -672,11 +688,11 @@ impl<'a> Parser<'a> {
     // ── expressions ──────────────────────────────────────────
 
     fn at_lambda(&self) -> bool {
-        if self.at_inner(Token::Ident) && self.peek_lex(1).map(|l| l.kind) == Some(Token::FatArrow)
-        {
-            return true;
+        match self.peek() {
+            Some(Token::Ident) => self.peek_lex(1).map(|l| l.kind) == Some(Token::FatArrow),
+            Some(Token::LParen) => self.at_annotated_lambda(),
+            _ => false,
         }
-        self.at_annotated_lambda()
     }
 
     /// Is the cursor at `(` IDENT `:` … `)` `=>` — a parameter carrying a type
@@ -693,28 +709,30 @@ impl<'a> Parser<'a> {
         if !self.at(Token::LParen) {
             return false;
         }
-        let mut toks = self
-            .toks
-            .get(self.pos.min(self.toks.len())..)
-            .unwrap_or_default()
-            .iter()
-            .filter(|l| !l.kind.is_trivia());
         // The `(` at the cursor, then the parameter's name and its `:`. Anything
         // else leaves this an ordinary parenthesis.
-        if toks.next().map(|l| l.kind) != Some(Token::LParen)
-            || toks.next().map(|l| l.kind) != Some(Token::Ident)
-            || toks.next().map(|l| l.kind) != Some(Token::Colon)
+        if self.peek_lex(1).map(|l| l.kind) != Some(Token::Ident)
+            || self.peek_lex(2).map(|l| l.kind) != Some(Token::Colon)
         {
             return false;
         }
+        let Some(sig) = self.sig.get(self.sig_pos..) else {
+            return false;
+        };
         let mut depth = 1usize;
-        while let Some(l) = toks.next() {
+        for (i, &raw) in sig.iter().enumerate().skip(3) {
+            let Some(l) = self.toks.get(raw) else {
+                break;
+            };
             match l.kind {
                 Token::LParen | Token::LBrace | Token::LBracket => depth += 1,
                 Token::RParen | Token::RBrace | Token::RBracket => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        return toks.next().map(|l| l.kind) == Some(Token::FatArrow);
+                        return sig
+                            .get(i + 1)
+                            .and_then(|&raw| self.toks.get(raw))
+                            .is_some_and(|l| l.kind == Token::FatArrow);
                     }
                 }
                 _ => {}
@@ -898,11 +916,12 @@ impl<'a> Parser<'a> {
     /// Is the raw token right after the current one a `.field` with no
     /// whitespace in between? (`m.x` is projection, `f .x` is application.)
     fn adjacent_field(&self) -> bool {
-        let mut i = self.pos;
-        while self.toks.get(i).is_some_and(|l| l.kind.is_trivia()) {
-            i += 1;
-        }
-        self.toks.get(i + 1).map(|l| l.kind) == Some(Token::Field)
+        let Some(&raw) = self.sig.get(self.sig_pos) else {
+            return false;
+        };
+        // Adjacent means the very next raw token is a `.field`; any trivia
+        // between the name and the dot makes it an application argument.
+        self.toks.get(raw + 1).map(|l| l.kind) == Some(Token::Field)
     }
 
     fn atom(&mut self) {
@@ -989,13 +1008,7 @@ impl<'a> Parser<'a> {
                 self.expect(Token::RParen, "`)`");
                 self.finish();
             }
-            Some(Token::LBrace) => {
-                if self.brace_is_block() {
-                    self.block();
-                } else {
-                    self.record();
-                }
-            }
+            Some(Token::LBrace) => self.brace(),
             Some(Token::LBracket) => self.list(),
             _ => match self.peek_lex(0) {
                 // An operator in atom position (`q = &+ {..}` without a left
@@ -1033,59 +1046,49 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether the `{` at the cursor opens a binding block rather than a
-    /// record.
+    /// A brace group: a record or a binding block.
     ///
-    /// A block starts with `IDENT '='` and has a `;` at its own brace level
-    /// before the first `,` or `}`; a record has fields separated by commas or
-    /// closes after one field. Scanning to that first top-level separator needs
-    /// no expression parser and is unaffected by nested brackets or braces.
-    fn brace_is_block(&self) -> bool {
-        let mut toks = self
-            .toks
-            .iter()
-            .skip(self.pos)
-            .filter(|l| !l.kind.is_trivia());
-        if toks.next().map(|l| l.kind) != Some(Token::LBrace) {
-            return false;
+    /// The first item is parsed before the node kind is chosen: a brace group
+    /// starting with `IDENT '='` and followed by `;` is a binding block, while
+    /// `,` or `}` closes a record. Parsing once and wrapping the result with a
+    /// rowan checkpoint avoids scanning the first value twice and gives nested
+    /// records/blocks a single pass.
+    fn brace(&mut self) {
+        let group = self.checkpoint();
+        self.bump(); // {
+        if self.at(Token::RBrace) {
+            self.bump();
+            self.wrap(group, K::RecordExpr);
+            return;
         }
-        let first = toks.next();
-        let second = toks.next();
-        if !matches!(
-            (
-                first.as_ref().map(|l| l.kind),
-                second.as_ref().map(|l| l.kind)
-            ),
-            (Some(Token::Ident), Some(Token::Eq))
-        ) {
-            return false;
-        }
-        let mut depth = 0usize;
-        for l in toks {
-            match l.kind {
-                Token::LParen | Token::LBrace | Token::LBracket => depth += 1,
-                Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
-                Token::RBrace => {
-                    if depth == 0 {
-                        return false;
-                    }
-                    depth -= 1;
-                }
-                Token::Semicolon if depth == 0 => return true,
-                Token::Comma if depth == 0 => return false,
-                _ => {}
+        if self.at_inner(Token::Ident) && self.peek_lex(1).map(|l| l.kind) == Some(Token::Eq) {
+            let field = self.checkpoint();
+            self.bump(); // name
+            self.expect(Token::Eq, "`=` in record");
+            self.expr();
+            if self.at(Token::Semicolon) {
+                self.bump();
+                self.block_rest();
+                self.wrap(group, K::BlockExpr);
+            } else {
+                self.wrap(field, K::RecordField);
+                self.record_tail();
+                self.wrap(group, K::RecordExpr);
             }
+            return;
         }
-        false
+        // `.field` shorthand, a keyword field name, or malformed input: all
+        // are represented as records so the existing recovery applies.
+        self.report_unnamed_field();
+        self.record_fields();
+        self.wrap(group, K::RecordExpr);
     }
 
-    /// `{ x = e1; y = e2; body }` — a local binding block. The final expression
-    /// is the body; each binding is in scope for the bindings after it and for
-    /// the body. The braces and semicolons make this a prefix-free, `let`-free
-    /// form that shares `{` with records but is decided by [`brace_is_block`].
-    fn block(&mut self) {
-        self.start(K::BlockExpr);
-        self.bump(); // {
+    /// One parse step for a binding block after its first binding and `;`.
+    ///
+    /// Every binding is `name = value;`; the first expression that is not a
+    /// binding is the body, and the closing `}` ends the block.
+    fn block_rest(&mut self) {
         loop {
             if self.at_inner(Token::Ident) && self.peek_lex(1).map(|l| l.kind) == Some(Token::Eq) {
                 self.bump(); // binding name
@@ -1103,39 +1106,29 @@ impl<'a> Parser<'a> {
         }
         self.expr();
         self.expect(Token::RBrace, "`}` closing the block");
-        self.finish();
     }
 
-    fn record(&mut self) {
-        self.start(K::RecordExpr);
-        self.bump(); // {
-                     // A field is `name = expr`, or the shorthand `.name` for
-                     // `name = .name`, so `select {.id, .name}` chooses columns
-                     // without naming each one twice.
-                     // A field name that is not a name: the same rule as an expression, said
-                     // where a reader will meet it — inside a record, "expected `}`" points at
-                     // the character and explains nothing.
+    /// A non-ASCII runt in field-name position gets a message about names
+    /// rather than a bare "expected `}`". `bail` rather than `error` because
+    /// the brace will never close; reporting both would bury the useful one.
+    fn report_unnamed_field(&mut self) {
         if let Some(l) = self.peek_lex(0) {
             if l.kind == Token::Error && !l.text.is_ascii() && !self.at(Token::Field) {
                 let ch = l.text.chars().next().unwrap_or('?');
-                // `bail`, not `error`: the field is unparseable and the brace
-                // will never close, so reporting that too would bury the one
-                // message that says what is wrong.
                 self.bail_syntax(&format!(
                     "`{ch}` cannot name a field: a name begins with a Unicode letter or `_`"
                 ));
             }
         }
+    }
+
+    /// Parse zero or more comma-separated record fields and the closing `}`.
+    fn record_fields(&mut self) {
+        // A field is `name = expr`, or the shorthand `.name` for
+        // `name = .name`, so `select {.id, .name}` chooses columns without
+        // naming each one twice.
         while self.at_field_name() || self.at(Token::Field) {
-            self.start(K::RecordField);
-            // `.name` is the shorthand; `name = expr` is the long form.
-            let shorthand = self.at(Token::Field);
-            self.bump();
-            if !shorthand {
-                self.expect(Token::Eq, "`=` in record");
-                self.expr();
-            }
-            self.finish();
+            self.record_field();
             if self.at(Token::Comma) {
                 self.bump();
             } else {
@@ -1143,6 +1136,27 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(Token::RBrace, "`}`");
+    }
+
+    /// A record after a first field parsed by [`Parser::brace`].
+    fn record_tail(&mut self) {
+        if self.at(Token::Comma) {
+            self.bump();
+            self.record_fields();
+        } else {
+            self.expect(Token::RBrace, "`}`");
+        }
+    }
+
+    fn record_field(&mut self) {
+        self.start(K::RecordField);
+        // `.name` is the shorthand; `name = expr` is the long form.
+        let shorthand = self.at(Token::Field);
+        self.bump();
+        if !shorthand {
+            self.expect(Token::Eq, "`=` in record");
+            self.expr();
+        }
         self.finish();
     }
 
@@ -1287,6 +1301,15 @@ mod tests {
         assert_eq!(body("x = { .a }"), "(RecordExpr (RecordField .a))");
         // `let` and `in` are ordinary names now, not keywords.
         assert!(parse("x = let\n").errors.is_empty());
+        // Nested record and block forms are each decided at their own brace.
+        assert_eq!(
+            body("x = { a = { b = 1, c = 2 }, d = 3 }"),
+            "(RecordExpr (RecordField a (RecordExpr (RecordField b (Literal 1)) (RecordField c (Literal 2)))) (RecordField d (Literal 3)))"
+        );
+        assert_eq!(
+            body("x = { a = { b = 1; b }; a }"),
+            "(BlockExpr a (BlockExpr b (Literal 1) (NameRef b)) (NameRef a))"
+        );
     }
 
     #[test]

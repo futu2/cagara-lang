@@ -17,20 +17,17 @@ pub struct Lexeme<'a> {
 }
 
 pub fn lex(input: &str) -> Vec<Lexeme<'_>> {
-    let mut out = Vec::new();
-    // The scan is driven by an explicit byte cursor rather than by one `logos`
-    // lexer walked to exhaustion. Two tokens are scanned by hand — a string
-    // literal and a `/* … */` block comment — because neither can be written as
-    // a regular expression (the first escapes its own delimiter, the second
-    // nests). A hand-scanned token is not something `logos` knows about: it
-    // still offers the characters inside it as further tokens, and a greedy
-    // trivia pattern (`#…` to end of line, `[ \t\r\n]+`) starting inside one can
-    // run *past* its end and swallow real source. So after a hand scan the
-    // cursor jumps to the token's end and a fresh lexer is built over the
-    // remainder, which keeps every `logos` match inside real, unclaimed text.
-    //
-    // A fresh `Lexer` is a slice and a cursor, so rebuilding one per token costs
-    // no more than the token walk itself.
+    let mut out = Vec::with_capacity(input.len() / 4);
+    // The scan is driven by an explicit byte cursor. Two tokens are scanned by
+    // hand — a string literal and a `{ … }` block comment — because neither can
+    // be written as a regular expression (the first escapes its own delimiter,
+    // the second nests). A hand-scanned token is not something `logos` knows
+    // about: it still offers the characters inside it as further tokens, and a
+    // greedy trivia pattern starting inside one can run *past* its end and
+    // swallow real source. So around a hand-scanned token the cursor jumps to
+    // its end and a fresh `logos` lexer handles the next run. Between hand
+    // scans the same lexer walks all the way, instead of paying a lexer
+    // construction for every token.
     let mut pos = 0usize;
     while pos < input.len() {
         let rest = &input[pos..];
@@ -61,28 +58,39 @@ pub fn lex(input: &str) -> Vec<Lexeme<'_>> {
             pos = end;
             continue;
         }
+        let base = pos;
         let mut lexer = Token::lexer(rest);
-        let Some(tok) = lexer.next() else { break };
-        let span = lexer.span();
-        // `logos` guarantees progress, but a zero-width token would spin the
-        // loop forever, so it is refused rather than trusted.
-        if span.end == 0 {
+        while let Some(tok) = lexer.next() {
+            let span = lexer.span();
+            // `logos` guarantees progress, but a zero-width token would spin the
+            // loop forever, so it is refused rather than trusted.
+            if span.end == 0 {
+                pos = input.len();
+                break;
+            }
+            let kind = tok.unwrap_or(Token::Error);
+            // The whitespace regex accepts a lone `\r`, so a line break is `\n`,
+            // `\r\n`, or a bare `\r`. Testing only for `\n` gave a CR-only file
+            // no line starts after the first, which silently merged its
+            // definitions under the parser's column-0 layout rule.
+            let start = base + span.start;
+            let line_start = !kind.is_trivia() && starts_line(input, start);
+            out.push(Lexeme {
+                kind,
+                text: &input[start..base + span.end],
+                offset: start,
+                line_start,
+            });
+            pos = base + span.end;
+            let next = &input[pos..];
+            if next.starts_with("{-") || next.starts_with('"') {
+                break;
+            }
+        }
+        if pos == base {
+            // No progress from `logos`: stop instead of spinning.
             break;
         }
-        let kind = tok.unwrap_or(Token::Error);
-        // The whitespace regex accepts a lone `\r`, so a line break is `\n`,
-        // `\r\n`, or a bare `\r`. Testing only for `\n` gave a CR-only file no
-        // line starts after the first, which silently merged its definitions
-        // under the parser's column-0 layout rule.
-        let start = pos + span.start;
-        let line_start = !kind.is_trivia() && starts_line(input, start);
-        out.push(Lexeme {
-            kind,
-            text: &input[start..pos + span.end],
-            offset: start,
-            line_start,
-        });
-        pos += span.end;
     }
     out
 }

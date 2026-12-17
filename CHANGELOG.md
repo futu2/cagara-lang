@@ -3,6 +3,14 @@
 Each release is a summary of what a user can see. The commits are the detailed
 record: the reasoning, the alternatives, and the regression that pins each one.
 
+## 0.8.3 — 2026-12-17
+
+- **The stage-folding depth default is now 32.** `MAX_LOWER_DEPTH` rose from 16
+  to 32, so real report pipelines that combine many non-peelable stages no
+  longer report "folds more than 16 stages"; peelable filter/update/projection
+  runs still cost no depth, and the compiler's 32 MiB stack gives the bound
+  headroom.
+
 ## 0.8.2 — 2026-12-17
 
 A patch release in the 0.8 line that changes the surface grammar while the
@@ -23,11 +31,6 @@ language is still WIP.
   wrapping; lambda lookahead only scans the annotated parameter form; the
   lexer reuses one `logos` lexer across a token run. Formatter, AST lowering,
   prelude, tests and documentation follow the new grammar.
-- **The stage-folding depth default is now 32.** `MAX_LOWER_DEPTH` rose from 16
-  to 32, so real report pipelines that combine many non-peelable stages no
-  longer report "folds more than 16 stages"; peelable filter/update/projection
-  runs still cost no depth, and the compiler's 32 MiB stack gives the bound
-  headroom.
 
 ## 0.8.1 — 2026-12-17
 

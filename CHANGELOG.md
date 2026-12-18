@@ -3,6 +3,21 @@
 Each release is a summary of what a user can see. The commits are the detailed
 record: the reasoning, the alternatives, and the regression that pins each one.
 
+## 0.8.5 — 2026-12-18
+
+A patch release that makes the VS Code extension a single universal package.
+
+- **The VS Code extension ships one universal VSIX.** The language server is
+  built for `wasm32-wasip1` and run with the editor's own Node through a
+  bundled WASI runner, so the same package works on every platform. The
+  per-platform native VSIX packages are gone; the six native CLI archives
+  remain in the release. The wasm language server uses a single-threaded LSP
+  loop, which WASI requires.
+- **`cagara.useLocalBinary` selects a native build.** Setting it makes the
+  extension skip the bundled wasm server and look for
+  `target/release/cagara`, then `target/debug/cagara` in a trusted workspace,
+  then `cagara` on `PATH`. `cagara.path` still overrides every candidate.
+
 ## 0.8.4 — 2026-12-18
 
 A patch release with the correctness and tooling fixes from the code review.

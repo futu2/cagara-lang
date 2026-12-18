@@ -10,7 +10,7 @@ Each [GitHub release](https://github.com/futu2/cagara-lang/releases) has one
 universal VSIX:
 
 ```
-cagara-vscode-v0.8.4.vsix
+cagara-vscode-v0.8.5.vsix
 ```
 
 It carries the `cagara` language server as WebAssembly, run with the editor's
@@ -18,7 +18,7 @@ own Node.js through the WASI runner inside the extension. The same package
 works on every platform:
 
 ```sh
-code --install-extension cagara-vscode-v0.8.4.vsix
+code --install-extension cagara-vscode-v0.8.5.vsix
 ```
 
 Nothing needs to be installed or on `PATH`: the extension runs the server it
@@ -55,7 +55,7 @@ so F5 would otherwise launch whatever was staged last. The server also names
 itself, as the first line in the *Cagara Language Server* output channel:
 
 ```
-cagara 0.8.4 (16b2c69, release, wasm32-wasip1, built 2026-12-09 08:00 UTC)
+cagara 0.8.5 (16b2c69, release, wasm32-wasip1, built 2026-12-09 08:00 UTC)
 ```
 
 That line is the only reliable answer to "which compiler is this window

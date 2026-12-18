@@ -3,6 +3,11 @@
 //! own workspace, updated with `set_source` (reloaded when its imports change).
 //! Imported files are read from disk.
 
+// The threaded router (`serve`, its analysis thread and the batching helpers)
+// is not used by the single-threaded WASI build, which keeps only the message
+// handlers and the publishing path.
+#![cfg_attr(target_os = "wasi", allow(dead_code))]
+
 use crate::{analysis, uri};
 use cagara_hir::workspace::Workspace;
 use cagara_sql::Dialect;
@@ -279,6 +284,22 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 /// is passed in because only `cagara-cli` can stamp its own build; this crate
 /// is a library.
 pub fn run(build: &str) -> Res<()> {
+    #[cfg(target_os = "wasi")]
+    {
+        run_sync(build)
+    }
+    #[cfg(not(target_os = "wasi"))]
+    {
+        run_threaded(build)
+    }
+}
+
+/// The threaded server used everywhere a thread can be spawned.
+///
+/// WASI preview1 has no threads, so the wasm build uses [`run_sync`] instead;
+/// see there for what that costs.
+#[cfg(not(target_os = "wasi"))]
+fn run_threaded(build: &str) -> Res<()> {
     let (reader_tx, reader_rx) = crossbeam_channel::bounded::<Message>(0);
     let (writer_tx, writer_rx) = crossbeam_channel::bounded::<Message>(0);
     let _reader = std::thread::Builder::new()
@@ -320,6 +341,13 @@ fn log(args: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "{args}");
 }
 
+/// Parse one framed JSON-RPC payload, with the error kept as the message
+/// [`pump_reader`] logs when the payload is not a message it understands.
+fn parse_message(body: &[u8]) -> std::result::Result<Message, String> {
+    let text = std::str::from_utf8(body).map_err(|e| e.to_string())?;
+    serde_json::from_str::<Message>(text).map_err(|e| e.to_string())
+}
+
 /// Read and forward frames until EOF, the `exit` notification, or a framing
 /// error.
 ///
@@ -333,30 +361,23 @@ fn pump_reader(input: &mut impl BufRead, sender: Sender<Message>) {
     loop {
         match read_frame(input) {
             Ok(None) => break,
-            Ok(Some(body)) => {
-                let parsed = std::str::from_utf8(&body)
-                    .map_err(|e| e.to_string())
-                    .and_then(|text| {
-                        serde_json::from_str::<Message>(text).map_err(|e| e.to_string())
-                    });
-                match parsed {
-                    Ok(msg) => {
-                        let exit = matches!(
-                            &msg,
-                            Message::Notification(n) if n.method == "exit"
-                        );
-                        if sender.send(msg).is_err() {
-                            break;
-                        }
-                        if exit {
-                            break;
-                        }
+            Ok(Some(body)) => match parse_message(&body) {
+                Ok(msg) => {
+                    let exit = matches!(
+                        &msg,
+                        Message::Notification(n) if n.method == "exit"
+                    );
+                    if sender.send(msg).is_err() {
+                        break;
                     }
-                    Err(e) => log(format_args!(
-                        "cagara lsp: ignoring a malformed message: {e}"
-                    )),
+                    if exit {
+                        break;
+                    }
                 }
-            }
+                Err(e) => log(format_args!(
+                    "cagara lsp: ignoring a malformed message: {e}"
+                )),
+            },
             Err(e) => {
                 log(format_args!("cagara lsp: cannot read a message: {e}"));
                 break;
@@ -404,23 +425,240 @@ fn read_frame(input: &mut impl BufRead) -> std::io::Result<Option<Vec<u8>>> {
     Ok(Some(body))
 }
 
-/// Initialize, then handle messages until shutdown or disconnect.
+/// The single-threaded server for the WASI build.
 ///
-/// Two threads: this one only reads messages and routes them, and an analysis
-/// thread owns the workspace and does the work. That split is what keeps
-/// typing from queueing: while a document is being checked, further keystrokes
-/// arrive and pile up here instead of waiting to be read. [`next_batch`] then
-/// merges a burst of changes for one document into one notification, so every
-/// edit is applied in order and the file is checked once — of the text the
-/// user is actually looking at, not of a keystroke in the middle of the burst.
+/// WASI preview1 has no threads, so the reader/analysis/writer split of
+/// [`run_threaded`] cannot be reproduced: `std::thread::spawn` returns an
+/// error there. This loop handles each message on the reading thread, which
+/// keeps the protocol working at the cost of not reading the next keystroke
+/// while the current request is being answered. The extension runs this build
+/// as the default server; a local native binary selected in its settings uses
+/// the threaded path above.
+#[cfg(target_os = "wasi")]
+fn run_sync(build: &str) -> Res<()> {
+    use std::io::stdout;
+
+    let stdin = std::io::stdin();
+    let mut input = BufReader::new(stdin.lock());
+    let stdout = stdout();
+    let mut output = stdout.lock();
+
+    // The initialize handshake. `lsp_server::Connection::initialize` does this
+    // through channels and a reader thread; with no threads the two frames are
+    // read and answered directly.
+    let params = 'initialize: loop {
+        let Some(body) = read_frame(&mut input)? else {
+            return Ok(());
+        };
+        let msg = match parse_message(&body) {
+            Ok(msg) => msg,
+            Err(e) => {
+                log(format_args!(
+                    "cagara lsp: ignoring a malformed message: {e}"
+                ));
+                continue;
+            }
+        };
+        match msg {
+            Message::Request(req) if req.method == "initialize" => {
+                let result = serde_json::json!({
+                    "capabilities": serde_json::to_value(capabilities())?,
+                });
+                write_message(&mut output, &Response::new_ok(req.id, result).into())?;
+                break 'initialize req.params;
+            }
+            Message::Request(req) => {
+                write_message(
+                    &mut output,
+                    &Response::new_err(
+                        req.id.clone(),
+                        ErrorCode::ServerNotInitialized as i32,
+                        format!("expected initialize request, got {req:?}"),
+                    )
+                    .into(),
+                )?;
+            }
+            Message::Notification(n) if n.method == "exit" => return Ok(()),
+            _ => {}
+        }
+    };
+    loop {
+        let Some(body) = read_frame(&mut input)? else {
+            return Ok(());
+        };
+        let msg = match parse_message(&body) {
+            Ok(msg) => msg,
+            Err(e) => {
+                log(format_args!(
+                    "cagara lsp: ignoring a malformed message: {e}"
+                ));
+                continue;
+            }
+        };
+        match msg {
+            Message::Notification(n) if n.method == "initialized" => break,
+            other => {
+                return Err(format!("expected initialized notification, got: {other:?}").into());
+            }
+        }
+    }
+
+    let (sender, receiver) = crossbeam_channel::unbounded::<Message>();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let init_settings = params.get("initializationOptions").cloned();
+    let (dialect, notes) = resolve_start_dialect(init_settings.as_ref(), &cwd);
+    for note in notes {
+        note.send(&sender)?;
+    }
+    if dialect != Dialect::Ansi {
+        sender.send(Message::Notification(Notification::new(
+            LogMessage::METHOD.to_string(),
+            serde_json::to_value(LogMessageParams {
+                typ: MessageType::INFO,
+                message: format!("cagara: dialect `{}`", cagara_sql::dialect::name(dialect)),
+            })?,
+        )))?;
+    }
+    sender.send(Message::Notification(Notification::new(
+        LogMessage::METHOD.to_string(),
+        serde_json::to_value(LogMessageParams {
+            typ: MessageType::INFO,
+            message: format!("cagara {build}"),
+        })?,
+    )))?;
+    drain_messages(&receiver, &mut output)?;
+
+    let mut state = State::new();
+    state.dialect = dialect;
+    state.client_settings = init_settings;
+
+    loop {
+        let Some(body) = read_frame(&mut input)? else {
+            break;
+        };
+        let msg = match parse_message(&body) {
+            Ok(msg) => msg,
+            Err(e) => {
+                log(format_args!(
+                    "cagara lsp: ignoring a malformed message: {e}"
+                ));
+                continue;
+            }
+        };
+        match msg {
+            Message::Request(req) => {
+                if req.method == "shutdown" {
+                    sender.send(Message::Response(Response::new_ok(req.id, ())))?;
+                    drain_messages(&receiver, &mut output)?;
+                    // The protocol says exit follows shutdown. Waiting for it
+                    // is what lets the editor observe a clean shutdown; EOF is
+                    // equally final.
+                    loop {
+                        let Some(body) = read_frame(&mut input)? else {
+                            return Ok(());
+                        };
+                        let msg = match parse_message(&body) {
+                            Ok(msg) => msg,
+                            Err(e) => {
+                                log(format_args!(
+                                    "cagara lsp: ignoring a malformed message: {e}"
+                                ));
+                                continue;
+                            }
+                        };
+                        match msg {
+                            Message::Notification(n) if n.method == "exit" => return Ok(()),
+                            other => {
+                                return Err(format!(
+                                    "unexpected message during shutdown: {other:?}"
+                                )
+                                .into());
+                            }
+                        }
+                    }
+                }
+                let Request { id, method, params } = req;
+                let answer =
+                    match catch_unwind(AssertUnwindSafe(|| request(&mut state, &method, params))) {
+                        Ok(result) => result,
+                        Err(p) => {
+                            rebuild(&mut state);
+                            Err((
+                                ErrorCode::InternalError,
+                                format!("internal error in {method}: {}", panic_message(&*p)),
+                            ))
+                        }
+                    };
+                let resp = match answer {
+                    Ok(v) => Response::new_ok(id, v),
+                    Err((code, msg)) => Response::new_err(id, code as i32, msg),
+                };
+                sender.send(Message::Response(resp))?;
+            }
+            Message::Notification(n) => {
+                if n.method == "exit" {
+                    break;
+                }
+                if n.method == Cancel::METHOD {
+                    // Requests are answered before the next message is read in
+                    // this loop, so there is no in-flight work a cancel could
+                    // stop. Ignoring it leaves the client's request answered.
+                    continue;
+                }
+                let method = n.method.clone();
+                let refresh = matches!(
+                    method.as_str(),
+                    DidOpenTextDocument::METHOD
+                        | DidChangeTextDocument::METHOD
+                        | DidSaveTextDocument::METHOD
+                        | DidChangeWatchedFiles::METHOD
+                        | DidCloseTextDocument::METHOD
+                );
+                match catch_unwind(AssertUnwindSafe(|| notification(&sender, &mut state, n))) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => log(format_args!("cagara lsp: {method}: {e}")),
+                    Err(p) => {
+                        rebuild(&mut state);
+                        log(format_args!(
+                            "cagara lsp: internal error in {method}: {}",
+                            panic_message(&*p)
+                        ));
+                    }
+                }
+                if refresh {
+                    if let Err(e) = publish_dirty(&sender, &mut state) {
+                        log(format_args!("cagara lsp: publish: {e}"));
+                    }
+                }
+            }
+            Message::Response(_) => {}
+        }
+        drain_messages(&receiver, &mut output)?;
+    }
+    drain_messages(&receiver, &mut output)?;
+    Ok(())
+}
+
+#[cfg(target_os = "wasi")]
+fn write_message(out: &mut impl Write, msg: &Message) -> Res<()> {
+    msg.write(out)?;
+    Ok(())
+}
+
+#[cfg(target_os = "wasi")]
+fn drain_messages(receiver: &Receiver<Message>, out: &mut impl Write) -> Res<()> {
+    while let Ok(msg) = receiver.try_recv() {
+        msg.write(out)?;
+    }
+    Ok(())
+}
+
+/// The capabilities this server advertises.
 ///
-/// Answers are sent by the analysis thread over the same sender as the
-/// diagnostics, so this loop never waits for one. That is what lets a
-/// `$/cancelRequest` be read and honoured while the request it names is still
-/// being computed: when the router waited on the answer, the cancel sat in the
-/// socket until the answer nobody wanted had already gone out.
-fn serve(conn: &Connection, build: &str) -> Res<()> {
-    let caps = ServerCapabilities {
+/// Shared by the threaded server and the single-threaded WASI build, so the
+/// two answer the same editor feature set.
+fn capabilities() -> ServerCapabilities {
+    ServerCapabilities {
         // The options form, not the bare `TextDocumentSyncKind::INCREMENTAL`.
         // The bare form is a number, and a number has no room to say anything
         // about saving — so a client reads it as "no save notifications", and
@@ -510,7 +748,26 @@ fn serve(conn: &Connection, build: &str) -> Res<()> {
         // handler below is what makes it work, and the VS Code client is configured to
         // send it (see `editors/vscode`).
         ..Default::default()
-    };
+    }
+}
+
+/// Initialize, then handle messages until shutdown or disconnect.
+///
+/// Two threads: this one only reads messages and routes them, and an analysis
+/// thread owns the workspace and does the work. That split is what keeps
+/// typing from queueing: while a document is being checked, further keystrokes
+/// arrive and pile up here instead of waiting to be read. [`next_batch`] then
+/// merges a burst of changes for one document into one notification, so every
+/// edit is applied in order and the file is checked once — of the text the
+/// user is actually looking at, not of a keystroke in the middle of the burst.
+///
+/// Answers are sent by the analysis thread over the same sender as the
+/// diagnostics, so this loop never waits for one. That is what lets a
+/// `$/cancelRequest` be read and honoured while the request it names is still
+/// being computed: when the router waited on the answer, the cancel sat in the
+/// socket until the answer nobody wanted had already gone out.
+fn serve(conn: &Connection, build: &str) -> Res<()> {
+    let caps = capabilities();
     // The return value is the client's `initialize` params, which is where the
     // configured dialect arrives. `Connection::initialize` builds the reply itself,
     // so this is the one place the request is visible without re-implementing it.

@@ -9,10 +9,19 @@ import * as fs from "fs";
 import * as path from "path";
 
 /** Where a resolved server was found. */
-export type ServerSource = "configured" | "bundled" | "workspace" | "path";
+export type ServerSource = "configured" | "bundled-wasm" | "workspace" | "path";
 
 export interface ResolvedServer {
-  /** The command to run. A bare name is resolved through `PATH` when spawned. */
+  /**
+   * `wasm` is the WebAssembly build bundled with the extension, run through
+   * Node's WASI implementation. `executable` is a native binary, either
+   * `cagara.path`, a workspace build, or `cagara` on `PATH`.
+   */
+  kind: "wasm" | "executable";
+  /**
+   * For `wasm`, the path to `cagara.wasm`; for `executable`, the command to
+   * run. A bare command name is resolved through `PATH` when spawned.
+   */
   command: string;
   source: ServerSource;
 }
@@ -20,8 +29,10 @@ export interface ResolvedServer {
 export interface ServerSearch {
   /** The `cagara.path` setting, if it is set. */
   configured?: string;
-  /** The server bundled in the extension, if this build carries one. */
-  bundled?: string;
+  /** The wasm server bundled in the extension, if this build carries one. */
+  bundledWasm?: string;
+  /** The `cagara.useLocalBinary` setting: skip the wasm build for a local binary. */
+  preferLocal?: boolean;
   /** An untrusted workspace is never searched for a repository-local build. */
   trusted: boolean;
   /** Workspace folder paths, in order. */
@@ -47,18 +58,17 @@ export function selfAndAncestors(dir: string): string[] {
 }
 
 /**
- * Paths that would be accepted as the server, best first: the extension's
- * bundled copy, then `target/release` or `target/debug` in a workspace folder
- * or any ancestor of it.
+ * Paths that would be accepted as a local server, best first:
+ * `target/release` or `target/debug` in a workspace folder or any ancestor of
+ * it.
  *
  * The bare executable name is absent on purpose — `PATH` resolves it at
- * spawn, so it is never stat-ed.
+ * spawn, so it is never stat-ed. The bundled wasm is not here either: it is
+ * found by [`resolveServer`] before this search unless the user asked for a
+ * local binary.
  */
 export function serverCandidates(search: ServerSearch): string[] {
   const candidates: string[] = [];
-  if (search.bundled) {
-    candidates.push(search.bundled);
-  }
   if (search.trusted) {
     for (const folder of search.folders) {
       for (const dir of selfAndAncestors(folder)) {
@@ -72,42 +82,13 @@ export function serverCandidates(search: ServerSearch): string[] {
 }
 
 /**
- * The VS Code target name for a platform and architecture: the value
- * `vsce package --target` takes, and the `bin/<target>/` directory a release
- * stages the server in. `undefined` for a platform and architecture no release
- * builds for (`ia32`, `armhf`), which then falls through to a workspace build
- * and PATH rather than running a binary built for a different CPU.
- */
-export function vscodeTarget(platform: string, arch: string): string | undefined {
-  if (arch !== "x64" && arch !== "arm64") {
-    return undefined;
-  }
-  return platform === "linux" || platform === "darwin" || platform === "win32"
-    ? `${platform}-${arch}`
-    : undefined;
-}
-
-/**
- * Rust target used by the release build for a VS Code target. The release
- * workflow uses musl for Linux so those binaries run without a glibc version
- * dependency; the other targets map directly to their platform triples.
- */
-export function rustTargetFor(target: string): string | undefined {
-  return {
-    "linux-x64": "x86_64-unknown-linux-musl",
-    "linux-arm64": "aarch64-unknown-linux-musl",
-    "darwin-x64": "x86_64-apple-darwin",
-    "darwin-arm64": "aarch64-apple-darwin",
-    "win32-x64": "x86_64-pc-windows-msvc",
-    "win32-arm64": "aarch64-pc-windows-msvc",
-  }[target];
-}
-
-/**
- * The server to run: the configured path, else the bundled one, else a
+ * The server to run: the configured path, else the bundled wasm, else a
  * `target/` build in the workspace or above it, else the executable name for
  * `PATH` to resolve.
  *
+ * `cagara.path` always wins, so pointing at a local binary is one explicit
+ * choice. `cagara.useLocalBinary` skips the bundled wasm and searches for a
+ * workspace build and then `PATH` without requiring a path to be typed.
  * Searching upward is what makes an extension development host work: F5 opens
  * `examples/`, which has no `target/` of its own, while the build the
  * developer just made sits in the repository root above it.
@@ -115,24 +96,28 @@ export function rustTargetFor(target: string): string | undefined {
 export function resolveServer(search: ServerSearch): ResolvedServer {
   const configured = search.configured?.trim();
   if (configured) {
-    return { command: configured, source: "configured" };
+    return { kind: "executable", command: configured, source: "configured" };
   }
   const exists = search.exists ?? fs.existsSync;
+  if (!search.preferLocal && search.bundledWasm && exists(search.bundledWasm)) {
+    return { kind: "wasm", command: search.bundledWasm, source: "bundled-wasm" };
+  }
   for (const candidate of serverCandidates(search)) {
     if (exists(candidate)) {
       return {
+        kind: "executable",
         command: candidate,
-        source: candidate === search.bundled ? "bundled" : "workspace",
+        source: "workspace",
       };
     }
   }
-  return { command: search.exe, source: "path" };
+  return { kind: "executable", command: search.exe, source: "path" };
 }
 
 /** How a [`ResolvedServer`] reads in a log line, next to its file's date. */
 const ORIGIN: Record<ServerSource, string> = {
   configured: "from cagara.path",
-  bundled: "bundled with the extension",
+  "bundled-wasm": "wasm bundled with the extension",
   workspace: "workspace build",
   path: "from PATH",
 };
@@ -150,12 +135,13 @@ export function stamp(date: Date): string {
  * One line naming the server that will run, so "which compiler is this window
  * actually using" is answered from the log instead of from a guess.
  *
- * A bundled server outranks every other candidate, and an F5 session stages
- * one from the checkout it was launched from — so two checkouts, or a stage
- * older than the sources, silently run a compiler behind the code on screen.
- * The path says which checkout it came from; `fileDate` is the server file's
- * own timestamp, which is the build time for a `target/` build and the *copy*
- * time for a staged one, enough to see that the file is from last week.
+ * A bundled server outranks the workspace build and PATH, and an F5 session
+ * stages one from the checkout it was launched from — so two checkouts, or a
+ * stage older than the sources, silently run a compiler behind the code on
+ * screen. The path says which checkout it came from; `fileDate` is the
+ * server file's own timestamp, which is the build time for a `target/` build
+ * and the *copy* time for a staged one, enough to see that the file is from
+ * last week.
  */
 export function describeServer(server: ResolvedServer, fileDate?: Date): string {
   const date = fileDate ? `, file dated ${stamp(fileDate)}` : "";

@@ -336,6 +336,15 @@ pub(crate) fn params_unique(params: &[ParamArg]) -> Result<Vec<(&str, &str)>, St
 }
 
 fn main() -> ExitCode {
+    // A WASI guest starts with `/` as its working directory: preview1 has no
+    // way to tell it where the host process was started. The VS Code extension
+    // runs the wasm build on behalf of a file in a workspace, so its launcher
+    // names that directory here. Without this every relative source path and
+    // the search for `cagara.toml` would start at `/`.
+    #[cfg(target_os = "wasi")]
+    if let Ok(cwd) = std::env::var("CAGARA_WASM_CWD") {
+        let _ = std::env::set_current_dir(cwd);
+    }
     // Every command runs on a thread with the compiler's documented stack
     // (`cagara_hir::COMPILATION_STACK`), because the work is recursive in the
     // program rather than in a depth counter: checking a chain of definitions,

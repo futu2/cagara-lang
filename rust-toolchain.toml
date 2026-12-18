@@ -11,4 +11,5 @@
 # version this file names.
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]
+targets = ["wasm32-wasip1"]
 profile = "minimal"

@@ -212,6 +212,16 @@ jobs:
         working-directory: editors/vscode
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-wasip1
+      - name: Build the WebAssembly server
+        working-directory: ${{ github.workspace }}
+        run: cargo build --release --locked --target wasm32-wasip1 -p cagara-cli
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -220,4 +230,25 @@ jobs:
       - run: npm ci
       - run: npm run compile
       - run: npm test
-      - run: npx vsce package --skip-license -o cagara.vsix
+      - name: Package the universal VSIX
+        env:
+          # The wasm build above is the one that ships; staging only copies it.
+          CAGARA_STAGE_NO_BUILD: "1"
+        run: npm run package -- -o cagara.vsix
+      - name: The VSIX carries the wasm server and no native binary
+        run: |
+          set -eu
+          entries="$(mktemp)"
+          trap 'rm -f "$entries"' EXIT
+          unzip -Z1 cagara.vsix > "$entries"
+          grep -Fxq extension/wasm/cagara.wasm "$entries"
+          grep -Fxq extension/dist/wasi-runner.js "$entries"
+          if grep -q '^extension/bin/' "$entries"; then
+            echo "::error::cagara.vsix carries a native binary; the VSIX ships only wasm"
+            grep '^extension/bin/' "$entries"
+            exit 1
+          fi
+      - name: Run the packaged wasm server
+        env:
+          NODE_NO_WARNINGS: "1"
+        run: node dist/wasi-runner.js wasm/cagara.wasm --version

@@ -1,0 +1,10 @@
+# The wasm32-wasip1 WASI target, which the VS Code extension ships.
+#
+# `std::thread::spawn` is unavailable there, so the CLI handles its commands on
+# the main thread and the language server uses its single-threaded loop (see
+# `cagara_lsp::server::run_sync`). Both need the same deep stack the native
+# spawned thread gets: the compiler recurses over the program, and the 1 MiB
+# default overflows on a composed predicate. `-z stack-size` sizes the main
+# thread's stack in the module's linear memory.
+[target.wasm32-wasip1]
+rustflags = ["-C", "link-arg=-zstack-size=33554432"]

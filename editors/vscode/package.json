@@ -63,7 +63,13 @@
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "description": "Path to the cagara executable; the extension runs `cagara lsp`. When empty, the server bundled in the extension is used if this build carries one, then target/release or target/debug in a trusted workspace, then cagara on PATH."
+          "markdownDescription": "Path to a local `cagara` executable; the extension runs `cagara lsp` instead of the WebAssembly server bundled with it. When empty, the bundled WebAssembly server is used unless `cagara.useLocalBinary` is set; in that case `target/release`, then `target/debug` in a trusted workspace, then `cagara` on `PATH` is used."
+        },
+        "cagara.useLocalBinary": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine-overridable",
+          "markdownDescription": "Use a local `cagara` executable instead of the WebAssembly server bundled with the extension. The extension looks for `target/release/cagara`, then `target/debug/cagara` in a trusted workspace or an ancestor, then `cagara` on `PATH`. `cagara.path` overrides this setting with an explicit executable."
         },
         "cagara.dialect": {
           "type": "string",

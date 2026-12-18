@@ -4,7 +4,12 @@
 import { spawn } from "child_process";
 import * as fs from "fs";
 import * as vscode from "vscode";
-import { LanguageClient, LanguageClientOptions, ServerOptions } from "vscode-languageclient/node";
+import {
+  LanguageClient,
+  LanguageClientOptions,
+  ServerOptions,
+  type ExecutableOptions,
+} from "vscode-languageclient/node";
 
 import { classify, compileArgs, stripBanner } from "./compile";
 import {
@@ -15,7 +20,7 @@ import {
   sqlPreviewPath,
 } from "./preview";
 import { formattingOptions, shouldFormat } from "./save";
-import { describeServer, resolveServer, vscodeTarget, type ResolvedServer } from "./serverpath";
+import { describeServer, resolveServer, type ResolvedServer } from "./serverpath";
 import { compileSettingsFor, copyOnSaveFor, showSqlOnSaveFor } from "./settings";
 
 let client: LanguageClient | undefined;
@@ -82,7 +87,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       event.waitUntil(formatBeforeSave(event.document));
     }),
     vscode.workspace.onDidChangeConfiguration(async (e) => {
-      if (e.affectsConfiguration("cagara.path")) {
+      if (e.affectsConfiguration("cagara.path") || e.affectsConfiguration("cagara.useLocalBinary")) {
         await stop();
         await start(context);
       }
@@ -124,14 +129,14 @@ async function copySql(
   // compile each folder for a different database. An unscoped read would
   // compile this file for the window's dialect instead of its folder's.
   const settings = compileSettingsFor(vscode.workspace, doc.uri);
-  const { command } = serverFor(context);
+  const server = serverFor(context);
   const args = compileArgs({
     file: doc.uri.fsPath,
     dialect: settings.dialect,
     extraArgs: settings.extraArgs,
   });
 
-  const run = await runCompiler(command, args);
+  const run = await runCompiler(context, server, args);
   const outcome = classify(run.stdout, run.stderr, run.code);
   switch (outcome.kind) {
     case "sql": {
@@ -277,10 +282,34 @@ function previewColumn(): vscode.ViewColumn | undefined {
   return undefined;
 }
 
-/** Run the compiler, capturing both streams. Never rejects; a spawn error is a message. */
+/**
+ * Run the compiler, capturing both streams. Never rejects; a spawn error is a
+ * message.
+ *
+ * The wasm server is run by the editor's own Node (`process.execPath` with
+ * `ELECTRON_RUN_AS_NODE`), through the bundled WASI runner, with the same
+ * arguments the native binary would get.
+ */
 async function runCompiler(
+  context: vscode.ExtensionContext,
+  server: ResolvedServer,
+  args: string[],
+): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  if (server.kind === "wasm") {
+    return runProcess(process.execPath, [runnerPath(context), server.command, ...args], {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      NODE_NO_WARNINGS: "1",
+    });
+  }
+  return runProcess(server.command, args);
+}
+
+/** Spawn one process and collect its output. */
+async function runProcess(
   command: string,
   args: string[],
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve) => {
     // A `spawn` that fails emits `error` and then `close`, so a bare resolve in
@@ -294,7 +323,7 @@ async function runCompiler(
     };
     let child;
     try {
-      child = spawn(command, args, { windowsHide: true });
+      child = spawn(command, args, { windowsHide: true, env });
     } catch (err) {
       done({ stdout: "", stderr: err instanceof Error ? err.message : String(err), code: -1 });
       return;
@@ -356,12 +385,10 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   // starts where the CLI's would: a target the project states applies to the
   // editor's diagnostics as well as to a command-line build.
   const folder = vscode.workspace.workspaceFolders?.[0];
-  const run = {
-    command: server.command,
-    args: ["lsp"],
-    options: folder ? { cwd: folder.uri.fsPath } : undefined,
-  };
-  const serverOptions: ServerOptions = { run, debug: run };
+  const serverOptions =
+    server.kind === "wasm"
+      ? wasiServer(context, server.command, folder?.uri.fsPath)
+      : nativeServer(server.command, folder?.uri.fsPath);
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: "file", language: "cagara" }],
     synchronize: {
@@ -401,8 +428,12 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   } catch (err) {
     client = undefined;
     const msg = err instanceof Error ? err.message : String(err);
+    const what =
+      server.kind === "wasm"
+        ? `the bundled WebAssembly server (${server.command})`
+        : `\`${server.command} lsp\``;
     void vscode.window.showErrorMessage(
-      `Cagara: could not start \`${server.command} lsp\` (${msg}). Build it with \`cargo build --release\` or set cagara.path.`,
+      `Cagara: could not start ${what} (${msg}). Set cagara.path or cagara.useLocalBinary to use a local binary.`,
     );
   }
 }
@@ -452,15 +483,39 @@ async function stop(): Promise<void> {
   }
 }
 
+/** The path to the bundled runner that executes the wasm server. */
+function runnerPath(context: vscode.ExtensionContext): string {
+  return vscode.Uri.joinPath(context.extensionUri, "dist", "wasi-runner.js").fsPath;
+}
+
+/**
+ * The wasm server shipped inside the VSIX, if this build has one.
+ *
+ * The universal VSIX carries `wasm/cagara.wasm`, run through the bundled WASI
+ * runner. A checkout that has not staged the wasm build yet has neither, so
+ * this misses and the caller falls through to a workspace build and then PATH.
+ */
+function bundledWasmPath(context: vscode.ExtensionContext): string | undefined {
+  const candidate = vscode.Uri.joinPath(context.extensionUri, "wasm", "cagara.wasm").fsPath;
+  return fs.existsSync(candidate) && fs.existsSync(runnerPath(context))
+    ? candidate
+    : undefined;
+}
+
 /** Gathers what the extension knows and lets `serverpath` decide. */
 function serverFor(context: vscode.ExtensionContext): ResolvedServer {
   const exe = process.platform === "win32" ? "cagara.exe" : "cagara";
+  const config = vscode.workspace.getConfiguration("cagara");
   return resolveServer({
     // Deliberately unscoped: `cagara.path` is `machine-overridable`, and the
     // server is launched once for the window before any document exists, so
     // there is no document whose folder a configured path could belong to.
-    configured: vscode.workspace.getConfiguration("cagara").get<string>("path", ""),
-    bundled: bundledPath(context, exe),
+    configured: config.get<string>("path", ""),
+    bundledWasm: bundledWasmPath(context),
+    // Off by default: the wasm server needs nothing installed. Setting it
+    // makes the extension look for a native binary instead (a workspace
+    // target/release or target/debug build, then `cagara` on PATH).
+    preferLocal: config.get<boolean>("useLocalBinary", false),
     // An untrusted workspace never has a repository-local binary executed;
     // a configured path and PATH stay available, so users can still choose a
     // trusted installation.
@@ -470,20 +525,28 @@ function serverFor(context: vscode.ExtensionContext): ResolvedServer {
   });
 }
 
-/**
- * The server shipped inside a platform-specific VSIX, if this build has one.
- *
- * A release VSIX carries only the target it was packaged for, in
- * `bin/<target>/`; a target-less build has none, so this misses and the
- * caller falls through to a workspace build and then PATH. An architecture no
- * release targets (`ia32`, `armhf`) misses the same way rather than running a
- * binary built for a different CPU.
- */
-function bundledPath(context: vscode.ExtensionContext, exe: string): string | undefined {
-  const target = vscodeTarget(process.platform, process.arch);
-  if (!target) {
-    return undefined;
-  }
-  const candidate = vscode.Uri.joinPath(context.extensionUri, "bin", target, exe).fsPath;
-  return fs.existsSync(candidate) ? candidate : undefined;
+/** A native `cagara lsp` process. */
+function nativeServer(command: string, cwd: string | undefined): ServerOptions {
+  const options: ExecutableOptions & { windowsHide?: boolean } = { cwd, windowsHide: true };
+  const run = { command, args: ["lsp"], options };
+  return { run, debug: run };
+}
+
+/** The bundled wasm served by the editor's own Node through the WASI runner. */
+function wasiServer(
+  context: vscode.ExtensionContext,
+  wasmPath: string,
+  cwd: string | undefined,
+): ServerOptions {
+  const options: ExecutableOptions & { windowsHide?: boolean } = {
+    cwd,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      NODE_NO_WARNINGS: "1",
+    },
+  };
+  const run = { command: process.execPath, args: [runnerPath(context), wasmPath, "lsp"], options };
+  return { run, debug: run };
 }

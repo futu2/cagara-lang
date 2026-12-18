@@ -13,10 +13,11 @@ rust-version = "1.100"
 
 # The shipped binary: one LTO unit and stripped symbols. The release workflow
 # builds six static targets from this profile, so the size matters beyond the
-# download: the VS Code extension bundles one of these binaries, and the language
-# server starts from it on every editor session. `codegen-units = 1` is what makes
-# thin LTO worth having across the whole call graph; the build cost is on the
-# tagged release, not on a push (CI builds debug only).
+# download. The VS Code extension ships a separate wasm32-wasip1 build of the
+# same CLI, and the language server starts from it on every editor session.
+# `codegen-units = 1` is what makes thin LTO worth having across the whole call
+# graph; the build cost is on the tagged release, not on a push (CI builds
+# debug only).
 [profile.release]
 lto = "thin"
 codegen-units = 1

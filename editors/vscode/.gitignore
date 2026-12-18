@@ -4,5 +4,7 @@ out/
 dist/
 out-test/
 *.vsix
-# Release binaries staged for packaging, one directory per VS Code target.
+# Stage artifacts: the native binaries from older packaging, and the wasm
+# module `npm run stage:server` builds.
 bin/
+wasm/

@@ -1,3 +1,5 @@
+# Native server binaries staged by older builds; the VSIX ships only wasm.
+bin/**
 src/**
 scripts/**
 .vscode/**

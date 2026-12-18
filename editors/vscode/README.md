@@ -7,59 +7,59 @@ completion from the language server, `cagara lsp`.
 ## Install from a release
 
 Each [GitHub release](https://github.com/futu2/cagara-lang/releases) has one
-VSIX per platform, each carrying the `cagara` server built for that platform:
+universal VSIX:
 
 ```
-cagara-vscode-v0.8.4-linux-x64.vsix
-cagara-vscode-v0.8.4-linux-arm64.vsix
-cagara-vscode-v0.8.4-darwin-x64.vsix
-cagara-vscode-v0.8.4-darwin-arm64.vsix
-cagara-vscode-v0.8.4-win32-x64.vsix
-cagara-vscode-v0.8.4-win32-arm64.vsix
+cagara-vscode-v0.8.4.vsix
 ```
 
-Install the one matching your machine:
+It carries the `cagara` language server as WebAssembly, run with the editor's
+own Node.js through the WASI runner inside the extension. The same package
+works on every platform:
 
 ```sh
-code --install-extension cagara-vscode-v0.8.4-linux-x64.vsix
+code --install-extension cagara-vscode-v0.8.4.vsix
 ```
 
-VS Code picks the package for the platform it is running on. Nothing needs to
-be installed or on `PATH`: the extension runs the server it ships. Releases
-also have `cagara-<tag>-<platform>.tar.gz` static binaries for using `cagara`
-from a shell, and a target-less `cagara-vscode-v0.8.4.vsix` for platforms with
-no package of their own — that one carries no server, so it needs `cagara` on
-`PATH` or a build in the workspace.
+Nothing needs to be installed or on `PATH`: the extension runs the server it
+ships. Releases also have `cagara-<tag>-<platform>.tar.gz` native binaries for
+using `cagara` from a shell.
 
 ## Where the server comes from
 
-The extension runs `cagara lsp`, taking the first of:
+The extension runs the server from the first of:
 
-1. the `cagara.path` setting;
-2. the server bundled in the extension, in `bin/<target>/`;
+1. the `cagara.path` setting, a local `cagara` executable;
+2. the WebAssembly server bundled in the extension, `wasm/cagara.wasm`, unless
+   `cagara.useLocalBinary` is on;
 3. `target/release/cagara`, then `target/debug/cagara`, in an open trusted
    workspace folder or in any directory above it;
 4. `cagara` on `PATH`.
 
-A released VSIX fills `bin/` for you. The extension development host does not:
-F5 runs this source folder rather than a VSIX, so its launch task stages the
-local build into `bin/<target>/` first and F5 then takes the same path a
+`cagara.useLocalBinary` skips the bundled wasm and takes steps 3 and 4, for
+working against a native build without typing a path. `cagara.path` always
+wins when it is set. The wasm server needs no setup and is the default for an
+installed VSIX.
+
+The extension development host does not ship a prebuilt VSIX: F5 runs this
+source folder, so its launch task builds `wasm/cagara.wasm` and bundles
+`dist/wasi-runner.js` first, and F5 then takes the same bundled-server path a
 release does. Step 3 is the fallback for a package that carries no server, and
 searches upward, so a build in the repository root serves a nested workspace
 such as `examples/`.
 
-Staging builds before it copies — `cargo build -p cagara-cli --release`, skipped
-when packaging for another platform — because a stage is a copy and a copy is a
-snapshot: nothing else in the loop rebuilds, so F5 would otherwise launch
-whatever was staged last. The server also names itself, as the first line in
-the *Cagara Language Server* output channel:
+Staging builds before it copies — `cargo build --release --locked --target
+wasm32-wasip1 -p cagara-cli`, skipped when `CAGARA_STAGE_NO_BUILD=1` — because
+a stage is a copy and a copy is a snapshot: nothing else in the loop rebuilds,
+so F5 would otherwise launch whatever was staged last. The server also names
+itself, as the first line in the *Cagara Language Server* output channel:
 
 ```
-cagara 0.7.0 (16b2c69, release, x86_64-unknown-linux-gnu, built 2026-12-09 08:00 UTC)
+cagara 0.8.4 (16b2c69, release, wasm32-wasip1, built 2026-12-09 08:00 UTC)
 ```
 
 That line is the only reliable answer to "which compiler is this window
-running": a staged or copied binary cannot be told from a current one by its
+running": a staged or copied module cannot be told from a current one by its
 path, and a copy carries the copy's timestamp rather than the build's.
 
 ## Formatting
@@ -93,11 +93,13 @@ clipboard, so SQL does not have to be fetched from a terminal.
 | `cagara.showSqlOnSave` | `false` | Also show the SQL beside the source. Off, saving only fills the clipboard. |
 | `cagara.sqlPreviewFocus` | `false` | Put the keyboard in the SQL as it appears. Off, saving does not interrupt. |
 | `cagara.extraArgs` | `""` | Extra `cagara` arguments, split on whitespace, e.g. `--pretty` or `--optimize`. |
+| `cagara.path` | `""` | Path to a local native `cagara` executable, used instead of the bundled wasm server. |
+| `cagara.useLocalBinary` | `false` | Use a native build from the workspace or `PATH` instead of the bundled wasm server. |
 
 **Cagara: Copy SQL** in the command palette does the same for the active file
 and always shows the SQL, since running it is a request to see the result.
 Both paths use the compiler the extension already runs as a language server,
-so `cagara.path` applies.
+so `cagara.path` and `cagara.useLocalBinary` apply there too.
 
 The SQL appears in a preview tab rather than an editor of its own, because the
 point is to glance at it while saving:
@@ -130,14 +132,18 @@ the editor.
 
 ## Setup from source
 
-Build `cagara` from the repository root:
+Build the wasm server from the repository root:
 
 ```sh
-cargo build --release
+rustup target add wasm32-wasip1
+cargo build --release --locked --target wasm32-wasip1 -p cagara-cli
 ```
 
-A build in an untrusted workspace is ignored, so opening a checkout cannot
-execute a binary it contains; set `cagara.path` to choose one explicitly.
+To use a native build instead of wasm during development, build
+`cargo build --release` and set `cagara.path` to `target/release/cagara` (or
+turn on `cagara.useLocalBinary` from a trusted workspace). A local build in an
+untrusted workspace is ignored, so opening a checkout cannot execute a binary
+it contains.
 
 ## Develop
 
@@ -148,25 +154,26 @@ npm run compile
 npm test
 ```
 
-`npm run compile` type-checks and compiles `src/` with `tsc`, then bundles it
-into `dist/extension.js` with esbuild; `dist/extension.js` is `main`, so F5 runs
-the same file the VSIX ships. `out/` still exists, because `npm test` and
-`npm run stage:server` read it, but it is not what the extension loads. The
-bundle is why `node_modules/` is not in the package: 223 of the 235 files in a
-VSIX were the language client's own dependency tree, and folding it into one
-file leaves eight files to install. A source map is written beside the bundle
-so a breakpoint in `src/` still binds under F5; `.vscodeignore` keeps it out of
-the VSIX. Editing during F5 wants `npm run bundle:watch` alongside
-`npm run watch`, since a stale bundle is a window running code you did not
-write.
+`npm run compile` type-checks and compiles `src/` with `tsc`, then bundles the
+extension host into `dist/extension.js` and the WASI child-process entry into
+`dist/wasi-runner.js` with esbuild; `dist/extension.js` is `main`, so F5 runs
+the same files the VSIX ships. `out/` still exists, because `npm test` reads
+it, but it is not what the extension loads. The bundle is why `node_modules/`
+is not in the package: 223 of the 235 files in a VSIX were the language
+client's own dependency tree, and folding it into one file leaves eight files
+to install. A source map is written beside the bundles so a breakpoint in
+`src/` still binds under F5; `.vscodeignore` keeps the maps out of the VSIX.
+Editing during F5 wants `npm run bundle:watch` alongside `npm run watch`, since
+a stale bundle is a window running code you did not write.
 
 Open this folder in VS Code and press F5 (Run Extension) to launch it on
 `examples/`. The launch task compiles this folder and stages the repository's
-`target/release/cagara` into `bin/<target>/`, so F5 runs the same bundled-server
-path a released VSIX does. Build the server first:
+`target/wasm32-wasip1/release/cagara.wasm` into `wasm/cagara.wasm`, so F5 runs
+the same bundled-server path a released VSIX does. Build the server first:
 
 ```sh
-cargo build --release    # from the repository root
+rustup target add wasm32-wasip1
+cargo build --release --target wasm32-wasip1 -p cagara-cli    # from the repository root
 ```
 
 Re-run `npm run stage:server` (or relaunch) after rebuilding: a staged server
@@ -176,40 +183,36 @@ Run **Cagara: Restart Language Server** to pick up a new server without
 relaunching.
 
 `npm test` compiles `src/` and runs the `node:test` suites in `src/test/`: the
-search for the language server is covered there rather than by hand, since a
-lookup that is only ever tried against a packaged VSIX is how it came to miss
-the build sitting above an opened `examples/`.
+search for the language server and the WASI path mapping are covered there
+rather than by hand, since a lookup that is only ever tried against a packaged
+VSIX is how it came to miss the build sitting above an opened `examples/`.
 
-Packaging expects a server per VS Code target under `bin/`, for example
-`bin/linux-x64/cagara`; `bin/` is gitignored, and the release workflow fills
-it from the binaries it builds.
+`npm run stage:server` builds `wasm32-wasip1` and copies the module to
+`wasm/cagara.wasm`; `wasm/` is gitignored. `npm run package` stages the wasm
+build and packs the universal VSIX:
 
-`npm run package -- --target linux-x64` packs a platform-specific VSIX, which
-`code --install-extension` installs. It stages the compiler itself before
-packing, so there is no separate copy step and no way to forget one — and it
-**refuses** a build that is older than the sources rather than shipping it:
+```sh
+npm run package
+```
+
+It **refuses** a build that is older than the sources rather than shipping it:
 
 ```
-cagara: the release build at target/release/cagara is older than
-crates/cagara-syntax/src/parser.rs.
+cagara: the release wasm build at target/wasm32-wasip1/release/cagara.wasm is
+older than crates/cagara-syntax/src/parser.rs.
 Refusing to package a VSIX with a stale compiler: ...
 ```
 
-That refusal is deliberate. A bundled server outranks `cagara.path`, a
-workspace build and `PATH` alike, so a VSIX carrying an old compiler makes
-every user of it run that compiler, with nothing on their machine able to
-override it — the symptom is bogus diagnostics, not anything that mentions a
-stale build. Build first, then package:
+That refusal is deliberate. A bundled server outranks every local candidate, so
+a VSIX carrying an old compiler makes every user of it run that compiler, with
+nothing on their machine able to override it — the symptom is bogus
+diagnostics, not anything that mentions a stale build. Build first, then
+package:
 
 ```sh
-cargo build --release
-npm run package -- --target linux-x64
+cargo build --release --target wasm32-wasip1 -p cagara-cli
+npm run package
 ```
 
-A target-less `npm run package` carries no server **by design**: it is the
-fallback for platforms no release builds for, and it relies on `PATH` or a
-workspace build. Staging would quietly turn it into a different artifact, so
-it is left alone. `--target` also decides the directory and the executable
-name, so a Windows VSIX can be packaged from Linux and still contain
-`cagara.exe`.
-
+Older native binaries under `bin/` from per-platform packaging are ignored by
+`.vscodeignore`; the VSIX carries only `wasm/cagara.wasm` and the runner.

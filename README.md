@@ -59,11 +59,13 @@ language: its types are built in, and users cannot declare new types.
 
 ## Install
 
-The [VS Code extension](editors/vscode) bundles the language server, so
-installing it needs no separate binary and nothing on `PATH` — download the
-VSIX for your platform from
+The [VS Code extension](editors/vscode) bundles the WebAssembly language
+server, so one universal VSIX works on every platform and installing it needs
+no separate binary and nothing on `PATH` — download
+`cagara-vscode-<tag>.vsix` from
 [Releases](https://github.com/futu2/cagara-lang/releases) and
-`code --install-extension` it.
+`code --install-extension` it. To run a local native build instead, set
+`cagara.path` or enable `cagara.useLocalBinary`.
 
 For the command line, download the archive for your platform from
 [Releases](https://github.com/futu2/cagara-lang/releases): the assets are

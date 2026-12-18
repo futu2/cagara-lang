@@ -1,25 +1,19 @@
 #!/usr/bin/env node
-// `npm run package` -- stage the compiler, then hand off to `vsce package`.
+// `npm run package` -- stage the WebAssembly compiler, then hand off to
+// `vsce package` for the universal VSIX.
 //
-// The staging step exists because a bundled server outranks every other
-// candidate the extension considers: `cagara.path`, a workspace build and PATH
-// all lose to `bin/<target>/cagara`. A VSIX is installed on machines that have
-// no checkout, so a stale or missing server in it cannot be corrected from the
-// outside -- the extension simply runs the wrong compiler, and the symptom is
-// bogus diagnostics rather than anything saying "stale build".
+// One package runs everywhere: the extension carries `wasm/cagara.wasm` and
+// runs it through the WASI runner with the editor's own Node, so there is no
+// per-platform VSIX and no `--target` to select. The native binaries in the
+// GitHub release remain the command-line download; the extension does not
+// bundle them.
 //
-// Which is why this is a wrapper rather than a `prepackage` script: staging is
-// only correct when packaging *for a target*.
-//
-//   npm run package -- --target linux-x64   stages bin/linux-x64/, then packs
-//   npm run package                         packs target-less, no server
-//
-// A target-less VSIX carries no server **by design** (it is the fallback for
-// platforms no release builds for, and it relies on PATH or a workspace
-// build). Staging there would quietly change what that artifact is, so the
-// check is on the `--target` flag rather than on the platform we happen to
-// run on: cross-packaging for another platform must stage that platform's
-// server, not this machine's.
+// Staging is still done here rather than in a `prepackage` script so that
+// packaging cannot silently use a stale module. `CAGARA_STAGE_STRICT=1` makes
+// the stage script refuse a wasm build older than its sources: a bundled
+// server outranks `cagara.path`, a workspace build and PATH, so shipping an
+// old one would make every user run that compiler with no way to correct it
+// from their machine.
 
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -28,57 +22,44 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const extensionDir = resolve(here, "..");
 
-// `npm` on Windows is a `.cmd` file, which `spawnSync` refuses to run unless a
-// shell is involved. Everything else this script spawns is a plain executable
-// and is run directly.
-const npm = "npm";
-
 const args = process.argv.slice(2);
-const targetFlag = args.findIndex((a) => a === "--target" || a.startsWith("--target="));
-const target = targetFlag === -1 ? undefined : args[targetFlag].split("=")[1] ?? args[targetFlag + 1];
-
-if (target) {
-  console.log(`cagara: packaging for ${target}; staging the compiler first`);
-
-  // Compile before staging. `stage-server.mjs` imports `vscodeTarget` and
-  // `rustTargetFor` from the compiled `out/serverpath.js`, so it reads
-  // whatever that directory happens to contain. `vsce` does run
-  // `vscode:prepublish` -> `tsc`, but only after staging, and that ordering
-  // is what made `--target` fail with a bare "rustTargetFor is not a
-  // function": the source had the new export and `out/` did not. Run the same
-  // compile script here so staging always sees current output.
-  const compiled = spawnSync(npm, ["run", "compile"], {
-    cwd: extensionDir,
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  });
-  if (compiled.status !== 0) {
-    console.error("cagara: not packaging; the extension did not compile");
-    process.exit(compiled.status ?? 1);
-  }
-
-  const staged = spawnSync(process.execPath, [join(here, "stage-server.mjs")], {
-    cwd: extensionDir,
-    stdio: "inherit",
-    env: {
-      ...process.env,
-      // Refuse to ship a compiler that predates its sources. The staging
-      // script checks for that and only warns by default, because F5 wants
-      // to run whatever was built last.
-      CAGARA_STAGE_STRICT: "1",
-      // The target being packaged, which is not necessarily this machine's.
-      CAGARA_STAGE_TARGET: target,
-    },
-  });
-  if (staged.status !== 0) {
-    console.error("cagara: not packaging; the compiler could not be staged");
-    process.exit(staged.status ?? 1);
-  }
-} else if (args.length === 0) {
-  console.log(
-    "cagara: packaging without --target, so no server is bundled.\n" +
-      "cagara: pass `-- --target <platform>-<arch>` for a VSIX that carries one.",
+if (args.some((a) => a === "--target" || a.startsWith("--target="))) {
+  console.error(
+    "cagara: the VSIX is universal now; `--target` is gone.\n" +
+      "Pass `-o <file>` if you want a particular VSIX filename.",
   );
+  process.exit(1);
+}
+
+console.log("cagara: packaging the universal WebAssembly VSIX; staging the compiler first");
+
+// Compile before staging. The stage script only needs Cargo, but the VSIX must
+// carry the matching `dist/wasi-runner.js`, and compiling here also keeps the
+// old ordering bug impossible: `vsce` runs `vscode:prepublish` -> `tsc` only
+// after packing starts.
+const compiled = spawnSync("npm", ["run", "compile"], {
+  cwd: extensionDir,
+  stdio: "inherit",
+  shell: process.platform === "win32",
+});
+if (compiled.status !== 0) {
+  console.error("cagara: not packaging; the extension did not compile");
+  process.exit(compiled.status ?? 1);
+}
+
+const staged = spawnSync(process.execPath, [join(here, "stage-server.mjs")], {
+  cwd: extensionDir,
+  stdio: "inherit",
+  env: {
+    ...process.env,
+    // Refuse to ship a compiler that predates its sources. The stage script
+    // only warns by default, because F5 wants to run whatever was built last.
+    CAGARA_STAGE_STRICT: "1",
+  },
+});
+if (staged.status !== 0) {
+  console.error("cagara: not packaging; the WebAssembly compiler could not be staged");
+  process.exit(staged.status ?? 1);
 }
 
 const vsce = join(extensionDir, "node_modules", ".bin", "vsce");

@@ -1,7 +1,13 @@
 #!/usr/bin/env node
-// `npm run bundle` -- compile the extension host into one file, `dist/extension.js`.
+// `npm run bundle` -- compile the extension host into one file, `dist/extension.js`,
+// and the WASI child-process entry into `dist/wasi-runner.js`.
 //
-// The extension host code is six files. The package was 235, because
+// The runner is separate because it is what the extension spawns to execute
+// the bundled `cagara.wasm`: it uses `node:wasi` and `WebAssembly`, which
+// belong in that child process, not in the extension host. The extension host
+// code is still one bundle of its own.
+//
+// The extension host code is seven files. The package was 235, because
 // `vscode-languageclient` arrives with a dependency tree of its own —
 // `vscode-jsonrpc`, `vscode-languageserver-protocol`, `vscode-languageserver-
 // types`, `vscode-languageserver-textdocument`, `semver`, `minimatch`,
@@ -32,8 +38,11 @@ const extensionDir = resolve(here, "..");
 /** Shared by the one-shot build and the watcher. */
 const options = {
   absWorkingDir: extensionDir,
-  entryPoints: ["src/extension.ts"],
-  outfile: "dist/extension.js",
+  entryPoints: {
+    extension: "src/extension.ts",
+    "wasi-runner": "src/wasiRunner.ts",
+  },
+  outdir: "dist",
   bundle: true,
   platform: "node",
   // The `main` field is CommonJS; `engines.vscode` 1.91 runs Node 20.

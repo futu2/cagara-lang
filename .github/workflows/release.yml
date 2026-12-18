@@ -47,27 +47,21 @@ jobs:
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
             asset: linux-amd64
-            vsix: linux-x64
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
             asset: linux-arm64
-            vsix: linux-arm64
           - target: x86_64-apple-darwin
             runner: macos-15-intel
             asset: darwin-amd64
-            vsix: darwin-x64
           - target: aarch64-apple-darwin
             runner: macos-latest
             asset: darwin-arm64
-            vsix: darwin-arm64
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
             asset: windows-amd64
-            vsix: win32-x64
           - target: aarch64-pc-windows-msvc
             runner: windows-11-arm
             asset: windows-arm64
-            vsix: win32-arm64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -91,10 +85,8 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then exe=cagara.exe; fi
           cp "target/${{ matrix.target }}/release/$exe" /tmp/
           name="cagara-${GITHUB_REF_NAME}-${{ matrix.asset }}"
-          mkdir -p "dist/$name" "dist/bin-${{ matrix.vsix }}"
+          mkdir -p "dist/$name"
           cp "/tmp/$exe" "dist/$name/"
-          # Staged for the VS Code extension, one directory per VS Code target.
-          cp "/tmp/$exe" "dist/bin-${{ matrix.vsix }}/"
           cp README* LICENSE* "dist/$name/" 2>/dev/null || true
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
@@ -104,147 +96,98 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.sha256
-      # A separate artifact per VS Code target, so the packaging job can fetch
-      # exactly the server that belongs in that target's VSIX.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cagara-bin-${{ matrix.vsix }}
-          path: dist/bin-${{ matrix.vsix }}/*
 
   vscode:
-    name: Package VS Code extension (${{ matrix.target || 'fallback' }})
-    needs: [ci, version, build]
+    name: Package VS Code extension
+    needs: [ci, version]
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: editors/vscode
-    strategy:
-      fail-fast: false
-      matrix:
-        # One platform-specific VSIX per target, plus a target-less fallback:
-        # VS Code picks the package matching the current platform, and falls
-        # back to the target-less one where there is none (`linux-armhf`,
-        # alpine). The fallback carries no server, so it looks one up on PATH
-        # exactly as the extension did before servers were bundled.
-        include:
-          - target: linux-x64
-          - target: linux-arm64
-          - target: darwin-x64
-          - target: darwin-arm64
-          - target: win32-x64
-          - target: win32-arm64
-          - target: ""
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in sync with `rust-toolchain.toml`.
+          toolchain: "1.100.1"
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-wasip1
+      - name: Build the WebAssembly server
+        working-directory: ${{ github.workspace }}
+        run: cargo build --release --locked --target wasm32-wasip1 -p cagara-cli
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: editors/vscode/package-lock.json
       - run: npm ci
-      - uses: actions/download-artifact@v4
-        if: matrix.target != ''
-        with:
-          name: cagara-bin-${{ matrix.target }}
-          path: editors/vscode/bin/${{ matrix.target }}
-      - name: Make the bundled server executable
-        if: matrix.target != ''
+      - name: Package the universal VSIX
         env:
-          TARGET: ${{ matrix.target }}
-        # Artifact archives do not carry file modes, so set this explicitly
-        # rather than trusting the upload to preserve it.
-        run: chmod +x "bin/$TARGET/"cagara*
-      - name: Package
-        env:
-          TARGET: ${{ matrix.target }}
+          # The wasm build above is the one that ships; staging only copies it.
+          CAGARA_STAGE_NO_BUILD: "1"
         run: |
           set -eu
-          if [ -n "$TARGET" ]; then
-            out="cagara-vscode-${GITHUB_REF_NAME}-$TARGET.vsix"
-            npx vsce package --skip-license --target "$TARGET" -o "$out"
-          else
-            out="cagara-vscode-${GITHUB_REF_NAME}.vsix"
-            npx vsce package --skip-license -o "$out"
-          fi
+          out="cagara-vscode-${GITHUB_REF_NAME}.vsix"
+          npm run package -- -o "$out"
           sha256sum "$out" > "$out.sha256"
-      - name: Check the VSIX carries an executable server
-        env:
-          TARGET: ${{ matrix.target }}
-        # A target-specific VSIX must ship a runnable server, and the
-        # target-less one must ship none: `vsce` includes `bin/` whatever it
-        # holds, so a stray staged binary here (an F5 run, say) would put a
-        # server for one platform into the package documented as carrying no
-        # server. `vsce` writes each file's mode into the zip and VS Code
-        # restores it on install, so a server that lost its mode would ship
-        # useless. Fail the release rather than publish either.
+      - name: Check the VSIX carries the wasm server and no native binary
+        # One universal package: the WebAssembly server and its WASI runner,
+        # and none of the per-platform binaries older releases staged under
+        # `bin/`. A stray native binary there would be dead weight at best and
+        # would make the package look platform-specific again.
         run: |
-          # The exact name the packaging step wrote, rather than a glob: a
-          # pattern also matches the other platform packages.
-          if [ -n "$TARGET" ]; then
-            vsix="cagara-vscode-${GITHUB_REF_NAME}-$TARGET.vsix"
-          else
-            vsix="cagara-vscode-${GITHUB_REF_NAME}.vsix"
-          fi
+          set -eu
+          vsix="cagara-vscode-${GITHUB_REF_NAME}.vsix"
           entries="$(mktemp)"
           trap 'rm -f "$entries"' EXIT
           unzip -Z1 "$vsix" > "$entries"
           bundled="$(grep '^extension/bin/' "$entries" || true)"
-
-          if [ -z "$TARGET" ]; then
-            if [ -n "$bundled" ]; then
-              echo "::error::$vsix: expected no bundled server, found:"
-              printf '%s\n' "$bundled"
-              exit 1
-            fi
-            echo "$vsix: no bundled server, as intended"
-            exit 0
-          fi
-
-          case "$TARGET" in
-            win32*) exe=cagara.exe ;;
-            *) exe=cagara ;;
-          esac
-          entry="extension/bin/$TARGET/$exe"
-          if ! grep -Fxq "$entry" "$entries"; then
-            echo "::error::$vsix: missing $entry (found: ${bundled:-none})"
+          if [ -n "$bundled" ]; then
+            echo "::error::$vsix: expected no native binary, found:"
+            printf '%s\n' "$bundled"
             exit 1
           fi
-          # `vsce` writes the mode into the zip and VS Code restores it on install,
-          # so a non-executable server would ship useless.
-          perms="$(zipinfo -l "$vsix" "$entry" | awk '/^-/ { print $1; exit }')"
-          case "$perms" in
-            ???x*|??????x*|?????????x*) ;;
-            *)
-              echo "::error::$vsix: $entry is not executable (mode ${perms:-unknown})"
-              exit 1
-              ;;
-          esac
-          # The server inside the VSIX must be the binary this job just
-          # downloaded, byte for byte. A bundled server outranks
-          # `cagara.path`, a workspace build and PATH, so shipping an older one
-          # makes every user run that compiler with nothing on their machine
-          # able to override it -- and the symptom is bogus diagnostics, not
-          # anything that says "stale". Presence alone would not catch it, so
-          # compare the bytes.
-          staged="$GITHUB_WORKSPACE/editors/vscode/bin/$TARGET/$exe"
-          if [ ! -f "$staged" ]; then
-            echo "::error::$vsix: staged $staged is not a file"
+          entry="extension/wasm/cagara.wasm"
+          if ! grep -Fxq "$entry" "$entries"; then
+            echo "::error::$vsix: missing $entry"
+            exit 1
+          fi
+          if ! grep -Fxq "extension/dist/wasi-runner.js" "$entries"; then
+            echo "::error::$vsix: missing extension/dist/wasi-runner.js"
+            exit 1
+          fi
+          # The server inside the VSIX must be the module this job just built,
+          # byte for byte. A bundled server outranks every local candidate, so
+          # shipping an older one makes every user run that compiler with
+          # nothing on their machine able to override it -- and the symptom is
+          # bogus diagnostics, not anything that says "stale".
+          built="$GITHUB_WORKSPACE/target/wasm32-wasip1/release/cagara.wasm"
+          if [ ! -f "$built" ]; then
+            echo "::error::$vsix: built $built is not a file"
             exit 1
           fi
           packed="$(unzip -p "$vsix" "$entry" | sha256sum | cut -d' ' -f1)"
-          on_disk="$(sha256sum "$staged" | cut -d' ' -f1)"
+          on_disk="$(sha256sum "$built" | cut -d' ' -f1)"
           if [ "$packed" != "$on_disk" ]; then
-            printf '::error::%s: %s is not the binary that was built\n  in vsix: %s\n  staged:  %s\n' \
+            printf '::error::%s: %s is not the module that was built\n  in vsix: %s\n  built:   %s\n' \
               "$vsix" "$entry" "$packed" "$on_disk"
             exit 1
           fi
-          echo "$vsix: $entry mode $perms, matches the build"
+          echo "$vsix: $entry matches the build"
+      - name: Run the packaged wasm server
+        env:
+          NODE_NO_WARNINGS: "1"
+        run: node dist/wasi-runner.js wasm/cagara.wasm --version
       - uses: actions/upload-artifact@v4
         with:
-          name: cagara-vscode-${{ matrix.target || 'fallback' }}
+          name: cagara-vscode
+          # Only the universal package this job built; a broad `*.vsix` glob
+          # would also pick up any stale per-target VSIX left in the checkout.
           path: |
-            editors/vscode/*.vsix
-            editors/vscode/*.sha256
+            editors/vscode/cagara-vscode-*.vsix
+            editors/vscode/cagara-vscode-*.sha256
 
   release:
     name: Publish GitHub release
@@ -261,11 +204,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The bare server binaries downloaded into `dist/` are staging inputs
-          # for the VS Code packaging job only. The release publishes the
-          # arch-specific tarballs and the VSIX packages; a bare `cagara` or
-          # `cagara.exe` is never an asset (the extension bundles its server).
-          rm -f dist/cagara dist/cagara.exe
+          # The release publishes the arch-specific CLI tarballs and the one
+          # universal VSIX; the extension bundles its wasm server.
           assets=(
             dist/cagara-"${GITHUB_REF_NAME}"-*.tar.gz
             dist/cagara-"${GITHUB_REF_NAME}"-*.tar.gz.sha256
@@ -278,6 +218,11 @@ jobs:
               exit 1
             fi
           done
+          vsixes=(dist/cagara-vscode-*.vsix)
+          if [ "${#vsixes[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one universal VSIX, found ${#vsixes[@]}: ${vsixes[*]}"
+            exit 1
+          fi
           ls -l dist
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \

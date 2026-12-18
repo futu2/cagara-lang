@@ -11,10 +11,8 @@ import { test } from "node:test";
 import {
   describeServer,
   resolveServer,
-  rustTargetFor,
   selfAndAncestors,
   stamp,
-  vscodeTarget,
   type ResolvedServer,
   type ServerSearch,
 } from "../serverpath";
@@ -38,6 +36,7 @@ test("finds the repository build above the opened examples folder", (t) => {
   const repo = tree(["target/release/cagara", "examples/report.cagara"]);
   t.after(repo.dispose);
   const resolved = resolveServer(search({ folders: [join(repo.root, "examples")] }));
+  assert.equal(resolved.kind, "executable");
   assert.equal(resolved.command, join(repo.root, "target/release/cagara"));
   assert.equal(resolved.source, "workspace");
 });
@@ -59,27 +58,78 @@ test("prefers a workspace build over a debug one, and the nearer build", (t) => 
   assert.equal(root.command, join(repo.root, "target/release/cagara"));
 });
 
-test("a configured path wins over every other candidate", (t) => {
-  const repo = tree(["target/release/cagara"]);
+test("a configured path wins over the bundled wasm and every local candidate", (t) => {
+  const repo = tree(["target/release/cagara", "wasm/cagara.wasm"]);
   t.after(repo.dispose);
   const resolved = resolveServer(
     search({
       configured: " /opt/cagara/bin/cagara ",
-      bundled: join(repo.root, "bundled/cagara"),
+      bundledWasm: join(repo.root, "wasm/cagara.wasm"),
       folders: [repo.root],
     }),
   );
-  assert.deepEqual(resolved, { command: "/opt/cagara/bin/cagara", source: "configured" });
+  assert.deepEqual(resolved, {
+    kind: "executable",
+    command: "/opt/cagara/bin/cagara",
+    source: "configured",
+  });
 });
 
-test("a bundled server wins over a workspace build", (t) => {
-  const repo = tree(["target/release/cagara", "bundled/cagara"]);
+test("the bundled wasm wins over a workspace build by default", (t) => {
+  const repo = tree(["target/release/cagara", "wasm/cagara.wasm"]);
   t.after(repo.dispose);
   const resolved = resolveServer(
-    search({ bundled: join(repo.root, "bundled/cagara"), folders: [repo.root] }),
+    search({ bundledWasm: join(repo.root, "wasm/cagara.wasm"), folders: [repo.root] }),
   );
-  assert.equal(resolved.command, join(repo.root, "bundled/cagara"));
-  assert.equal(resolved.source, "bundled");
+  assert.deepEqual(resolved, {
+    kind: "wasm",
+    command: join(repo.root, "wasm/cagara.wasm"),
+    source: "bundled-wasm",
+  });
+});
+
+test("useLocalBinary skips the bundled wasm and takes the workspace build", (t) => {
+  const repo = tree(["target/release/cagara", "wasm/cagara.wasm"]);
+  t.after(repo.dispose);
+  const resolved = resolveServer(
+    search({
+      bundledWasm: join(repo.root, "wasm/cagara.wasm"),
+      preferLocal: true,
+      folders: [repo.root],
+    }),
+  );
+  assert.deepEqual(resolved, {
+    kind: "executable",
+    command: join(repo.root, "target/release/cagara"),
+    source: "workspace",
+  });
+});
+
+test("useLocalBinary with no workspace build falls back to PATH, not the wasm", () => {
+  const resolved = resolveServer(
+    search({
+      bundledWasm: "/ext/wasm/cagara.wasm",
+      preferLocal: true,
+      exists: (candidate) => candidate === "/ext/wasm/cagara.wasm",
+    }),
+  );
+  assert.deepEqual(resolved, { kind: "executable", command: "cagara", source: "path" });
+});
+
+test("a missing bundled wasm falls through to the local search", (t) => {
+  const repo = tree(["target/release/cagara"]);
+  t.after(repo.dispose);
+  const resolved = resolveServer(
+    search({
+      bundledWasm: join(repo.root, "wasm/cagara.wasm"),
+      folders: [repo.root],
+    }),
+  );
+  assert.deepEqual(resolved, {
+    kind: "executable",
+    command: join(repo.root, "target/release/cagara"),
+    source: "workspace",
+  });
 });
 
 test("an untrusted workspace is not searched for a build", (t) => {
@@ -87,12 +137,13 @@ test("an untrusted workspace is not searched for a build", (t) => {
   t.after(repo.dispose);
   // Trust gates only the repository-local probe; `PATH` still resolves.
   const resolved = resolveServer(search({ trusted: false, folders: [repo.root] }));
-  assert.deepEqual(resolved, { command: "cagara", source: "path" });
+  assert.deepEqual(resolved, { kind: "executable", command: "cagara", source: "path" });
 });
 
 test("falls back to PATH when nothing is found", () => {
-  assert.deepEqual(resolveServer(search()), { command: "cagara", source: "path" });
+  assert.deepEqual(resolveServer(search()), { kind: "executable", command: "cagara", source: "path" });
   assert.deepEqual(resolveServer(search({ folders: ["/nonexistent-workspace"] })), {
+    kind: "executable",
     command: "cagara",
     source: "path",
   });
@@ -111,45 +162,17 @@ test("selfAndAncestors walks up to the root, nearest first", () => {
   assert.equal(dirs[dirs.length - 1], "/");
 });
 
-test("vscodeTarget names the directories a release stages servers in", () => {
-  // These strings must match `vsce package --target`, since the release stages
-  // the server in bin/<target>/ and the extension looks there.
-  assert.equal(vscodeTarget("linux", "x64"), "linux-x64");
-  assert.equal(vscodeTarget("linux", "arm64"), "linux-arm64");
-  assert.equal(vscodeTarget("darwin", "x64"), "darwin-x64");
-  assert.equal(vscodeTarget("darwin", "arm64"), "darwin-arm64");
-  assert.equal(vscodeTarget("win32", "x64"), "win32-x64");
-  assert.equal(vscodeTarget("win32", "arm64"), "win32-arm64");
-});
-
-test("vscodeTarget has no answer for architectures no release builds", () => {
-  // Better to miss and fall through to PATH than to run a binary built for a
-  // different CPU.
-  assert.equal(vscodeTarget("linux", "ia32"), undefined);
-  assert.equal(vscodeTarget("linux", "arm"), undefined);
-  assert.equal(vscodeTarget("freebsd", "x64"), undefined);
-});
-
-test("release VS Code targets map to the Rust targets used by packaging", () => {
-  assert.equal(rustTargetFor("linux-x64"), "x86_64-unknown-linux-musl");
-  assert.equal(rustTargetFor("linux-arm64"), "aarch64-unknown-linux-musl");
-  assert.equal(rustTargetFor("darwin-x64"), "x86_64-apple-darwin");
-  assert.equal(rustTargetFor("darwin-arm64"), "aarch64-apple-darwin");
-  assert.equal(rustTargetFor("win32-x64"), "x86_64-pc-windows-msvc");
-  assert.equal(rustTargetFor("win32-arm64"), "aarch64-pc-windows-msvc");
-  assert.equal(rustTargetFor("linux-armhf"), undefined);
-});
-
 test("describeServer names the file, where it came from, and its date", () => {
   // Named directly rather than resolved: the point is the line, not the search.
   const resolved: ResolvedServer = {
-    command: "/ext/bin/linux-x64/cagara",
-    source: "bundled",
+    kind: "wasm",
+    command: "/ext/wasm/cagara.wasm",
+    source: "bundled-wasm",
   };
   const built = new Date(2026, 9, 14, 18, 26);
   assert.equal(
     describeServer(resolved, built),
-    "running /ext/bin/linux-x64/cagara (bundled with the extension, file dated 2026-10-14 18:26)",
+    "running /ext/wasm/cagara.wasm (wasm bundled with the extension, file dated 2026-10-14 18:26)",
   );
 });
 

@@ -1,6 +1,6 @@
 # Cagara: one-file reference for code-generating agents
 
-**Version 0.8.3.** This document is self-contained: it assumes no repository access and no SQL
+**Version 0.8.4.** This document is self-contained: it assumes no repository access and no SQL
 habits. Every block tagged `cagara` is a complete file that compiles with `cagara file.cagara` and
 exits 0 — a block that contains `(param "name" : t)` needs `cagara --bind --dialect postgres
 file.cagara` (or a `--param` value) instead; `crates/cagara-cli/tests/doc_blocks.rs` compiles all of
@@ -2908,7 +2908,7 @@ cannot run the compiler; say so if that is the case.
 ## 13. Suggested prompt skeleton for an orchestrator
 
 ```text
-You are writing Cagara 0.8.3. Read CAGARA.md in full before answering.
+You are writing Cagara 0.8.4. Read CAGARA.md in full before answering.
 Write one complete .cagara file, not a fragment and not SQL.
 Use only names and forms listed in CAGARA.md; do not invent functions or SQL keywords.
 Define every table with a closed `query { ... }` annotation: table "schema" "name".

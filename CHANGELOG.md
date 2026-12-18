@@ -3,6 +3,29 @@
 Each release is a summary of what a user can see. The commits are the detailed
 record: the reasoning, the alternatives, and the regression that pins each one.
 
+## 0.8.4 — 2026-12-18
+
+A patch release with the correctness and tooling fixes from the code review.
+
+- **Compiler:** a key-mapper type cycle is rejected with a diagnostic instead
+  of overflowing the stack; `distinctAgg` on a zero-argument aggregate is a
+  program error instead of generating `COUNT(DISTINCT *)`; `over ... (arrayAgg
+  ...)` lowers as a windowed list aggregate; and the running-window default is
+  attached to every `over` of an aggregate, including user `sql` aggregates,
+  rather than guessed from SQL function names.
+- **SQL output:** post-generation scanning follows the target's backslash
+  rules, so a string ending in `\` no longer leaves internal markers
+  (`CAGARA_VALUES`, `CAGARA_LAMBDA`, …) in PostgreSQL, DuckDB, Trino or ANSI
+  SQL; an apostrophe inside a quoted identifier no longer hides later literal
+  escaping.
+- **Input and tooling:** oversized numeric type parameters are reported; a
+  column-zero `import` ends an unterminated record type; CSV fields reject
+  text after a closing quote; JSON/YAML/TOML list columns validate homogeneous
+  element types; module docs work without a trailing newline; the formatter
+  keeps inline multi-line block comments; LSP formatting no longer panics on
+  a CR inside a comment; and manifest warnings are reported even when the
+  dialect stays ANSI.
+
 ## 0.8.3 — 2026-12-17
 
 - **The stage-folding depth default is now 32.** `MAX_LOWER_DEPTH` rose from 16

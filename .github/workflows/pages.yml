@@ -1,0 +1,84 @@
+name: Deploy Playground to GitHub Pages
+
+# Every push to master updates the hosted playground; the manual trigger is
+# useful when re-running a deployment without changing the repository.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# GitHub's Pages deployment needs a Pages token and OIDC; the checkout only
+# needs read access. Deploying from an artifact keeps the build reproducible
+# and lets the deploy job run in the protected `github-pages` environment.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Let an in-flight deployment finish rather than cancelling it half-way; the
+# next run will deploy the newer commit when it gets its turn.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build playground
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-wasip1
+
+      # The playground serves the compiler wasm it is built with. Rebuild it
+      # from this commit instead of relying on a previously staged copy.
+      - name: Build the WebAssembly compiler
+        working-directory: ${{ github.workspace }}
+        run: cargo build --release --locked --target wasm32-wasip1 -p cagara-cli
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Install playground dependencies
+        run: bun install --frozen-lockfile
+
+      # Type-check and run the tutorial tests before publishing. The build
+      # inside `check` writes the static site to playground/dist/.
+      - name: Type-check, test and build the playground
+        run: bun run check
+
+      # Pages must be enabled once in Settings → Pages with the "GitHub
+      # Actions" source. `enablement: true` is intentionally not used here:
+      # configure-pages requires a PAT or GitHub App token for that, while this
+      # workflow uses the built-in, short-lived GITHUB_TOKEN.
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload the static site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: playground/dist
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

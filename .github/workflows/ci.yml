@@ -252,3 +252,30 @@ jobs:
         env:
           NODE_NO_WARNINGS: "1"
         run: node dist/wasi-runner.js wasm/cagara.wasm --version
+
+  playground:
+    name: Playground
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-wasip1
+      # The playground serves the same wasm32-wasip1 compiler the VS Code
+      # extension ships. Build it here; `sync-assets` copies it into public/.
+      - name: Build the WebAssembly compiler
+        working-directory: ${{ github.workspace }}
+        run: cargo build --release --locked --target wasm32-wasip1 -p cagara-cli
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bun run check

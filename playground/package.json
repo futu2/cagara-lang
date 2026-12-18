@@ -1,0 +1,40 @@
+{
+  "name": "cagara-playground",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A pure-frontend Cagara playground and interactive tutorial running the compiler, LSP, DuckDB and PGlite in the browser.",
+  "packageManager": "bun@1.4.5",
+  "scripts": {
+    "sync-assets": "bun scripts/sync-assets.mjs",
+    "predev": "bun run sync-assets",
+    "dev": "bun scripts/dev.mjs",
+    "prebuild": "bun run sync-assets",
+    "build": "bun scripts/build.mjs",
+    "preview": "bun scripts/preview.mjs",
+    "typecheck": "tsc --noEmit",
+    "pretest": "bun run sync-assets",
+    "test": "bun test",
+    "check": "bun run typecheck && bun run test && bun run build"
+  },
+  "dependencies": {
+    "@bjorn3/browser_wasi_shim": "0.4.2",
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
+    "@duckdb/duckdb-wasm": "1.32.0",
+    "@electric-sql/pglite": "0.5.16",
+    "@fontsource-variable/inter": "5.3.2",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource/instrument-serif": "5.3.1",
+    "@lezer/highlight": "1.2.5",
+    "apache-arrow": "17.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "5.9.3"
+  }
+}

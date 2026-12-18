@@ -1,6 +1,8 @@
 # Cagara
 
 [![CI](https://github.com/futu2/cagara-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/futu2/cagara-lang/actions/workflows/ci.yml)
+[![Playground](https://img.shields.io/badge/playground-live-2a9d6e)](https://futu2.github.io/cagara-lang/)
+[![Pages](https://github.com/futu2/cagara-lang/actions/workflows/pages.yml/badge.svg)](https://github.com/futu2/cagara-lang/actions/workflows/pages.yml)
 [![Release](https://img.shields.io/github/v/release/futu2/cagara-lang?include_prereleases&sort=semver)](https://github.com/futu2/cagara-lang/releases)
 [![Downloads](https://img.shields.io/github/downloads/futu2/cagara-lang/total)](https://github.com/futu2/cagara-lang/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -53,6 +55,7 @@ example, `cagara examples/report.cagara --only adults`.
 - Source documentation (`---` above a definition, `--!` above a file) printed by `cagara doc` and shown on hover.
 - Tooling and editor support: `cagara fmt`, `cagara lsp` (diagnostics, hover, navigation, completion, formatting, quick fixes and inlay hints), `cagara check` and `cagara build`.
 - A project manifest (`cagara.toml`) for the default dialect and build output directory; typed `(param "name" : t)` values via `--param` or `--bind`.
+- An in-browser [playground and interactive tutorial](playground/): the compiler, DuckDB and PGlite (PostgreSQL) run as WebAssembly, with no backend.
 
 Cagara is intentionally a query language rather than a general-purpose
 language: its types are built in, and users cannot declare new types.
@@ -166,6 +169,36 @@ the types a literal cannot spell (`list`, `json`, `maybe`, `decimal`) are the
 ones `--bind` exists for.
 
 `cagara fmt` normalizes line endings to LF and preserves a leading UTF-8 BOM.
+
+## Playground
+
+Try it online at **[futu2.github.io/cagara-lang](https://futu2.github.io/cagara-lang/)**.
+The site is deployed from `master` by
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml).
+
+[`playground/`](playground/) is a pure-frontend playground and eight-lesson
+tutorial built with Bun and TypeScript. Bun's built-in bundler builds both the
+HTML entry and the worker bundles — no Vite or other build tool. The Cagara
+compiler, DuckDB and PGlite (PostgreSQL) all run as WebAssembly in the page:
+edits compile to SQL, run against a small seeded dataset in the selected
+in-page engine, and show results without a server. The web editor runs the real
+`cagara lsp` for inline diagnostics, completion and hover. The UI and tutorial
+are available in English, 简体中文, 日本語 and Español, with the choice saved
+locally.
+
+```sh
+# from the repository root, once
+rustup target add wasm32-wasip1
+cargo build --release --locked --target wasm32-wasip1 -p cagara-cli
+
+cd playground
+bun install
+bun run dev          # http://localhost:5173
+```
+
+`bun run build` writes a static site to `playground/dist/`. See
+[`playground/README.md`](playground/README.md) for how the in-browser compiler,
+DuckDB/PGlite engines, tests and generated assets fit together.
 
 ## Learn more
 
